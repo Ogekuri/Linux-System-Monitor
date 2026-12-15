@@ -1,7 +1,7 @@
 "use strict";
 
-// @brief Verify embedded web assets, responsive/theme CSS, PWA metadata, Service Worker, and Web Push UI behavior.
-// @satisfies TST-052 TST-062 TST-069 CTN-016 CTN-020 DES-114 DES-126 DES-132 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098
+// @brief Verify embedded web assets, interactive history histogram, responsive/theme CSS, PWA metadata, Service Worker, and Web Push UI behavior.
+// @satisfies TST-052 TST-062 TST-069 TST-079 PRJ-018 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -39,13 +39,24 @@ assert.ok(indexHtml.includes('name="apple-mobile-web-app-capable"'), "index.html
 assert.ok(indexHtml.includes("apple-touch-icon-180x180.png"), "index.html must include opaque 180x180 apple-touch-icon");
 assert.ok(indexHtml.includes("theme-auto") && indexHtml.includes("theme-light") && indexHtml.includes("theme-dark"), "index.html must include theme controls");
 assert.ok(indexHtml.includes("push-toggle-btn") && indexHtml.includes("push-ios-guide"), "index.html must include Web Push controls");
+assert.ok(indexHtml.includes("history-card") && indexHtml.includes("history-chart"), "index.html must include CPU & Memory History card and SVG");
+assert.ok(indexHtml.includes("history-tooltip") && indexHtml.includes("history-empty"), "index.html must include history tooltip and empty state");
+for (const win of ["1h", "2h", "6h", "24h", "3d", "7d"]) {
+  assert.ok(indexHtml.includes(`history-win-${win}`), `index.html must include ${win} window button`);
+}
+assert.ok(
+  indexHtml.includes("history-zoom-in") && indexHtml.includes("history-zoom-out") && indexHtml.includes("history-zoom-reset"),
+  "index.html must include zoom controls"
+);
 assert.ok(appJs.includes("app-listen-addr"), "app.js must populate unified listen endpoint");
 assert.ok(appJs.includes("/config.json"), "app.js must load /config.json");
 assert.ok(appJs.includes("/api/v1/status"), "app.js must poll /api/v1/status");
+assert.ok(appJs.includes("/api/v1/monitoring/history"), "app.js must query /api/v1/monitoring/history");
 
-// Theme palette, responsive breakpoints, safe-area insets, and 44px tap targets (DES-132, REQ-095, REQ-096).
+// Theme palette, responsive breakpoints, safe-area insets, and 44px tap targets (DES-132, DES-142, REQ-095, REQ-096).
 assert.ok(styleCss.includes("#03142a") && styleCss.includes("#7c9bb0") && styleCss.includes("#c6d8e4"), "style.css must align with icon palette");
 assert.ok(styleCss.includes("prefers-color-scheme: dark"), "style.css must support prefers-color-scheme dark mode");
+assert.ok(styleCss.includes("--chart-cpu") && styleCss.includes("--chart-mem") && styleCss.includes("--chart-grid") && styleCss.includes("--chart-selection") && styleCss.includes("--chart-tooltip-bg"), "style.css must define theme-aware chart custom properties");
 assert.ok(styleCss.includes("safe-area-inset-top") && styleCss.includes("safe-area-inset-bottom"), "style.css must apply safe-area insets");
 assert.ok(styleCss.includes("min-height: 44px"), "style.css must enforce >= 44px touch targets");
 assert.ok(styleCss.includes("max-width: 1024px") && styleCss.includes("max-width: 640px"), "style.css must include tablet and phone breakpoints");
@@ -54,12 +65,13 @@ const parsedManifest = JSON.parse(manifestJson);
 assert.equal(parsedManifest.display, "standalone");
 assert.ok(Array.isArray(parsedManifest.icons) && parsedManifest.icons.some((i) => i.purpose === "maskable"));
 
-function createFakeElement(tag) {
+function createFakeElement(tag, namespaceURI) {
   const classes = new Set();
   const attrs = new Map();
   const listeners = new Map();
   return {
     tagName: tag || "div",
+    namespaceURI: namespaceURI || "",
     textContent: "",
     className: "",
     disabled: false,
@@ -83,15 +95,25 @@ function createFakeElement(tag) {
     getAttribute(name) {
       return attrs.get(name);
     },
-    addEventListener(event, handler) {
-      listeners.set(event, handler);
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 800, height: 280 };
     },
-    async click() {
-      const fn = listeners.get("click");
-      if (fn) {
-        return fn();
+    addEventListener(event, handler) {
+      if (!listeners.has(event)) {
+        listeners.set(event, []);
       }
-      return undefined;
+      listeners.get(event).push(handler);
+    },
+    async dispatchEvent(event, evtObj) {
+      const fns = listeners.get(event) || [];
+      let last;
+      for (const fn of fns) {
+        last = await fn(evtObj);
+      }
+      return last;
+    },
+    async click(evtObj) {
+      return this.dispatchEvent("click", evtObj);
     },
     appendChild(child) {
       this.children.push(child);
@@ -105,12 +127,14 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
   const elements = new Map();
   const byId = (id) => {
     if (!elements.has(id)) {
-      elements.set(id, createFakeElement("span"));
+      const isSvg = id === "history-chart";
+      elements.set(id, createFakeElement(isSvg ? "svg" : "span", isSvg ? "svg-ns" : ""));
     }
     return elements.get(id);
   };
 
   const docEl = createFakeElement("html");
+  const docListeners = new Map();
   let domReadyHandler = null;
   const fetchCalls = [];
   const intervals = [];
@@ -124,6 +148,7 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
     Error,
     Set,
     Uint8Array,
+    encodeURIComponent,
     atob: (str) => Buffer.from(str, "base64").toString("binary"),
     setInterval(fn, ms) {
       intervals.push({ fn, ms });
@@ -133,9 +158,21 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
       documentElement: docEl,
       getElementById: byId,
       createElement: (tag) => createFakeElement(tag),
+      createElementNS: (ns, tag) => createFakeElement(tag, ns),
       addEventListener(event, handler) {
         if (event === "DOMContentLoaded") {
           domReadyHandler = handler;
+          return;
+        }
+        if (!docListeners.has(event)) {
+          docListeners.set(event, []);
+        }
+        docListeners.get(event).push(handler);
+      },
+      async dispatchEvent(event, evtObj) {
+        const fns = docListeners.get(event) || [];
+        for (const fn of fns) {
+          await fn(evtObj);
         }
       },
     },
@@ -156,7 +193,7 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
   vm.runInNewContext(appJs, sandbox, { filename: "app.js" });
   assert.equal(typeof domReadyHandler, "function", "app.js must register DOMContentLoaded listener");
   await domReadyHandler();
-  return { elements, docEl, fetchCalls, intervals };
+  return { elements, docEl, fetchCalls, intervals, document: sandbox.document };
 }
 
 async function main() {
@@ -259,14 +296,69 @@ async function main() {
     },
   };
 
-  // Scenario 1: empty restBaseUrl polls relative same-origin "/api/v1/status".
+  const sampleHistory = {
+    timestamp: "2026-12-15T12:00:00Z",
+    window: "1h",
+    from: "2026-12-15T11:00:00Z",
+    to: "2026-12-15T12:00:00Z",
+    from_unix: 1797332400,
+    to_unix: 1797336000,
+    bucket_width_sec: 900,
+    buckets: [
+      {
+        start: "2026-12-15T11:00:00Z",
+        end: "2026-12-15T11:15:00Z",
+        start_unix: 1797332400,
+        end_unix: 1797333300,
+        cpu: { avg: 22.5, min: 15.0, max: 30.0, count: 3 },
+        memory: { avg: 48.0, min: 45.0, max: 51.0, count: 3 },
+      },
+      {
+        start: "2026-12-15T11:15:00Z",
+        end: "2026-12-15T11:30:00Z",
+        start_unix: 1797333300,
+        end_unix: 1797334200,
+        cpu: null,
+        memory: null,
+      },
+      {
+        start: "2026-12-15T11:30:00Z",
+        end: "2026-12-15T11:45:00Z",
+        start_unix: 1797334200,
+        end_unix: 1797335100,
+        cpu: { avg: 64.0, min: 60.0, max: 68.0, count: 2 },
+        memory: { avg: 62.5, min: 61.0, max: 64.0, count: 2 },
+      },
+      {
+        start: "2026-12-15T11:45:00Z",
+        end: "2026-12-15T12:00:00Z",
+        start_unix: 1797335100,
+        end_unix: 1797336000,
+        cpu: { avg: 35.0, min: 35.0, max: 35.0, count: 1 },
+        memory: { avg: 55.0, min: 55.0, max: 55.0, count: 1 },
+      },
+    ],
+    summary: {
+      cpu: { avg: 38.4, min: 15.0, max: 68.0, latest: 35.0, samples: 6 },
+      memory: { avg: 54.0, min: 45.0, max: 64.0, latest: 55.0, samples: 6 },
+    },
+    raw_counts: { cpu: 6, memory: 6 },
+  };
+
+  // Scenario 1: empty restBaseUrl polls relative same-origin "/api/v1/status" and "/api/v1/monitoring/history".
   const okRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
-    async () => ({ ok: true, status: 200, json: async () => sampleStatus })
+    async (url) => {
+      if (url.startsWith("/api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
+      return { ok: true, status: 200, json: async () => sampleStatus };
+    }
   );
-  assert.equal(okRun.fetchCalls.length, 2, "must fetch /config.json then /api/v1/status");
+  assert.equal(okRun.fetchCalls.length, 3, "must fetch /config.json, /api/v1/status, then /api/v1/monitoring/history");
   assert.equal(okRun.fetchCalls[0].url, "/config.json");
   assert.equal(okRun.fetchCalls[1].url, "/api/v1/status");
+  assert.equal(okRun.fetchCalls[2].url, "/api/v1/monitoring/history?window=1h&buckets=72");
   assert.equal(okRun.elements.get("connection-status").textContent, "Connected");
   assert.ok(okRun.elements.get("error-banner").classList.contains("hidden"));
   assert.equal(okRun.elements.get("app-listen-addr").textContent, "0.0.0.0:8080");
@@ -364,6 +456,9 @@ async function main() {
       if (url === "/api/v1/status") {
         return { ok: true, status: 200, json: async () => sampleStatus };
       }
+      if (url.startsWith("/api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
       if (url === "/api/v1/push/config") {
         return {
           ok: true,
@@ -431,7 +526,10 @@ async function main() {
   let pollTurn = 0;
   const fgRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
-    async () => {
+    async (url) => {
+      if (url.startsWith("/api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
       pollTurn += 1;
       const clone = JSON.parse(JSON.stringify(sampleStatus));
       if (pollTurn >= 2) {
@@ -532,6 +630,138 @@ async function main() {
   });
   await waitPromise;
   assert.equal(focused, true);
+
+  // Scenario 8: Interactive CPU & Memory History SVG histogram, empty state, window selector, hover tooltip, zoom/reset, and zoom-safe polling (TST-079, REQ-114..117).
+  let nextHistoryPayload = sampleHistory;
+  const historyRequests = [];
+  const histRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async (url) => {
+      if (url.startsWith("/api/v1/monitoring/history")) {
+        historyRequests.push(url);
+        return { ok: true, status: 200, json: async () => nextHistoryPayload };
+      }
+      return { ok: true, status: 200, json: async () => sampleStatus };
+    }
+  );
+
+  // 8a) Initial SVG histogram rendering & KPIs (REQ-114, DES-141).
+  const svg = histRun.elements.get("history-chart");
+  const cpuBars = svg.children.filter((el) => el.getAttribute("data-series") === "cpu");
+  const memBars = svg.children.filter((el) => el.getAttribute("data-series") === "memory");
+  const gridLines = svg.children.filter((el) => el.getAttribute("class") === "history-grid-line");
+  assert.equal(cpuBars.length, 3, "must render CPU bars only for non-null buckets");
+  assert.equal(memBars.length, 3, "must render Memory bars only for non-null buckets");
+  assert.equal(gridLines.length, 5, "must render 0%-100% horizontal gridlines");
+  assert.ok(cpuBars.every((el) => el.namespaceURI === "svg-ns"), "SVG children must use parent SVG namespaceURI");
+  assert.ok(histRun.elements.get("history-empty").classList.contains("hidden"), "empty state hidden when samples exist");
+  assert.equal(histRun.elements.get("history-cpu-kpi").textContent, "38.4% / 68.0%");
+  assert.equal(histRun.elements.get("history-mem-kpi").textContent, "54.0% / 64.0%");
+  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "6 / 6");
+  assert.equal(histRun.elements.get("history-bucket-kpi").textContent, "15m 0s");
+  assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
+
+  // 8b) Mouse-hover and tap inspection on populated and empty buckets (REQ-116).
+  // Bucket 0 center: plot starts at x=46, plot width=738, 4 buckets => bucket 0 is [46, 230.5]
+  await svg.dispatchEvent("mousemove", { clientX: 120 });
+  const tooltip = histRun.elements.get("history-tooltip");
+  const crosshair = svg.children.find((el) => el.getAttribute("id") === "history-crosshair");
+  assert.ok(!tooltip.classList.contains("hidden"), "hover must reveal tooltip");
+  assert.ok(!crosshair.classList.contains("hidden"), "hover must reveal vertical crosshair");
+  assert.equal(tooltip.getAttribute("data-bucket-index"), "0");
+  assert.equal(tooltip.children.length, 3);
+  assert.ok(tooltip.children[0].textContent.includes("11:00:00"), "tooltip must include bucket timestamp range");
+  assert.ok(tooltip.children[1].textContent.includes("22.5%") && tooltip.children[1].textContent.includes("15.0%") && tooltip.children[1].textContent.includes("30.0%") && tooltip.children[1].textContent.includes("n=3"), "tooltip must show CPU avg, min-max, and count");
+  assert.ok(tooltip.children[2].textContent.includes("48.0%") && tooltip.children[2].textContent.includes("n=3"), "tooltip must show Memory avg and count");
+
+  // Hover empty bucket 1 ([230.5, 415]) => explicit "no data" labels.
+  await svg.dispatchEvent("mousemove", { clientX: 300 });
+  assert.equal(tooltip.getAttribute("data-bucket-index"), "1");
+  assert.ok(tooltip.children[1].textContent.includes("no data"), "empty CPU bucket must show no data");
+  assert.ok(tooltip.children[2].textContent.includes("no data"), "empty Memory bucket must show no data");
+
+  // Mouseleave hides tooltip & crosshair; touchstart reveals tooltip again.
+  await svg.dispatchEvent("mouseleave", {});
+  assert.ok(tooltip.classList.contains("hidden"), "mouseleave must hide tooltip");
+  assert.ok(crosshair.classList.contains("hidden"), "mouseleave must hide crosshair");
+  await svg.dispatchEvent("touchstart", { touches: [{ clientX: 500 }] });
+  assert.ok(!tooltip.classList.contains("hidden"), "tap/touchstart must show tooltip");
+  assert.equal(tooltip.getAttribute("data-bucket-index"), "2");
+
+  // 8c) Selectable 1h / 2h / 6h / 24h / 3d / 7d time-window controls (REQ-115).
+  for (const win of ["2h", "6h", "24h", "3d", "7d", "1h"]) {
+    await histRun.elements.get("history-win-" + win).click();
+    assert.equal(histRun.elements.get("history-win-" + win).getAttribute("aria-pressed"), "true", `${win} button must set aria-pressed=true`);
+    assert.equal(historyRequests[historyRequests.length - 1], `/api/v1/monitoring/history?window=${win}&buckets=72`);
+    for (const other of ["1h", "2h", "6h", "24h", "3d", "7d"]) {
+      if (other !== win) {
+        assert.equal(histRun.elements.get("history-win-" + other).getAttribute("aria-pressed"), "false");
+      }
+    }
+  }
+
+  // 8d) Drag-to-zoom brush selection, zoom-safe polling, wheel zoom, +/- buttons, and Reset Zoom / dblclick (REQ-117).
+  const countBeforeDrag = historyRequests.length;
+  await svg.dispatchEvent("mousedown", { button: 0, clientX: 200 });
+  await svg.dispatchEvent("mousemove", { clientX: 500 });
+  const brush = svg.children.find((el) => el.getAttribute("id") === "history-brush");
+  assert.ok(!brush.classList.contains("hidden"), "dragging must display selection brush");
+  await svg.dispatchEvent("mouseup", { clientX: 500 });
+  assert.equal(historyRequests.length, countBeforeDrag + 1, "drag release must re-query history");
+  const dragUrl = historyRequests[historyRequests.length - 1];
+  assert.ok(dragUrl.includes("from=") && dragUrl.includes("to=") && dragUrl.includes("buckets=72"), `drag zoom must query custom from/to: ${dragUrl}`);
+  assert.equal(histRun.elements.get("history-zoom-reset").disabled, false, "Reset Zoom must enable while zoomed");
+  assert.ok(histRun.elements.get("history-range-label").textContent.startsWith("Zoomed:"), "range label must indicate zoomed state");
+
+  // Background poll() while zoomed MUST NOT overwrite zoomed range (REQ-117).
+  const histCountWhileZoomed = historyRequests.length;
+  await histRun.intervals[1].fn();
+  assert.equal(historyRequests.length, histCountWhileZoomed, "background poll must not overwrite active zoomed history range");
+
+  // Mouse-wheel zoom in around pointer re-queries narrower range.
+  await svg.dispatchEvent("wheel", { clientX: 400, deltaY: -120, preventDefault() {} });
+  assert.equal(historyRequests.length, histCountWhileZoomed + 1, "wheel zoom must re-query history");
+  assert.ok(historyRequests[historyRequests.length - 1].includes("from="));
+
+  // Zoom + and - buttons re-query custom ranges.
+  const countBeforeButtons = historyRequests.length;
+  await histRun.elements.get("history-zoom-in").click();
+  await histRun.elements.get("history-zoom-out").click();
+  assert.equal(historyRequests.length, countBeforeButtons + 2, "+ and - buttons must re-query history");
+
+  // Reset Zoom button restores selected preset window and disables reset button.
+  await histRun.elements.get("history-zoom-reset").click();
+  assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
+  assert.equal(historyRequests[historyRequests.length - 1], "/api/v1/monitoring/history?window=1h&buckets=72");
+
+  // Double-click also resets active zoom.
+  await histRun.elements.get("history-zoom-in").click();
+  assert.equal(histRun.elements.get("history-zoom-reset").disabled, false);
+  await svg.dispatchEvent("dblclick", {});
+  assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
+  assert.equal(historyRequests[historyRequests.length - 1], "/api/v1/monitoring/history?window=1h&buckets=72");
+
+  // 8e) Empty-data state renders explicit empty message and "--" KPIs (REQ-114).
+  nextHistoryPayload = {
+    timestamp: "2026-12-15T12:00:00Z",
+    window: "6h",
+    from: "2026-12-15T06:00:00Z",
+    to: "2026-12-15T12:00:00Z",
+    from_unix: 1797314400,
+    to_unix: 1797336000,
+    bucket_width_sec: 300,
+    buckets: [],
+    summary: {
+      cpu: { avg: null, min: null, max: null, latest: null, samples: 0 },
+      memory: { avg: null, min: null, max: null, latest: null, samples: 0 },
+    },
+    raw_counts: { cpu: 0, memory: 0 },
+  };
+  await histRun.elements.get("history-win-6h").click();
+  assert.ok(!histRun.elements.get("history-empty").classList.contains("hidden"), "empty state must be visible when no samples exist");
+  assert.equal(histRun.elements.get("history-cpu-kpi").textContent, "--");
+  assert.equal(histRun.elements.get("history-mem-kpi").textContent, "--");
+  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "0 / 0");
 }
 
 main().catch((err) => {

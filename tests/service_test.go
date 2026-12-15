@@ -23,6 +23,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
 	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
+	"github.com/Ogekuri/Linux-System-Monitor/src/web"
 )
 
 type syncBuffer struct {
@@ -1524,5 +1525,171 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for errSup SIGTERM exit")
+	}
+}
+
+// @satisfies TST-078 PRJ-018 DES-119 DES-140 REQ-112 REQ-113
+func TestSupervisorMonitoringHistoryEndpointEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	procDir := syntheticProc(t)
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	dbPath := filepath.Join(dir, "history-e2e.db.gz")
+
+	// Seed a real storage.Store on disk with multi-day samples (5 days ago + within last hour).
+	seedStore := storage.NewStore(storage.StoreOptions{
+		Config: storage.Config{Path: dbPath, SaveInterval: time.Minute, RetentionDays: 30},
+		Now:    func() time.Time { return now },
+	})
+	seedStore.RecordBatch(now.Add(-5*24*time.Hour), map[string]float64{
+		monitoring.SeriesCPUUsagePercent:   18.5,
+		monitoring.SeriesMemoryUsedPercent: 42.0,
+	})
+	seedStore.RecordBatch(now.Add(-40*time.Minute), map[string]float64{
+		monitoring.SeriesCPUUsagePercent:   30.0,
+		monitoring.SeriesMemoryUsedPercent: 55.0,
+	})
+	seedStore.RecordBatch(now.Add(-20*time.Minute), map[string]float64{
+		monitoring.SeriesCPUUsagePercent:   50.0,
+		monitoring.SeriesMemoryUsedPercent: 65.0,
+	})
+	if err := seedStore.Save(); err != nil {
+		t.Fatalf("seed storage save failed: %v", err)
+	}
+
+	cfg := service.Config{
+		PIDFile:         filepath.Join(dir, "history-e2e.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 5 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        freePort(t),
+		CORSOrigin:      "http://127.0.0.1",
+		Monitoring: monitoring.Config{
+			PollInterval:      10 * time.Second,
+			SystemctlEnabled:  false,
+			ResourcesEnabled:  false,
+			ResourcesInterval: 10 * time.Second,
+			ProbeTimeout:      time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 false,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			MaxNotificationsPerHour: 20,
+		},
+		Database: storage.Config{
+			Path:          dbPath,
+			SaveInterval:  time.Hour,
+			RetentionDays: 30,
+		},
+	}
+
+	sigCh := make(chan os.Signal, 4)
+	readyCh := make(chan *service.Supervisor, 1)
+	var out, errBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Version:  "0.2.0",
+		Config:   cfg,
+		ProcRoot: procDir,
+		Stdout:   &out,
+		Stderr:   &errBuf,
+		Signals:  sigCh,
+		Now:      func() time.Time { return now },
+		OnReady:  func(s *service.Supervisor) { readyCh <- s },
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+
+	s := <-readyCh
+	baseURL := "http://" + s.ListenAddress()
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	// 1) Preset 1h window through THR:main#tcp-entrypoint -> THR:main#rest-server sees only the 2 recent samples.
+	resp1h, err := client.Get(baseURL + "/api/v1/monitoring/history?window=1h&buckets=12")
+	if err != nil {
+		t.Fatalf("GET 1h history failed: %v", err)
+	}
+	defer resp1h.Body.Close()
+	if resp1h.StatusCode != http.StatusOK {
+		t.Fatalf("GET 1h history status=%d", resp1h.StatusCode)
+	}
+	equal(t, resp1h.Header.Get("Cache-Control"), "no-store")
+	equal(t, resp1h.Header.Get("Access-Control-Allow-Origin"), "http://127.0.0.1")
+	var h1 web.HistoryResponse
+	if err := json.NewDecoder(resp1h.Body).Decode(&h1); err != nil {
+		t.Fatalf("decode 1h history failed: %v", err)
+	}
+	equal(t, h1.Window, "1h")
+	if h1.RawCounts.CPU != 2 || h1.RawCounts.Memory != 2 {
+		t.Fatalf("expected 2 recent samples in 1h window, got %+v", h1.RawCounts)
+	}
+	if h1.Summary.CPU.Avg == nil || *h1.Summary.CPU.Avg != 40.0 || h1.Summary.Memory.Avg == nil || *h1.Summary.Memory.Avg != 60.0 {
+		t.Fatalf("unexpected 1h summary: %+v", h1.Summary)
+	}
+
+	// 2) Preset 7d window includes the 5-day-old sample as well.
+	resp7d, err := client.Get(baseURL + "/api/v1/monitoring/history?window=7d&buckets=72")
+	if err != nil {
+		t.Fatalf("GET 7d history failed: %v", err)
+	}
+	defer resp7d.Body.Close()
+	if resp7d.StatusCode != http.StatusOK {
+		t.Fatalf("GET 7d history status=%d", resp7d.StatusCode)
+	}
+	var h7 web.HistoryResponse
+	if err := json.NewDecoder(resp7d.Body).Decode(&h7); err != nil {
+		t.Fatalf("decode 7d history failed: %v", err)
+	}
+	equal(t, h7.Window, "7d")
+	if h7.RawCounts.CPU != 3 || h7.RawCounts.Memory != 3 {
+		t.Fatalf("expected 3 total samples in 7d window, got %+v", h7.RawCounts)
+	}
+
+	// 3) Zoomed from/to query returns narrower bucket width and only matching sample(s).
+	zoomFrom := now.Add(-30 * time.Minute).Unix()
+	zoomTo := now.Add(-10 * time.Minute).Unix()
+	zoomURL := baseURL + "/api/v1/monitoring/history?from=" + strconv.FormatInt(zoomFrom, 10) + "&to=" + strconv.FormatInt(zoomTo, 10) + "&buckets=10"
+	respZoom, err := client.Get(zoomURL)
+	if err != nil {
+		t.Fatalf("GET zoomed history failed: %v", err)
+	}
+	defer respZoom.Body.Close()
+	if respZoom.StatusCode != http.StatusOK {
+		t.Fatalf("GET zoomed history status=%d", respZoom.StatusCode)
+	}
+	var hz web.HistoryResponse
+	if err := json.NewDecoder(respZoom.Body).Decode(&hz); err != nil {
+		t.Fatalf("decode zoomed history failed: %v", err)
+	}
+	equal(t, hz.Window, "custom")
+	if hz.RawCounts.CPU != 1 || hz.RawCounts.Memory != 1 {
+		t.Fatalf("expected 1 sample in zoomed window, got %+v", hz.RawCounts)
+	}
+	if hz.BucketWidthSec >= h7.BucketWidthSec {
+		t.Fatalf("zoomed bucket width (%d) must be finer than 7d bucket width (%d)", hz.BucketWidthSec, h7.BucketWidthSec)
+	}
+
+	// 4) Invalid window returns HTTP 400 through live supervisor.
+	badResp, err := client.Get(baseURL + "/api/v1/monitoring/history?window=invalid")
+	if err != nil {
+		t.Fatalf("GET invalid history failed: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for invalid window, got %d", badResp.StatusCode)
+	}
+
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK on SIGTERM, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for supervisor SIGTERM exit")
 	}
 }

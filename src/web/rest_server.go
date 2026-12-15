@@ -51,15 +51,16 @@ type AppStatusSnapshot struct {
 	RESTAddress      string  `json:"rest_address"`
 }
 
-// StatusProvider supplies runtime snapshots, Web Push subscription operations, and CORS policy to the REST server.
+// StatusProvider supplies runtime snapshots, historical telemetry queries, Web Push subscription operations, and CORS policy to the REST server.
 // @brief Decouple REST handlers from the concrete supervisor implementation.
 // @details All methods must be safe for concurrent HTTP handler invocation.
-// @satisfies DES-107 DES-113 DES-126 REQ-069 REQ-088 REQ-092 REQ-093
+// @satisfies DES-107 DES-113 DES-126 DES-140 REQ-069 REQ-088 REQ-092 REQ-093 REQ-112 REQ-113
 type StatusProvider interface {
 	AppStatus() AppStatusSnapshot
 	Threads() []ThreadSnapshot
 	SystemMetrics() (sysinfo.SystemMetrics, error)
 	MonitoringStatus() monitoring.Snapshot
+	MonitoringHistory(series string, from, to time.Time) []monitoring.MetricPoint
 	AlertingStatus() alerting.Snapshot
 	WebPushConfig() alerting.WebPushConfigSnapshot
 	SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error)
@@ -74,10 +75,10 @@ type unsubscribeRequest struct {
 
 // NewRESTHandler constructs the Go 1.22 ServeMux REST API handler with CORS middleware.
 // @brief Build the REST API HTTP handler.
-// @details Registers GET /api/v1/{health,status,threads,system,monitoring,alerts,push/config} and POST /api/v1/push/{subscribe,unsubscribe} with CORS and no-store headers.
-// @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, alerting, and Web Push state.
+// @details Registers GET /api/v1/{health,status,threads,system,monitoring,monitoring/history,alerts,push/config} and POST /api/v1/push/{subscribe,unsubscribe} with CORS and no-store headers.
+// @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, history, alerting, and Web Push state.
 // @return Configured http.Handler.
-// @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 REQ-069 REQ-088 REQ-092 REQ-093
+// @satisfies PRJ-005 PRJ-012 PRJ-018 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 DES-140 REQ-069 REQ-088 REQ-092 REQ-093 REQ-112 REQ-113
 func NewRESTHandler(provider StatusProvider) http.Handler {
 	mux := http.NewServeMux()
 
@@ -119,6 +120,8 @@ func NewRESTHandler(provider StatusProvider) http.Handler {
 			"monitoring": provider.MonitoringStatus(),
 		})
 	})
+
+	mux.HandleFunc("GET /api/v1/monitoring/history", handleMonitoringHistory(provider))
 
 	mux.HandleFunc("GET /api/v1/alerts", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{

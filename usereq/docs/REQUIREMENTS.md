@@ -75,6 +75,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-015**: MUST provide an alerting engine inside the supervised `alerting` worker with hysteresis, anti-flood controls, and parallel Pushover and Web Push notification delivery.
 - **PRJ-016**: MUST provide an in-memory monitoring time-series database with periodic configurable disk persistence, boot reload, and automatic retention purging.
 - **PRJ-017**: MUST provide a pluggable CPU and memory load monitoring module inside `THR:main#monitoring` capturing periodic samples with configurable cadence and storing historical time-series values.
+- **PRJ-018**: MUST expose historical CPU and memory utilization over REST with time-bucket aggregation and render an interactive, hover-inspectable, zoomable histogram with selectable time windows in the embedded Web UI.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -279,6 +280,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-137**: MUST implement the pluggable `resources` CPU and memory monitoring module under `src/monitoring/` using Go standard library only via injectable sampler and history-store interfaces.
 - **DES-138**: MUST extend `monitoring.Runner` with optional per-module `ScheduledModule` cadence scheduling so modules with independent intervals tick accurately and reschedule live on `SIGHUP` without adding extra worker threads.
 - **DES-139**: MUST wire `ResourcesModule` in `src/service/supervisor.go` with a dedicated `sysinfo.Collector` isolated from REST polling and a `storage.Store` history adapter, suppressing alerting channel dispatch for telemetry-only samples.
+- **DES-140**: MUST extend `web.StatusProvider` in `src/web/rest_server.go` with `MonitoringHistory` and isolate bucketed time-series aggregation and query validation in `src/web/history.go` using Go standard library packages only (`CTN-014`).
+- **DES-141**: MUST render the CPU and memory history histogram inside embedded `src/web/assets/` using pure vanilla JavaScript and inline SVG with zero external URLs or libraries (`CTN-016`).
+- **DES-142**: MUST style the history histogram card, controls, tooltip, and selection brush using theme-aware CSS custom properties, responsive breakpoints, zero overflow, and 44px tap targets while preserving existing DOM IDs (`DES-126`).
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -418,6 +422,12 @@ Options:
 - **REQ-109**: MUST store each successful `resources` sample atomically in the monitoring database under canonical series `cpu.usage_percent` and `memory.used_percent` sharing one UTC timestamp.
 - **REQ-110**: MUST expose latest `resources` probe status and metric values in `monitoring.Runner.Snapshot()` and provide thread-safe historical range-query access through `monitoring.Runner.History(...)` and `Supervisor.MonitoringHistory(...)`.
 - **REQ-111**: MUST record a probe error without storing invalid metrics or crashing when resource sampling fails, and propagate `monitoring:resources-enabled` and `monitoring:resources-interval-sec` live on `SIGHUP`.
+- **REQ-112**: MUST expose `GET /api/v1/monitoring/history` accepting preset `window` (`1h`,`2h`,`6h`,`24h`,`3d`,`7d`, default `1h`), optional `from`/`to` (Unix seconds or RFC3339), and `buckets` (`1..360`, default `72`), returning HTTP 400 JSON errors on invalid input.
+- **REQ-113**: MUST aggregate `cpu.usage_percent` and `memory.used_percent` over `[from, to]` into uniform time buckets with `avg`, `min`, `max`, `count`, null empty buckets, window summaries, `raw_counts`, `Cache-Control: no-store`, CORS headers, and zero secrets.
+- **REQ-114**: MUST render an additive CPU and Memory History card in the embedded Web UI displaying grouped histogram bars over a 0%–100% grid, time axis labels, summary KPIs, and an empty-data state.
+- **REQ-115**: MUST provide selectable time-window controls (`1h`, `2h`, `6h`, `24h`, `3d`, `7d`) that reset active zoom, update `aria-pressed`, fetch `/api/v1/monitoring/history?window=<selected>` immediately, and throttle background refreshes when unzoomed.
+- **REQ-116**: MUST support mouse-hover and tap inspection over the histogram highlighting the active bucket and crosshair while showing a bounded tooltip with timestamp range, CPU/memory `avg`, `min–max`, and sample count.
+- **REQ-117**: MUST support zooming via drag-brush selection, pointer-centered mouse-wheel zoom, and `+`/`−`/reset controls (including double-click reset), re-querying `/api/v1/monitoring/history?from=...&to=...&buckets=...` and pausing automatic window overwrites while zoomed.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -494,3 +504,6 @@ Options:
 - **TST-074**: MUST verify `REQ-107` via CLI tests checking `--get`, `--set`, `--unset`, `--print`, `--info`, bounds validation (`1..3600`, `yes`/`no`), `LoadServiceConfig`, and updated golden configuration trees.
 - **TST-075**: MUST verify `DES-137`, `DES-138`, `REQ-108`, `REQ-109`, and `REQ-111` via `tests/monitoring_test.go` covering stdlib-only isolation, clamping, batch storage, error handling, alerting suppression, and independent per-module scheduling.
 - **TST-076**: MUST verify `DES-139` and `REQ-108` through `REQ-111` via supervisor end-to-end tests covering dedicated differential CPU/memory capture into `storage.Store`, historical queries, live `SIGHUP` cadence/toggle reload, and disk persistence across shutdown.
+- **TST-077**: MUST verify `DES-140`, `REQ-112`, `REQ-113`, and `CTN-020` in `tests/web_test.go` covering all preset windows, Unix/RFC3339 bounds, bucket aggregation accuracy, empty buckets, 400 validation errors, CORS/`no-store` headers, and zero secret exposure.
+- **TST-078**: MUST verify end-to-end `Supervisor` through `THR:main#tcp-entrypoint` and `THR:main#rest-server` `GET /api/v1/monitoring/history` queries (preset and zoomed `from`/`to`) against real `storage.Store` data in `tests/service_test.go`.
+- **TST-079**: MUST verify `DES-141`, `DES-142`, `REQ-114` through `REQ-117`, `CTN-016`, and `CTN-020` via `node tests/web_ui_test.js` covering SVG histogram, empty state, window buttons, hover tooltip, zoom/reset flows, zoom-safe polling, CSS, and legacy DOM IDs.

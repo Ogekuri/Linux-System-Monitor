@@ -574,14 +574,14 @@ func (s *Supervisor) Storage() *storage.Store {
 	return s.store
 }
 
-// MonitoringHistory returns historical time-series samples recorded by monitoring modules.
+// MonitoringHistory implements web.StatusProvider returning historical time-series samples recorded by monitoring modules.
 // @brief Provide thread-safe range-query access to historical monitoring metrics.
 // @details Delegates to monitoring.Runner.History backed by storage.Store; returns an empty non-nil slice when unavailable.
 // @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent).
 // @param from Inclusive lower time bound (zero leaves lower bound open).
 // @param to Inclusive upper time bound (zero leaves upper bound open).
 // @return Cloned slice of monitoring.MetricPoint values.
-// @satisfies PRJ-017 DES-139 REQ-110
+// @satisfies PRJ-017 PRJ-018 DES-139 DES-140 REQ-110 REQ-112 REQ-113
 func (s *Supervisor) MonitoringHistory(series string, from, to time.Time) []monitoring.MetricPoint {
 	if s.monitorRunner == nil {
 		return []monitoring.MetricPoint{}

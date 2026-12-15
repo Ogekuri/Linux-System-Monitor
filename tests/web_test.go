@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image/png"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,8 @@ type fakeProvider struct {
 	origin       string
 	webPushStore *alerting.WebPushStore
 	webPushOff   bool
+	history      map[string][]monitoring.MetricPoint
+	now          time.Time
 }
 
 func (f fakeProvider) AppStatus() web.AppStatusSnapshot {
@@ -158,8 +161,28 @@ func (f fakeProvider) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPus
 	return removed, f.WebPushConfig(), err
 }
 
+func (f fakeProvider) MonitoringHistory(series string, from, to time.Time) []monitoring.MetricPoint {
+	pts := f.history[series]
+	out := make([]monitoring.MetricPoint, 0, len(pts))
+	for _, pt := range pts {
+		if !from.IsZero() && pt.Timestamp < from.UTC().Unix() {
+			continue
+		}
+		if !to.IsZero() && pt.Timestamp > to.UTC().Unix() {
+			continue
+		}
+		out = append(out, pt)
+	}
+	return out
+}
+
 func (f fakeProvider) CORSOrigin() string { return f.origin }
-func (f fakeProvider) Now() time.Time     { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) }
+func (f fakeProvider) Now() time.Time {
+	if !f.now.IsZero() {
+		return f.now
+	}
+	return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+}
 
 // @satisfies TST-052 PRJ-012 PRJ-013 CTN-016 DES-107 DES-113 DES-114 REQ-068 REQ-069 REQ-071
 func TestHTTPAndRESTHandlers(t *testing.T) {
@@ -497,6 +520,208 @@ func TestRESTWebPushEndpointsValidationAndNoSecretLeak(t *testing.T) {
 		t.Fatalf("POST /api/v1/push/unsubscribe returned %d: %s", unsubRec.Code, unsubRec.Body.String())
 	}
 	contains(t, unsubRec.Body.String(), `"status":"unsubscribed"`, `"removed":true`, `"subscriberCount":0`)
+}
+
+// @satisfies TST-077 PRJ-018 CTN-014 CTN-020 DES-140 REQ-112 REQ-113
+func TestRESTMonitoringHistoryEndpoint(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	store, err := alerting.NewWebPushStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Arrange deterministic CPU and memory samples spanning [now-60m, now] with deliberate empty gap buckets.
+	base := now.Add(-time.Hour)
+	prov := fakeProvider{
+		origin:       "http://127.0.0.1:8080",
+		webPushStore: store,
+		now:          now,
+		history: map[string][]monitoring.MetricPoint{
+			monitoring.SeriesCPUUsagePercent: {
+				{Timestamp: base.Add(1 * time.Minute).Unix(), Value: 10.0},
+				{Timestamp: base.Add(5 * time.Minute).Unix(), Value: 20.0},
+				{Timestamp: base.Add(10 * time.Minute).Unix(), Value: 30.0},
+				// Bucket 1 (15m..30m) intentionally empty for CPU
+				{Timestamp: base.Add(35 * time.Minute).Unix(), Value: 0.0}, // explicit 0% distinct from null
+				{Timestamp: base.Add(55 * time.Minute).Unix(), Value: 80.555},
+				{Timestamp: now.Unix(), Value: 50.0},
+				{Timestamp: base.Add(2 * time.Minute).Unix(), Value: math.NaN()},
+			},
+			monitoring.SeriesMemoryUsedPercent: {
+				{Timestamp: base.Add(2 * time.Minute).Unix(), Value: 40.0},
+				{Timestamp: base.Add(12 * time.Minute).Unix(), Value: 60.0},
+				{Timestamp: base.Add(58 * time.Minute).Unix(), Value: 75.25},
+			},
+		},
+	}
+	restHandler := web.NewRESTHandler(prov)
+
+	// 1) Default query (window=1h, buckets=72) + CORS + no-store + zero secrets.
+	defRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(defRec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/history", nil))
+	if defRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/monitoring/history returned %d: %s", defRec.Code, defRec.Body.String())
+	}
+	equal(t, defRec.Header().Get("Access-Control-Allow-Origin"), "http://127.0.0.1:8080")
+	equal(t, defRec.Header().Get("Cache-Control"), "no-store")
+	for _, secret := range store.Secrets() {
+		if secret != "" && strings.Contains(defRec.Body.String(), secret) {
+			t.Fatalf("VAPID secret leaked in /api/v1/monitoring/history")
+		}
+	}
+	for _, forbidden := range []string{"pushover_token", "pushover_user", "pushover-token", "pushover-user"} {
+		if strings.Contains(defRec.Body.String(), forbidden) {
+			t.Fatalf("forbidden secret key %q found in history response", forbidden)
+		}
+	}
+	var defResp web.HistoryResponse
+	if err := json.Unmarshal(defRec.Body.Bytes(), &defResp); err != nil {
+		t.Fatalf("invalid history JSON: %v", err)
+	}
+	equal(t, defResp.Window, "1h")
+	if defResp.ToUnix-defResp.FromUnix != 3600 {
+		t.Fatalf("expected 3600s default span, got %d", defResp.ToUnix-defResp.FromUnix)
+	}
+	if len(defResp.Buckets) != 72 || defResp.BucketWidthSec != 50 {
+		t.Fatalf("expected 72 buckets of 50s, got %d buckets of %ds", len(defResp.Buckets), defResp.BucketWidthSec)
+	}
+
+	// 2) All 6 preset windows resolve exact spans.
+	for _, tc := range []struct {
+		window  string
+		spanSec int64
+	}{
+		{"1h", 3600},
+		{"2h", 7200},
+		{"6h", 21600},
+		{"24h", 86400},
+		{"3d", 259200},
+		{"7d", 604800},
+	} {
+		rec := httptest.NewRecorder()
+		restHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/history?window="+tc.window, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("window=%s returned %d: %s", tc.window, rec.Code, rec.Body.String())
+		}
+		var resp web.HistoryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("window=%s decode error: %v", tc.window, err)
+		}
+		equal(t, resp.Window, tc.window)
+		if resp.ToUnix-resp.FromUnix != tc.spanSec {
+			t.Fatalf("window=%s expected span %d, got %d", tc.window, tc.spanSec, resp.ToUnix-resp.FromUnix)
+		}
+	}
+
+	// 3) Exact bucket aggregation accuracy (buckets=4 => 900s each) + explicit 0% vs null empty bucket.
+	aggRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(aggRec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/history?window=1h&buckets=4", nil))
+	if aggRec.Code != http.StatusOK {
+		t.Fatalf("buckets=4 returned %d: %s", aggRec.Code, aggRec.Body.String())
+	}
+	var aggResp web.HistoryResponse
+	if err := json.Unmarshal(aggRec.Body.Bytes(), &aggResp); err != nil {
+		t.Fatalf("buckets=4 decode error: %v", err)
+	}
+	if len(aggResp.Buckets) != 4 || aggResp.BucketWidthSec != 900 {
+		t.Fatalf("expected 4 buckets of 900s, got len=%d width=%d", len(aggResp.Buckets), aggResp.BucketWidthSec)
+	}
+	// Bucket 0: CPU {10, 20, 30} => avg=20, min=10, max=30, count=3; Memory {40, 60} => avg=50, min=40, max=60, count=2.
+	if aggResp.Buckets[0].CPU == nil || aggResp.Buckets[0].CPU.Avg != 20 || aggResp.Buckets[0].CPU.Min != 10 || aggResp.Buckets[0].CPU.Max != 30 || aggResp.Buckets[0].CPU.Count != 3 {
+		t.Fatalf("unexpected bucket 0 CPU stats: %+v", aggResp.Buckets[0].CPU)
+	}
+	if aggResp.Buckets[0].Memory == nil || aggResp.Buckets[0].Memory.Avg != 50 || aggResp.Buckets[0].Memory.Count != 2 {
+		t.Fatalf("unexpected bucket 0 Memory stats: %+v", aggResp.Buckets[0].Memory)
+	}
+	// Bucket 1: empty => both CPU and Memory MUST be nil (JSON null).
+	if aggResp.Buckets[1].CPU != nil || aggResp.Buckets[1].Memory != nil {
+		t.Fatalf("expected nil CPU/Memory on empty bucket 1, got cpu=%+v mem=%+v", aggResp.Buckets[1].CPU, aggResp.Buckets[1].Memory)
+	}
+	contains(t, aggRec.Body.String(), `"cpu":null,"memory":null`)
+	// Bucket 2: CPU has explicit 0.0% sample => non-nil with avg=0, count=1.
+	if aggResp.Buckets[2].CPU == nil || aggResp.Buckets[2].CPU.Avg != 0 || aggResp.Buckets[2].CPU.Count != 1 {
+		t.Fatalf("expected explicit 0%% CPU bucket 2, got %+v", aggResp.Buckets[2].CPU)
+	}
+	// Bucket 3: CPU {80.555, 50.0} (including boundary timestamp == toUnix) => avg=65.28, min=50, max=80.56, count=2.
+	if aggResp.Buckets[3].CPU == nil || aggResp.Buckets[3].CPU.Avg != 65.28 || aggResp.Buckets[3].CPU.Min != 50 || aggResp.Buckets[3].CPU.Max != 80.56 || aggResp.Buckets[3].CPU.Count != 2 {
+		t.Fatalf("unexpected bucket 3 CPU stats: %+v", aggResp.Buckets[3].CPU)
+	}
+	if aggResp.RawCounts.CPU != 6 || aggResp.RawCounts.Memory != 3 {
+		t.Fatalf("unexpected raw counts (NaN must be excluded): %+v", aggResp.RawCounts)
+	}
+	if aggResp.Summary.CPU.Samples != 6 || aggResp.Summary.CPU.Latest == nil || *aggResp.Summary.CPU.Latest != 50.0 || *aggResp.Summary.CPU.Min != 0 || *aggResp.Summary.CPU.Max != 80.56 {
+		t.Fatalf("unexpected CPU summary: %+v", aggResp.Summary.CPU)
+	}
+	if aggResp.Summary.Memory.Samples != 3 || aggResp.Summary.Memory.Latest == nil || *aggResp.Summary.Memory.Latest != 75.25 {
+		t.Fatalf("unexpected Memory summary: %+v", aggResp.Summary.Memory)
+	}
+
+	// 4) Custom from/to via Unix seconds and RFC3339 timestamps.
+	unixURL := "/api/v1/monitoring/history?from=" + strings.TrimSpace(time.Unix(base.Unix(), 0).UTC().Format("2006-01-02T15:04:05Z")) + "&to=" + now.Format(time.RFC3339) + "&buckets=6"
+	rfcRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(rfcRec, httptest.NewRequest(http.MethodGet, unixURL, nil))
+	if rfcRec.Code != http.StatusOK {
+		t.Fatalf("RFC3339 custom query returned %d: %s", rfcRec.Code, rfcRec.Body.String())
+	}
+	var rfcResp web.HistoryResponse
+	if err := json.Unmarshal(rfcRec.Body.Bytes(), &rfcResp); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, rfcResp.Window, "custom")
+	if len(rfcResp.Buckets) != 6 || rfcResp.BucketWidthSec != 600 {
+		t.Fatalf("expected 6 buckets of 600s, got %d of %ds", len(rfcResp.Buckets), rfcResp.BucketWidthSec)
+	}
+
+	epochRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(epochRec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/history?from=1797332400&to=1797336000&buckets=10", nil))
+	if epochRec.Code != http.StatusOK {
+		t.Fatalf("Unix custom query returned %d: %s", epochRec.Code, epochRec.Body.String())
+	}
+	var epochResp web.HistoryResponse
+	if err := json.Unmarshal(epochRec.Body.Bytes(), &epochResp); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, epochResp.Window, "custom")
+	if epochResp.FromUnix != 1797332400 || epochResp.ToUnix != 1797336000 || len(epochResp.Buckets) != 10 {
+		t.Fatalf("unexpected Unix custom response: from=%d to=%d len=%d", epochResp.FromUnix, epochResp.ToUnix, len(epochResp.Buckets))
+	}
+
+	// 5) Empty provider returns valid empty summary (nil stats, 0 samples) without error.
+	emptyHandler := web.NewRESTHandler(fakeProvider{origin: "http://127.0.0.1:8080", now: now})
+	emptyRec := httptest.NewRecorder()
+	emptyHandler.ServeHTTP(emptyRec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/history?window=1h&buckets=12", nil))
+	if emptyRec.Code != http.StatusOK {
+		t.Fatalf("empty history returned %d", emptyRec.Code)
+	}
+	var emptyResp web.HistoryResponse
+	if err := json.Unmarshal(emptyRec.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatal(err)
+	}
+	if emptyResp.RawCounts.CPU != 0 || emptyResp.RawCounts.Memory != 0 || emptyResp.Summary.CPU.Avg != nil || emptyResp.Summary.Memory.Avg != nil {
+		t.Fatalf("expected nil summary stats on empty history, got %+v", emptyResp)
+	}
+
+	// 6) HTTP 400 validation errors on malformed, unknown, inverted, or out-of-range parameters.
+	for _, badQuery := range []string{
+		"/api/v1/monitoring/history?window=15m",
+		"/api/v1/monitoring/history?window=30d",
+		"/api/v1/monitoring/history?buckets=0",
+		"/api/v1/monitoring/history?buckets=361",
+		"/api/v1/monitoring/history?buckets=abc",
+		"/api/v1/monitoring/history?from=not-a-date&to=1797336000",
+		"/api/v1/monitoring/history?from=1797332400&to=bad-date",
+		"/api/v1/monitoring/history?from=-10&to=1797336000",
+		"/api/v1/monitoring/history?from=1797336000&to=1797336000",
+		"/api/v1/monitoring/history?from=1797336001&to=1797336000",
+	} {
+		rec := httptest.NewRecorder()
+		restHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, badQuery, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for %s, got %d (%s)", badQuery, rec.Code, rec.Body.String())
+		}
+		equal(t, rec.Header().Get("Cache-Control"), "no-store")
+		contains(t, rec.Body.String(), `"error"`)
+	}
 }
 
 func containsAny(s string, subs ...string) bool {

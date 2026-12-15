@@ -122,6 +122,52 @@
       </div>
     </section>
 
+    <section class="card" id="history-card" aria-labelledby="history-title">
+      <div class="history-header">
+        <div class="history-title-group">
+          <h2 id="history-title">CPU &amp; Memory History</h2>
+          <span id="history-range-label" class="history-range-label">Last 1h</span>
+        </div>
+        <div class="history-controls">
+          <div id="history-window-controls" class="history-window-group" role="group" aria-label="History time window">
+            <button type="button" id="history-win-1h" class="history-btn active" data-window="1h" aria-pressed="true">1h</button>
+            <button type="button" id="history-win-2h" class="history-btn" data-window="2h" aria-pressed="false">2h</button>
+            <button type="button" id="history-win-6h" class="history-btn" data-window="6h" aria-pressed="false">6h</button>
+            <button type="button" id="history-win-24h" class="history-btn" data-window="24h" aria-pressed="false">24h</button>
+            <button type="button" id="history-win-3d" class="history-btn" data-window="3d" aria-pressed="false">3d</button>
+            <button type="button" id="history-win-7d" class="history-btn" data-window="7d" aria-pressed="false">7d</button>
+          </div>
+          <div id="history-zoom-controls" class="history-zoom-group" role="group" aria-label="History zoom controls">
+            <button type="button" id="history-zoom-in" class="history-btn" aria-label="Zoom in" title="Zoom in">+</button>
+            <button type="button" id="history-zoom-out" class="history-btn" aria-label="Zoom out" title="Zoom out">&minus;</button>
+            <button type="button" id="history-zoom-reset" class="history-btn" aria-label="Reset zoom" disabled>Reset Zoom</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="history-legend-row">
+        <div class="history-legend" aria-label="Chart legend">
+          <span class="legend-item"><span class="legend-swatch legend-cpu" aria-hidden="true"></span>CPU %</span>
+          <span class="legend-item"><span class="legend-swatch legend-mem" aria-hidden="true"></span>Memory %</span>
+        </div>
+        <span id="history-zoom-hint" class="history-hint muted">Hover to inspect &middot; Drag or scroll to zoom</span>
+      </div>
+
+      <dl class="kv-grid history-kpis">
+        <div><dt>CPU Avg / Max</dt><dd id="history-cpu-kpi">--</dd></div>
+        <div><dt>Memory Avg / Max</dt><dd id="history-mem-kpi">--</dd></div>
+        <div><dt>Samples (CPU / Mem)</dt><dd id="history-samples-kpi">0 / 0</dd></div>
+        <div><dt>Bucket Width</dt><dd id="history-bucket-kpi">--</dd></div>
+      </dl>
+
+      <div id="history-chart-stage" class="history-chart-stage">
+        <svg id="history-chart" class="history-svg" viewBox="0 0 800 280" role="img" aria-label="CPU and memory usage history histogram"></svg>
+        <div id="history-empty" class="history-empty hidden">No historical CPU or memory samples recorded in this range yet.</div>
+        <div id="history-tooltip" class="history-tooltip hidden" role="status" aria-live="polite"></div>
+      </div>
+      <div id="history-status" class="history-status muted"></div>
+    </section>
+
     <section class="card" aria-labelledby="monitoring-title">
       <h2 id="monitoring-title">Monitoring Modules</h2>
       <dl class="kv-grid">
