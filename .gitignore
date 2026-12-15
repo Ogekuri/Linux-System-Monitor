@@ -1,0 +1,75 @@
+##########################################
+# Exclude all files by default            #
+# (unignore rules will override this)    #
+##########################################
+/*
+*.*
+*/**
+
+##########################################
+# Include specific files and directories #
+##########################################
+!/.github/
+!/.github/workflows/
+!/.github/workflows/**/*.yml
+!/.github/workflows/
+!/.github/workflows/**/*.yaml
+!/.gitignore
+!/.galias.conf
+!README.md
+!CHANGELOG.md
+!WORKFLOW.md
+!TODO.md
+!LICENSE
+!LICENSE.txt
+!setup.py
+!pyproject.toml
+!uv.lock
+!package-lock.json
+!package.json
+!go.mod
+!go.sum
+!cmd/
+!cmd/**/*
+!src/
+!src/**/*
+!docs/
+!docs/**/*
+!guidelines/
+!guidelines/**/*
+!tests/
+!tests/**/*
+!usereq/
+!usereq/**/*
+!other-stuff/
+!other-stuff/**/*
+!scripts/
+!scripts/**/*.sh
+!images/
+!images/**/*
+!dist/
+!dist/**/*
+
+##########################################
+# Exclude specific files and directories #
+##########################################
+
+# Exclude github agents and prompts
+.github/agents/
+.github/prompts/
+
+# Local build, test and editor output
+/githubtemplatego
+/templatego
+*.exe
+*.test
+coverage.out
+coverage.html
+lcov.info
+cobertura.xml
+target/
+temp/
+.cache/
+.env
+.vscode/
+.idea/

@@ -1,0 +1,15 @@
+Application_Configuration - Configuration schema and command reference
+└── version_check - [Path: version_check] Online version check executed before argument parsing.
+    Full overwrite : --set version_check '{"disable-version-check":"no"}'
+    Reset block : --unset version_check
+    └── disable-version-check - [Selection: 2 allowed values] Disable the automatic online version check executed before argument parsing; --ver and --version stay active.
+        Default : "no" (restored via: --unset version_check:disable-version-check)
+        Set cmd : --set version_check:disable-version-check no
+        Allowed Values:
+        ╭───────┬─────────┬─────────╮
+        │ Value │ Default │ Meaning │
+        ╞═══════╪═════════╪═════════╡
+        │ no    │ default │ -       │
+        ├───────┼─────────┼─────────┤
+        │ yes   │         │ -       │
+        ╰───────┴─────────┴─────────╯

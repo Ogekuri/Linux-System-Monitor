@@ -1,0 +1,15 @@
+{
+  "notifications": {
+    "new_version_color": "bright_green",
+    "error_color": "bright_red"
+  },
+  "palette": {
+    "bright_green": "\u001b[92m",
+    "bright_red": "\u001b[91m",
+    "bright_yellow": "\u001b[93m",
+    "bright_blue": "\u001b[94m",
+    "bright_magenta": "\u001b[95m",
+    "bright_cyan": "\u001b[96m",
+    "bright_white": "\u001b[97m"
+  }
+}

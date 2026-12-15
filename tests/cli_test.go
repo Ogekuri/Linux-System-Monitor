@@ -1,0 +1,281 @@
+package tests
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Ogekuri/GitHub-Template-Go/src/cli"
+)
+
+const (
+	program   = "githubtemplatego"
+	shortName = "templatego"
+	repo      = "Ogekuri/GitHub-Template-Go"
+	module    = "github.com/" + repo
+	setting   = "version_check:disable-version-check"
+)
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func write(t *testing.T, path, value string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(value), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func equal(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func contains(t *testing.T, text string, fragments ...string) {
+	t.Helper()
+	for _, s := range fragments {
+		if !strings.Contains(text, s) {
+			t.Fatalf("missing %q in %q", s, text)
+		}
+	}
+}
+
+func invoke(t *testing.T, status int, args ...string) string {
+	t.Helper()
+	var out, diagnostic bytes.Buffer
+	got := cli.Run(args, &out, &diagnostic)
+	if got != status {
+		t.Fatalf("%v returned %d, want %d: %s %s", args, got, status, out.String(), diagnostic.String())
+	}
+	if status != 0 {
+		equal(t, out.String(), "")
+		contains(t, diagnostic.String(), "Error: ")
+		return diagnostic.String()
+	}
+	equal(t, diagnostic.String(), "")
+	return out.String()
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func isolate(t *testing.T) (config, cache string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("home", home)
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+	http.DefaultTransport = transport(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected request %s", req.URL)
+		return nil, nil
+	})
+	return filepath.Join(home, ".config", program, "config.json"), filepath.Join(home, ".cache", program, "check_version_idle-time.json")
+}
+
+func gated(t *testing.T) string {
+	config, cache := isolate(t)
+	write(t, cache, `{"idle_time_epoch":9999999999}`)
+	return config
+}
+
+func help(t *testing.T) string {
+	return strings.ReplaceAll(read(t, "testdata/help.txt"), "x.y.z", cli.Version)
+}
+
+// @satisfies TST-001 TST-014 TST-036 REQ-001 REQ-034 REQ-038 REQ-039
+func TestHelpAndStandaloneModifiers(t *testing.T) {
+	gated(t)
+	for _, args := range [][]string{nil, {"--help"}, {"--force"}, {"--dev"}, {"--develop"}, {"unknown"}, {"--help", "--upgrade"}} {
+		equal(t, invoke(t, 0, args...), help(t))
+	}
+}
+
+// @satisfies TST-008 TST-009 TST-024 REQ-019 REQ-020 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056
+func TestConfigurationTrees(t *testing.T) {
+	config := gated(t)
+	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
+		write(t, config, data)
+		for _, cmd := range []string{"print", "info"} {
+			tree := invoke(t, 0, "--"+cmd)
+			equal(t, tree, read(t, "testdata/"+cmd+".txt"))
+			contains(t, tree, "└── version_check - [Path: version_check]", "\n    └── disable-version-check", "\n        ╭", "\n        ╞", "\n        ├", "\n        ╰")
+			section := invoke(t, 0, "--"+cmd, "version_check")
+			param := invoke(t, 0, "--"+cmd, setting)
+			if !strings.HasPrefix(section, "version_check - ") || !strings.HasPrefix(param, "disable-version-check ") {
+				t.Fatal(section, param)
+			}
+		}
+	}
+}
+
+// @satisfies TST-010 TST-042 REQ-016 REQ-017 REQ-018 REQ-021 REQ-042 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 DES-101
+func TestConfigurationRoundTrip(t *testing.T) {
+	config := gated(t)
+	equal(t, invoke(t, 0, "--get", setting), "\"no\"\n")
+	equal(t, read(t, config), "{}\n")
+	for _, reset := range [][]string{{"--set", setting, "no"}, {"--unset", setting}, {"--unset", "version_check"}, {"--set", "version_check", "{}"}} {
+		equal(t, invoke(t, 0, "--set", setting, "yes"), "")
+		equal(t, read(t, config), "{\n  \"version_check\": {\n    \"disable-version-check\": \"yes\"\n  }\n}\n")
+		equal(t, invoke(t, 0, "--get", setting), "\"yes\"\n")
+		equal(t, invoke(t, 0, "--get", "version_check"), "{\"disable-version-check\": \"yes\"}\n")
+		contains(t, invoke(t, 0, "--print"), `"yes" (custom | default: "no")`)
+		equal(t, invoke(t, 0, reset...), "")
+		equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+	}
+	write(t, config, " { \"version_check\": {} } ")
+	equal(t, invoke(t, 0, "--print-raw"), " { \"version_check\": {} } ")
+	equal(t, invoke(t, 0, "--get", setting), "\"no\"\n")
+	invoke(t, 0, "--set", "version_check", `{"disable-version-check":"yes"}`)
+	equal(t, invoke(t, 0, "--get", setting), "\"yes\"\n")
+}
+
+// @satisfies TST-010 TST-042 DES-014 REQ-021 REQ-022 REQ-023 REQ-053
+func TestInvalidInputPreservesConfiguration(t *testing.T) {
+	config := gated(t)
+	write(t, config, "{}")
+	for _, args := range [][]string{{"--get"}, {"--set", setting}, {"--unset", ""}, {"--get", "version_check:"}, {"--get", "Version_check"}, {"--get", "disable-version-check"}, {"--info", "version_check:made-up"}, {"--print", setting + ":0"}, {"--set", setting, "maybe"}, {"--set", "version_check", "false"}, {"--set", "version_check", `{"extra":1}`}, {"--set", "version_check", "{"}, {"--print-raw", "extra"}} {
+		invoke(t, 1, args...)
+		equal(t, read(t, config), "{}")
+	}
+	for _, bad := range []string{"{", "false", "null", "[]", "\xff", `{"extra":1}`, `{"version_check":null}`, `{"version_check":{"disable-version-check":false}}`, `{"version_check":{"disable-version-check":"\ud800"}}`} {
+		write(t, config, bad)
+		invoke(t, 1, "--get", setting)
+		invoke(t, 1, "--unset", setting)
+		equal(t, invoke(t, 0, "--print-raw"), bad)
+	}
+	write(t, config, `{"x":"\ud800"}`)
+	invoke(t, 1, "--print")
+	write(t, config, `{"x":"\ud800\udc00\\ud800"}`)
+	invoke(t, 0, "--print")
+}
+
+type reply struct {
+	status int
+	body   string
+}
+
+func mockSources(t *testing.T, responses ...reply) {
+	t.Helper()
+	count := 0
+	http.DefaultTransport = transport(func(req *http.Request) (*http.Response, error) {
+		if count >= len(responses) {
+			t.Fatalf("extra request: %s", req.URL)
+		}
+		equal(t, req.Header.Get("User-Agent"), program+"/"+cli.Version)
+		deadline, ok := req.Context().Deadline()
+		if !ok || time.Until(deadline) > 2*time.Second {
+			t.Fatal("missing HTTP timeout")
+		}
+		switch req.URL.Host {
+		case "proxy.golang.org":
+			var path strings.Builder
+			for _, c := range module {
+				if c >= 'A' && c <= 'Z' {
+					path.WriteByte('!')
+				}
+				path.WriteRune(c)
+			}
+			equal(t, req.URL.String(), "https://proxy.golang.org/"+strings.ToLower(path.String())+"/@latest")
+		case "api.github.com":
+			equal(t, req.URL.String(), "https://api.github.com/repos/"+repo+"/releases/latest")
+		default:
+			t.Fatalf("unexpected URL: %s", req.URL)
+		}
+		r := responses[count]
+		count++
+		return &http.Response{StatusCode: r.status, Body: io.NopCloser(strings.NewReader(r.body)), Header: make(http.Header)}, nil
+	})
+	t.Cleanup(func() {
+		if count != len(responses) {
+			t.Errorf("got %d requests, expected %d", count, len(responses))
+		}
+	})
+}
+
+func proxyReply(v string) reply { return reply{200, fmt.Sprintf(`{"Version":"v%s"}`, v)} }
+
+func checkDelay(t *testing.T, path string, want int64) {
+	t.Helper()
+	var cache map[string]any
+	if err := json.Unmarshal([]byte(read(t, path)), &cache); err != nil || len(cache) != 4 {
+		t.Fatalf("cache: %v %v", cache, err)
+	}
+	for _, field := range []string{"last_check", "idle_time"} {
+		stamp := int64(cache[field+"_epoch"].(float64))
+		equal(t, cache[field+"_human"].(string), time.Unix(stamp, 0).UTC().Format(time.RFC3339))
+	}
+	if got := int64(cache["idle_time_epoch"].(float64) - cache["last_check_epoch"].(float64)); got != want {
+		t.Fatalf("delay %d, want %d", got, want)
+	}
+}
+
+// @satisfies TST-005 TST-006 TST-007 TST-011 TST-025 TST-028 TST-037 REQ-007 REQ-008 REQ-009 REQ-010 REQ-011 REQ-012 REQ-013 REQ-014 REQ-015 REQ-026 REQ-040 REQ-041 REQ-044 REQ-047
+func TestVersionGate(t *testing.T) {
+	config, cache := isolate(t)
+	newer := cli.Version + ".1rc1"
+	mockSources(t, proxyReply(newer), proxyReply(cli.Version), proxyReply("0.0"), reply{503, ""})
+	equal(t, invoke(t, 0, "--help"), "\x1b[92mNew version available: "+newer+" (installed version: "+cli.Version+")\x1b[0m\n"+help(t))
+	checkDelay(t, cache, 3600)
+	equal(t, invoke(t, 0), help(t))
+	for _, cfg := range []string{"{", `{"version_check":{"disable-version-check":"no"}}`} {
+		write(t, config, cfg)
+		write(t, cache, `{"idle_time_epoch":1}`)
+		equal(t, invoke(t, 0), help(t))
+		checkDelay(t, cache, 3600)
+	}
+	write(t, config, "[]")
+	write(t, cache, "invalid")
+	equal(t, invoke(t, 0), "\x1b[91mVersion check failed: HTTP 503 Service Unavailable\x1b[0m\n"+help(t))
+	checkDelay(t, cache, 86400)
+}
+
+// @satisfies TST-002 TST-013 TST-025 TST-026 REQ-002 REQ-027 REQ-028 REQ-029 REQ-030 REQ-031 REQ-043 REQ-045
+func TestReportBypassesDisableAndCache(t *testing.T) {
+	config, cache := isolate(t)
+	write(t, config, `{"version_check":{"disable-version-check":"yes"}}`)
+	equal(t, invoke(t, 0), help(t))
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatal("disabled check wrote cache")
+	}
+	write(t, cache, `{"idle_time_epoch":9999999999}`)
+	gh := reply{200, `{"tag_name":"v3.2.1"}`}
+	mockSources(t, proxyReply("2.0.0"), gh, reply{429, ""}, gh, proxyReply("2.0.0"), reply{503, ""}, reply{200, "{}"}, reply{200, "{"})
+	first := "Current Installed  : " + cli.Version + "\n"
+	equal(t, invoke(t, 0, "--ver", "--help"), first+"Latest @ Go proxy  : 2.0.0\nLatest @ GitHub    : 3.2.1\n")
+	checkDelay(t, cache, 3600)
+	contains(t, invoke(t, 0, "--version"), "\x1b[91mVersion check failed @ Go proxy: HTTP 429 Too Many Requests\x1b[0m", first, "Latest @ Go proxy  : unknown (HTTP 429 Too Many Requests)", "Latest @ GitHub    : 3.2.1")
+	checkDelay(t, cache, 86400)
+	contains(t, invoke(t, 0, "--ver"), "\x1b[91mVersion check failed @ GitHub:", "Latest @ GitHub    : unknown (HTTP 503 Service Unavailable)")
+	checkDelay(t, cache, 3600)
+	contains(t, invoke(t, 0, "--ver"), "response misses Version", "GitHub response is not valid JSON")
+	checkDelay(t, cache, 86400)
+}
+
+// @satisfies TST-027 REQ-046
+func TestCacheWriteFailure(t *testing.T) {
+	_, cache := isolate(t)
+	write(t, filepath.Dir(cache), "occupied")
+	mockSources(t, proxyReply(cli.Version))
+	equal(t, invoke(t, 0), help(t))
+}

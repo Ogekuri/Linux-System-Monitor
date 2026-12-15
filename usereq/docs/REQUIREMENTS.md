@@ -1,0 +1,368 @@
+# githubtemplatego Requirements
+
+## 1. Introduction
+
+### 1.1 Document Rules
+This document MUST follow these authoring rules (LLM-first, normative SRS):
+- This document MUST be written and maintained in English.
+- Use RFC 2119 keywords exclusively (MUST, MUST NOT, SHOULD, SHOULD NOT, MAY). Do not use "shall".
+- In requirements sections, every bullet MUST be a requirement and MUST start with a unique, stable Requirement ID (e.g., **REQ-001**).
+- Requirement IDs MUST be stable: never renumber, reuse, or repurpose an ID. Only the dedicated reorganization workflow may renumber and it MUST emit an old→new ID mapping.
+- Requirement ID prefixes MUST be consistent; the prefixes PRJ (project functions), CTN (project constraints), DES (design/implementation mandates), REQ (functional behaviors), and TST (verification requirements) are defined here before first use.
+- Each requirement MUST be atomic, single-sentence, and testable; target <= 35 words per requirement; split any compound behavior into separate IDs.
+- Write for other LLM Agents and automated parsers (high semantic density; no filler).
+- On every change to this document:
+  - Keep the first line as a level-1 title beginning with `# `.
+  - Do NOT add YAML front matter or in-document revision history; use git history / CHANGELOG.md for change tracking.
+
+### 1.2 Project Scope
+The Go module `github.com/Ogekuri/GitHub-Template-Go` provides two commands with the same English interface. Stable installation uses the public Go module proxy and release tags on `master`. Development installation resolves `develop` directly from GitHub.
+
+The CLI checks for updates before dispatch, except when disabled or throttled. Explicit version reports query both the proxy and GitHub. The configuration commands use `$HOME/.config/githubtemplatego/config.json`. Both commands share the implementation in `src/cli`.
+
+Keyword substitution mapping (skeleton initialization):
+
+| Keyword | Resolved value |
+| --- | --- |
+| `%AUTHOR%` | Francesco Rolando |
+| `%DESCRIPTION%` | GitHub template for Go app |
+| `%PROGRAM%` | githubtemplatego |
+| `%SHORTNAME%` | templatego |
+| `%SRCDIR%` | src/cli |
+| `%OWNER%` | Ogekuri |
+| `%REPOSITORY%` | Ogekuri/GitHub-Template-Go |
+
+Rename-instantiation mapping (`scripts/rename-me.sh`; literal source strings; a source string is active when its target value differs from it):
+
+| Parameter | Source string occurrence |
+| --- | --- |
+| `--description` (mandatory) | `GitHub template for Go app` |
+| `--program` (mandatory) | `githubtemplatego` |
+| `--shortname` (mandatory) | `templatego` |
+| `--repository` (mandatory) | `Ogekuri/GitHub-Template-Go` |
+| `--publishname` (mandatory) | `githubtemplatego` inside `.github/workflows/release-golang.yml` (A-15) |
+| `--author` (optional) | `Francesco Rolando` |
+| `--owner` (optional) | `Ogekuri` |
+
+Assumptions (non-normative; reversible interpretations of unspecified details):
+- **A-01**: The literal `(x.y.z)` in the help usage line is a runtime placeholder for the current installed version; all remaining help text is printed verbatim.
+- **A-02**: The six configuration commands are documented in the help screen under a `Configuration Commands:` section; the former `Commands:` section ending with the literal `...` line is removed.
+- **A-03**: Cache JSON key names are unspecified; the implementation MUST choose stable descriptive keys (e.g., `last_check_epoch`, `last_check_human`, `idle_time_epoch`, `idle_time_human`) and use them consistently.
+- **A-04**: A successful check with no newer release prints no notification and refreshes the cache with the standard 3600-second idle-delay.
+- **A-05**: On a failed check, the cache last-check timestamp records the failed attempt time and idle-time equals attempt time plus 86400 seconds.
+- **A-06**: After the automatic version check, execution always continues with normal argument parsing, regardless of the check outcome.
+- **A-07**: Version-check messages use English wording, preserving the user-request semantics "version available" versus "installed version".
+- **A-08**: The CLI uses the standard Go HTTP client synchronously.
+- **A-09**: Linux detection uses `runtime.GOOS`.
+- **A-10**: Go tests use isolated homes, injected HTTP responses and temporary repositories.
+- **A-11**: The binary target names equal `%PROGRAM%` (`githubtemplatego`, long name) and `%SHORTNAME%` (`templatego`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
+- **A-12**: Both command packages call the shared dispatcher.
+- **A-13**: The release workflow pins Ubuntu 24.04.
+- **A-14**: Renaming updates the module path and internal imports together.
+- **A-15**: The workflow displays the publish name while Go resolves packages from the module path.
+- **A-16**: Forced installation uses a fresh temporary module cache and rebuilds all packages.
+- **A-17**: Local execution uses `go run`.
+- **A-18**: HTTPS requests identify the program and version.
+- **A-19**: Version report labels retain the 18-character column width.
+- **A-20**: Each release contains a host bundle, a source archive and SHA256SUMS.
+- **A-21**: The host platform is the pair GOOS-GOARCH.
+- **A-22**: The GitHub Actions artifact exchanging `dist/` between workflow jobs is named `dist`; `actions/upload-artifact@v5` and `actions/download-artifact@v6` declare a Node24 runtime.
+- **A-23**: The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
+
+## 2. Project Requirements
+
+### 2.1 Project Functions
+- **PRJ-001**: MUST provide a Go CLI installable through the public module proxy from tagged master releases and directly from GitHub at develop.
+- **PRJ-002**: MUST support local execution of the CLI through the launcher script `scripts/githubtemplatego.sh`.
+- **PRJ-003**: MUST provide text-based management commands `--help`, `--ver`, `--version`, `--upgrade`, and `--uninstall`, implemented independently from the core application logic.
+- **PRJ-004**: MUST provide an automatic online new-version check that runs before CLI argument parsing and is throttled by an idle-time cache.
+- **PRJ-005**: MUST provide a text-only CLI interface in English; no GUI functionality is required.
+- **PRJ-006**: MUST provide configuration CLI commands `--get`, `--set`, `--unset`, `--print`, `--info`, and `--print-raw`, implemented additively without altering existing commands.
+- **PRJ-007**: MUST provide `scripts/build.sh`, an executable Bash script generating the complete pre-built distribution package with the project's native build tooling into `dist/`.
+- **PRJ-008**: MUST provide `scripts/pre-release-check.sh`, an executable Bash script performing the full release-readiness verification and leaving no generated artifacts in the repository.
+- **PRJ-009**: MUST provide `scripts/clean.sh`, an executable Bash script removing every repository-internal execution-generated temporary artifact while preserving tracked content and untracked user files.
+- **PRJ-010**: MUST provide `scripts/rename-me.sh`, an executable Bash script renaming a template copy across file contents, filenames, and paths to the target project names.
+
+### 2.2 Project Constraints
+- **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
+- **CTN-002**: MUST use the resolved template identities in module metadata, Go sources, scripts, tests and documentation.
+- **CTN-003**: MUST name the launcher `scripts/githubtemplatego.sh`.
+- **CTN-004**: MUST place the short command under `cmd/templatego`.
+- **CTN-005**: MUST keep shared application code under `src/cli`.
+- **CTN-006**: MUST hardcode the version-check HTTPS timeout to 2 seconds.
+- **CTN-007**: MUST hardcode the standard idle-delay to 3600 seconds and the failure backoff idle-delay to 86400 seconds.
+- **CTN-008**: MUST NOT expose configuration surfaces (CLI options or files) altering endpoint, timeout, or idle-delay values; the cache directory MUST derive from `$HOME`.
+- **CTN-009**: MUST execute upgrade and uninstall side effects only on Linux using Go installation conventions.
+- **CTN-010**: MUST NOT set `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` or `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` in `.github/workflows/release-golang.yml`.
+- **CTN-011**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/build.sh`, `scripts/clean.sh`, or `scripts/pre-release-check.sh`.
+- **CTN-012**: MUST diagnose missing `go` and exit nonzero before launcher delegation.
+- **CTN-013**: MUST delegate through `go run -mod=readonly ./cmd/githubtemplatego` with the original arguments.
+- **CTN-014**: MUST re-verify `scripts/rename-me.sh` at every source change, updating its substitution coverage when sources add or remove template-string occurrences, and MUST re-execute its test.
+
+## 3. Requirements
+
+### 3.1 Design and Implementation
+- **DES-001**: MUST define a buildable and installable Go module in `go.mod` with dependency checksums in `go.sum`.
+- **DES-002**: MUST include both command packages, shared code and embedded data in the published Go module.
+- **DES-003**: MUST expose exactly two binary targets, named `githubtemplatego` and `templatego`, both invoking the CLI dispatch defined in the `src/cli/` library modules.
+- **DES-004**: MUST locate the primary entrypoint in `cmd/githubtemplatego/main.go` and dispatch in `src/cli/core.go`.
+- **DES-005**: MUST isolate management commands (`--help`, `--ver`, `--version`, `--upgrade`, `--uninstall`) from core logic in the dedicated module `management.go` or clearly separated functions.
+- **DES-006**: MUST isolate the online version check (HTTPS query, cache persistence, notification rendering) in the dedicated module `version_check.go` invoked before argument parsing.
+- **DES-007**: MUST store the cache file at `$HOME/.cache/githubtemplatego/check_version_idle-time.json`, creating missing parent directories.
+- **DES-008**: SHOULD render notifications with ANSI SGR colors: bright green for availability, bright red for errors.
+- **DES-009**: SHOULD follow the proposed repository layout below (depth-limited; generated and virtual directories omitted).
+
+```
+.
+├── .github/workflows/release-golang.yml
+├── go.mod
+├── go.sum
+├── cmd/
+│   ├── githubtemplatego/main.go
+│   └── templatego/main.go
+├── scripts/
+│   ├── build.sh
+│   ├── clean.sh
+│   ├── githubtemplatego.sh
+│   ├── pre-release-check.sh
+│   └── rename-me.sh
+├── src/cli/
+│   ├── colors.json
+│   ├── config.go
+│   ├── core.go
+│   ├── management.go
+│   ├── render.go
+│   └── version_check.go
+├── tests/
+│   └── testdata/
+└── usereq/
+    └── docs/
+        └── REQUIREMENTS.md
+```
+
+- **DES-010**: MUST define one canonical in-code configuration schema covering sections, parameters, types, constraints, defaults, and descriptions, driving validation, path resolution, display, and documentation output.
+- **DES-011**: MUST isolate the configuration subsystem (schema, validation, atomic persistence, CLI handlers, renderer) in dedicated modules under `src/cli/`.
+- **DES-012**: MUST render `--print` and `--info` through one shared data-driven renderer emitting UTF-8 box-drawing trees from typed configuration nodes.
+- **DES-013**: MUST produce every table through one measured-width formatter rendering rectangular box-drawing rows anchored to the owning parameter detail prefix.
+- **DES-014**: MUST persist `--set` and `--unset` updates atomically via a same-directory temporary file, fsync, atomic replace, and prior-file preservation on any failure.
+- **DES-015**: MUST pin every JavaScript action referenced by `.github/workflows/release-golang.yml` to a major version whose declared runtime is Node24 or later.
+- **DES-016**: MUST name the release workflow `.github/workflows/release-golang.yml`.
+- **DES-017**: MUST request indexing of the tagged module through `GOPROXY=https://proxy.golang.org go list -m` only after verifying the tag commit belongs to master and matches the application version.
+- **DES-018**: MUST build and attach distribution assets for canonical version tags on any branch while restricting the indexing job to master tags.
+- **DES-019**: MUST document stable proxy installation first and describe direct installation and upgrades from develop separately.
+- **DES-020**: MUST implement `scripts/build.sh` in Bash, resolving the repository root independently of the invocation directory and handling paths containing spaces.
+- **DES-021**: MUST verify git and go availability before building and diagnose missing tools with nonzero status.
+- **DES-022**: MUST build both binaries via `go build` and package the Go module sources from the repository root.
+- **DES-023**: MUST use fresh staging directories for every build to exclude stale files from distribution archives.
+- **DES-024**: MUST diagnose failed builds and missing or empty archives with nonzero status.
+- **DES-025**: MUST print a final summary listing every produced artifact found in `dist/`.
+- **DES-026**: MUST implement `scripts/pre-release-check.sh` in Bash, resolving the repository root independently of the invocation directory and handling paths containing spaces.
+- **DES-027**: MUST execute checks fail-fast, terminating non-zero on the first failed mandatory check with a diagnostic naming the failed check.
+- **DES-028**: MUST fail verification when git or go is unavailable.
+- **DES-029**: MUST validate tracked shell scripts with `bash -n` and run ShellCheck on them when ShellCheck is installed.
+- **DES-030**: MUST analyze Go packages and tests via `go vet ./...` and fail on errors.
+- **DES-031**: MUST run the entire suite via `go test ./...` and fail on test errors.
+- **DES-032**: MUST build in an isolated temporary copy outside the repository.
+- **DES-033**: MUST verify both readable gzip archives, both executable commands and all distribution checksums.
+- **DES-034**: MUST remove, on success and on failure, every artifact, cache, and temporary file generated by the execution, using trap-based exit and signal handling.
+- **DES-035**: MUST terminate non-zero when final cleanup fails, even when all checks passed, and MUST NOT mask the original check outcome.
+- **DES-036**: MUST restrict cleanup to paths generated by the execution and MUST NOT delete user files, tracked content, or pre-existing modifications.
+- **DES-037**: MUST verify repository integrity at completion by comparing `git status --porcelain --ignored` output with the pre-execution baseline.
+- **DES-038**: MUST print readable per-phase logs and a final summary reporting the overall outcome and the failed phase on any failure.
+- **DES-039**: MUST execute in `scripts/pre-release-check.sh`, in the initial phases and before every build verification, a source static verification through the `cli-usereq` program resolved from `PATH`.
+- **DES-040**: MUST ignore temporary `target/` directories, local binaries and Go coverage files.
+- **DES-041**: MUST pin the `runs-on` label of every job in `.github/workflows/release-golang.yml` to the explicit label `ubuntu-24.04` and MUST NOT use the `ubuntu-latest` label.
+- **DES-042**: MUST source every release-workflow artifact from the repository tree at the tagged release commit, obtained by checking out that commit inside the same workflow run.
+- **DES-043**: MUST NOT execute `scripts/pre-release-check.sh` in the release workflow.
+- **DES-044**: MUST implement `scripts/clean.sh` in Bash, resolving the repository root independently of the invocation directory and handling paths containing spaces.
+- **DES-045**: MUST validate the required clean tooling (`git`) before removing and terminate non-zero naming any missing tool.
+- **DES-046**: MUST remove every `target/` directory at any depth under the repository root.
+- **DES-047**: MUST remove generated Go coverage data files named `coverage.out` during cleanup.
+- **DES-048**: MUST remove generated coverage reports named `coverage.html`, `lcov.info` or `cobertura.xml` during cleanup.
+- **DES-049**: MUST treat every absent cleanup target as a successful no-op, terminate non-zero on any removal failure, and log each handled target with a final summary.
+- **DES-050**: MUST restrict `scripts/clean.sh` removals to the enumerated generated paths and MUST NOT delete tracked files, untracked user files, or `$HOME` application data.
+- **DES-051**: MUST execute `scripts/clean.sh` from `scripts/build.sh` after toolchain validation and before every build action, terminating non-zero when the cleanup fails.
+- **DES-052**: MUST guarantee that two consecutive `scripts/build.sh` executions perform the build from the identical generated-path startup state.
+- **DES-053**: MUST draw every table the program prints using exclusively the base glyphs `─`, `│`, `╭`, `╮`, `╰`, `╯`, `├`, `┤`, `┬`, `┴`, `┼` and the separator glyphs `═`, `╤`, `╧`, `╞`, `╪`, `╡`.
+- **DES-054**: MUST render table outer borders with rounded corners: `╭`/`╮` on the top border, `╰`/`╯` on the bottom border, `┬`/`┴` column junctions.
+- **DES-055**: MUST separate each table header row from the content rows with the double-line border built from `╞`, `═`, `╪`, `╡`.
+- **DES-056**: MUST separate consecutive table content rows with the single-line border built from `├`, `─`, `┼`, `┤`.
+- **DES-057**: MUST declare a stable Go language version of at least 1.22 in `go.mod`.
+- **DES-058**: MUST use shared schema lookup functions in validation and rendering.
+- **DES-059**: MUST keep every README.md executed-command row byte-identical to the exact argv mandated by REQ-003, REQ-032, REQ-035, and REQ-036.
+- **DES-060**: MUST keep README.md configuration and color documentation consistent with the canonical schema (REQ-042) and the hardcoded color policy (REQ-040, CTN-008).
+- **DES-061**: MUST implement `scripts/rename-me.sh` in Bash resolving the template root from the script location, independent of the invocation directory and handling paths containing spaces.
+- **DES-062**: MUST accept mandatory parameters `--description`, `--program`, `--shortname`, `--repository`, and `--publishname`, terminating non-zero with a usage diagnostic when any is missing, empty, or newline-bearing.
+- **DES-063**: MUST accept optional author and owner values, preserving defaults when omitted unless a qualified repository provides the owner.
+- **DES-064**: MUST replace every active source-string occurrence inside all template text file contents, excluding the script itself, `.git`, `temp/`, and generated directories.
+- **DES-065**: MUST order substitutions so `githubtemplatego` is replaced before its substring `templatego`.
+- **DES-066**: MUST rename every file and directory whose name contains an active source string, applying the same mapping deepest-first.
+- **DES-067**: MUST substitute program-name occurrences inside `.github/workflows/release-golang.yml` with `publishname` before the global `program` substitution (A-15).
+- **DES-068**: MUST terminate non-zero with a diagnostic when any substitution, rename, or residual verification step fails.
+- **DES-069**: MUST verify after renaming that no active source string remains in any processed content, filename, or path, terminating non-zero with a diagnostic on any residual occurrence.
+- **DES-070**: MUST provide `.galias.conf` at the repository root as the galias configuration file driving release version-number management.
+- **DES-071**: MUST define three version rules capturing versions in README.md, shell script headers and the Go version constant in group 1.
+- **DES-072**: MUST anchor the Go version rule to the `Version` declaration in `src/cli/core.go`.
+- **DES-073**: MUST configure `.galias.conf` with branches `master`, `develop`, `work`, `build_script` `scripts/build.sh`, and `pre_release_check` `scripts/pre-release-check.sh`.
+- **DES-074**: MUST validate `tar` and `sha256sum` availability inside the `scripts/build.sh` toolchain loop and terminate non-zero naming the first missing tool.
+- **DES-075**: MUST derive the bundle platform from nonempty `go env GOOS` and `go env GOARCH` results.
+- **DES-076**: MUST derive both archive versions from the compiled application version constant.
+- **DES-077**: MUST stage `githubtemplatego-<version>-<goos>-<goarch>/` containing bin/githubtemplatego, bin/templatego, README.md and LICENSE.
+- **DES-078**: MUST package the staged bundle into a correspondingly named gzip tar archive under dist/ and remove staging files.
+- **DES-079**: MUST create `dist/githubtemplatego-<version>-source.tar.gz` containing the Go module metadata, both commands, shared sources, tests, scripts, README.md and LICENSE.
+- **DES-080**: MUST write `dist/SHA256SUMS` holding one `sha256sum`-format line per regular file directly under `dist/`, excluding itself, sorted by filename byte order.
+- **DES-081**: MUST store exactly the binary bundle, source archive and SHA256SUMS directly under dist/.
+- **DES-082**: MUST terminate non-zero with a diagnostic when any `dist/` artifact is absent or empty, or when the bundle archive listing lacks `bin/githubtemplatego` or `bin/templatego`.
+- **DES-083**: MUST restrict release workflow builds to scripts/build.sh.
+- **DES-084**: MUST execute scripts/build.sh in a dedicated build job after checking out the tagged commit and setting up Go.
+- **DES-085**: MUST terminate the `build` job non-zero when `dist/` holds no regular file after `scripts/build.sh` exits successfully.
+- **DES-086**: MUST upload `dist/` as one GitHub Actions artifact through `actions/upload-artifact` named `dist` at the end of the `build` job.
+- **DES-087**: MUST declare `needs: build` on the `release` job and restore the `dist` artifact into `dist/` through `actions/download-artifact`.
+- **DES-088**: MUST attach every file of the restored `dist/` to the GitHub release through the `files` input of `softprops/action-gh-release`.
+- **DES-089**: MUST keep the `.gitignore` negation rules `!dist/` and `!dist/**/*` so the build artifacts under `dist/` remain tracked in the repository.
+- **DES-090**: MUST preserve the `dist/` directory at the repository root during `scripts/clean.sh` execution because it holds tracked distribution artifacts.
+- **DES-091**: MUST begin every README.md chapter, defined as each level-1 heading section, with its `TODO:` instruction line(s) placed immediately after the heading and before any other chapter content.
+- **DES-092**: MUST keep the two title-chapter TODO lines: the post-`scripts/rename-me.sh` README completion instruction and the badges/description finalization instruction preserving formatting, structure, and menu sections.
+- **DES-093**: MUST keep the Feature Highlights TODO instructing completion with a brief, easy-to-read paragraph whose bulleted list summarizes the application's highest-value features.
+- **DES-094**: MUST keep the Quick Start TODO instructing completion with a first-use bring-up paragraph following the Installation, Configuration, Execution flow and omitting optional configuration details.
+- **DES-095**: MUST keep the Requirements TODO instructing completion with the prerequisite list for installing, configuring, or running the application, including third-party applications and external services.
+- **DES-096**: MUST keep the User's Guide TODO instructing completion with in-depth installation, execution, and removal (Install/Uninstall) descriptions plus the advanced configuration omitted from Quick Start.
+- **DES-097**: MUST keep the Documentation TODO instructing completion with information not placeable in other sections, organized into logical H2 and H3 sub-sections following documentation best practices.
+- **DES-098**: MUST keep the License TODO instructing review of all information regarding the application's usage license.
+- **DES-099**: MUST keep the Acknowledgments TODO instructing completion with acknowledgments to the authors of the projects from which the application derives or drew inspiration.
+- **DES-100**: MUST keep README.md free of unnecessary line-wrap breaks: every paragraph, list item, and table row occupies exactly one line, while headings, code blocks, and HTML element lines keep their required structure.
+- **DES-101**: MUST implement default-value pruning as one schema-driven normalization applied before validation and atomic persistence of every `--set` and `--unset` mutation.
+- **DES-102**: MUST NOT mandate any color or font attribute for table cell content; the DES-053 to DES-056 glyph mandates apply to borders and separators only.
+- **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
+- **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
+- **DES-105**: MUST print after successful residual verification one evidence line per active source string reporting the project-wide search and its zero occurrences.
+- **DES-106**: MUST leave `scripts/rename-me.sh` present and byte-unchanged on disk after every execution; the user removes it manually after success.
+- **DES-107**: MUST print after all evidence lines a final success message instructing the user to remove `scripts/rename-me.sh` through a change request.
+- **DES-108**: MUST name in the final message both the `/req-change` slash command and the `req-change` skill as valid change-request entry points.
+- **DES-109**: MUST print in the final message the exact change-request text `/req-change Remove the script scripts/rename-me.sh, its requirements, and all related tests.`
+- **DES-110**: MUST accept either a repository name or an owner/name pair and apply exactly one owner in module paths, imports and URLs.
+
+### 3.2 Functions
+- **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
+
+```
+Usage: githubtemplatego [command] [options] (x.y.z)
+
+Management Commands:
+  --upgrade   - Reinstall githubtemplatego on Linux; print manual command elsewhere.
+  --uninstall - Uninstall githubtemplatego on Linux; print manual command elsewhere.
+  --ver       - Print the githubtemplatego version.
+  --version   - Print the githubtemplatego version.
+  --help      - Print the full help screen.
+
+Configuration Commands:
+  --get       - Print the value at Path as one JSON document.
+  --set       - Parse Value into the schema type and persist it at Path.
+  --unset     - Restore Path to its schema default and persist atomically.
+  --print     - Print current values as a box-drawing tree, whole schema or at Path.
+  --info      - Print parameter documentation with defaults, constraints, and examples.
+  --print-raw - Print the exact bytes of the configuration JSON file.
+
+Options:
+  --dev       - With --upgrade: install from the GitHub development source (alias of --develop).
+  --develop   - With --upgrade: install from the GitHub development source.
+  --force     - With --upgrade: force full re-download and reinstallation.
+```
+
+- **REQ-002**: MUST print for `--ver` and `--version` the three-row version report with aligned version columns, bypassing the idle-time gate and cache file.
+- **REQ-003**: MUST install both command packages at `@latest` with `GOPROXY=https://proxy.golang.org go install` for standard Linux upgrades.
+- **REQ-004**: MUST NOT execute any upgrade command on non-Linux operating systems; MUST print a warning and the manual command of REQ-003 or REQ-035 matching the requested variant instead.
+- **REQ-005**: MUST uninstall both commands on Linux from GOBIN or the first GOPATH bin directory after verifying their module package paths.
+- **REQ-006**: MUST NOT execute any uninstall command on non-Linux operating systems; MUST print a warning and the manual command of REQ-005 instead.
+- **REQ-007**: MUST run the automatic version check before argument parsing on every invocation, subject to REQ-008 gating and REQ-043 suppression; `--ver` and `--version` bypass the gate.
+- **REQ-008**: MUST perform the HTTPS request only when the cache file is absent or the current epoch is greater than or equal to the cached idle-time; otherwise skip the check.
+- **REQ-009**: MUST query `https://proxy.golang.org/<escaped-module>/@latest` with a 2-second timeout whenever the check executes.
+- **REQ-010**: MUST persist, after every executed check, a cache JSON containing four fields: last-check epoch, last-check human-readable, idle-time epoch, idle-time human-readable.
+- **REQ-011**: MUST compute the idle-time epoch as the last-check epoch plus the applicable idle-delay: 3600 seconds on success, 86400 seconds on failure.
+- **REQ-012**: MUST print a bright green message comparing the available Go proxy version with the installed version when a newer Go proxy version is found.
+- **REQ-013**: MUST refresh the cache with the standard 3600-second idle-delay after every successful HTTPS check, regardless of comparison outcome (A-04).
+- **REQ-014**: MUST print a bright red message reporting the encountered error for any failed HTTPS check (HTTP 429, 503, timeout, or network error).
+- **REQ-015**: MUST write the cache with an idle-delay of 86400 seconds after any failed HTTPS check (A-05).
+- **REQ-016**: MUST provide `--get Path` printing the resolved value (stored override, or schema default when the file omits it) as one valid JSON document on stdout without decoration, labels, or confirmations.
+- **REQ-017**: MUST provide `--set Path Value` parsing Value into the schema type and persisting the validated configuration pruned of default-valued members atomically (REQ-049).
+- **REQ-018**: MUST provide `--unset Path` restoring the targeted parameter or section to its schema default and persisting atomically.
+- **REQ-019**: MUST provide `--print [Path]` rendering current values as a box-drawing tree whose section headings carry `[Path: <canonical path>]`.
+- **REQ-020**: MUST provide `--info [Path]` rendering per-parameter type, constraints, description, default, and complete shell-valid `--set` and `--unset` command examples.
+- **REQ-021**: MUST provide `--print-raw` writing the exact bytes of the global configuration JSON file to stdout without reformatting or added text.
+- **REQ-022**: MUST resolve configuration paths as case-sensitive, colon-separated canonical tokens and reject unknown or misplaced tokens with a stderr diagnostic.
+- **REQ-023**: MUST exit 1 with a clear stderr diagnostic on any configuration CLI failure, emit valid output on stdout only, and print nothing on failure.
+- **REQ-026**: MUST color version-check notifications with the ANSI prefixes from the embedded internal color JSON of the dedicated file `src/cli/colors.json`.
+- **REQ-027**: MUST format each `--ver` report row as `<label padded to 18 characters> : <version>`, rendering the labels `Current Installed`, `Latest @ Go proxy`, and `Latest @ GitHub` with aligned version numbers.
+- **REQ-028**: MUST fill the `Latest @ Go proxy` report row with the latest version from `https://proxy.golang.org/<escaped-module>/@latest`.
+- **REQ-029**: MUST fill the `Latest @ GitHub` report row with the latest release tag from `https://api.github.com/repos/Ogekuri/GitHub-Template-Go/releases/latest`, stripped of its `v` prefix.
+- **REQ-030**: MUST print `unknown (<reason>)` in place of the version for a failed report source, `<reason>` naming the encountered error, plus a bright red note naming that source.
+- **REQ-031**: MUST update the version-check cache from the report Go proxy outcome only: 3600-second idle-delay on success, 86400-second idle-delay on failure.
+- **REQ-032**: MUST install both command packages at `@develop` with `GOPROXY=direct go install` on Linux for either development flag.
+- **REQ-033**: MUST NOT execute any develop-upgrade command on non-Linux operating systems; MUST print a warning and the manual command of REQ-032 or REQ-036 matching the requested variant instead.
+- **REQ-034**: MUST interpret `--dev` and `--develop` as equivalent source modifiers of `--upgrade`, leaving every other argument combination to the existing dispatch behavior.
+- **REQ-035**: MUST perform REQ-003 with a fresh temporary GOMODCACHE and `-a -modcacherw` for forced stable upgrades.
+- **REQ-036**: MUST perform REQ-032 with a fresh temporary GOMODCACHE and `-a -modcacherw` for forced development upgrades.
+- **REQ-037**: MUST apply the full forcing behavior only to the `--force` variants of `--upgrade`; non-forced variants MUST execute their upgrading argv without additional forcing flags.
+- **REQ-038**: MUST interpret `--force` exclusively as an auxiliary modifier of `--upgrade`, leaving every other argument combination to the existing dispatch behavior.
+- **REQ-039**: MUST list every implemented command flag in the `--help` screen under Management Commands or Configuration Commands, each with a one-line English description.
+- **REQ-040**: MUST hold every notification color name and its ANSI SGR prefix in one embedded JSON document inside the dedicated file `src/cli/colors.json`.
+- **REQ-041**: MUST assign the embedded JSON new-version color `bright_green` and error color `bright_red`, exposing both ANSI prefixes via the embedded notification palette.
+- **REQ-042**: MUST define the canonical schema parameter `version_check:disable-version-check` as a Selection parameter with allowed values `no` and `yes` and schema default `no`.
+- **REQ-043**: MUST skip the automatic version check entirely, executing no HTTPS request and no cache write, when `disable-version-check` is set to `yes`.
+- **REQ-044**: MUST treat an absent, unreadable, malformed, or non-object configuration file as `disable-version-check` unset, keeping the REQ-007 check enabled.
+- **REQ-045**: MUST keep the `--ver` and `--version` report active with its REQ-002 fetches and REQ-031 cache update regardless of the `disable-version-check` value.
+- **REQ-046**: MUST treat version-check cache persistence as best effort: a failing cache write MUST NOT raise, print, or alter exit status and argument dispatch (refines REQ-010, A-06).
+- **REQ-047**: MUST compare versions by tolerant tuple parsing: every dot-separated component contributes its leading integer digits; missing or non-numeric prefixes evaluate as zero.
+- **REQ-048**: MUST execute the identical CLI dispatch of the `githubtemplatego` binary when invoked through the deployed `templatego` short-name binary.
+- **REQ-049**: MUST persist in the configuration file only parameters whose values differ from their schema defaults; default-valued members MUST NOT appear in the file.
+- **REQ-050**: MUST remove from the configuration file every parameter whose configured value equals its schema default, including through `--set` of the default value.
+- **REQ-051**: MUST omit every section left without persisted members after default-value pruning, reducing an all-default configuration to an empty JSON object.
+- **REQ-052**: MUST create an absent configuration file during storage bootstrap as an empty JSON object containing no configuration member.
+- **REQ-053**: MUST treat a persisted configuration with absent schema members as valid, applying schema defaults, while rejecting unknown members.
+
+## 4. Test Requirements
+- **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
+- **TST-002**: MUST verify REQ-002 by invoking `--ver` and asserting the three-row aligned report prints and the fetches execute even with an unexpired cache file.
+- **TST-003**: MUST verify exact Linux upgrade commands and environments for both channels and force modes plus removal of both installed commands.
+- **TST-004**: MUST verify non-Linux warnings and manual commands without executing upgrades or removing binaries.
+- **TST-005**: MUST verify REQ-007, REQ-008, and REQ-009 with a mocked Go proxy endpoint: absent cache triggers one request; unexpired cache triggers none; timeout equals 2 seconds.
+- **TST-006**: MUST verify REQ-010, REQ-011, REQ-012, and REQ-013 by mocking a newer-release response; pass iff bright green output prints and the cache holds four fields with idle-time equal to check time plus 3600.
+- **TST-007**: MUST verify REQ-014 and REQ-015 by mocking an HTTP 503 response; pass iff a bright red error message prints and cache idle-time equals attempt time plus 86400.
+- **TST-008**: MUST verify `--print` and `--info` against complete golden outputs of the schema-shaped tree: the `Application_Configuration` root with every schema section and stale-schema tolerance.
+- **TST-009**: MUST verify tree structural invariants and table alignment: real-node edges match schema topology and every detail line carries its owner prefix.
+- **TST-010**: MUST exercise all six configuration commands with isolated HOME, verifying round trips, schema output and unknown path diagnostics with status 1.
+- **TST-011**: MUST verify REQ-026 and REQ-041 by asserting the version-check notifications render with the hardcoded bright green and bright red ANSI prefixes from the embedded color JSON.
+- **TST-012**: MUST verify DES-015 and CTN-010 by parsing `.github/workflows/release-golang.yml` and asserting every `uses:` pin meets the Node24-or-later runtime constraint with no fallback variable present.
+- **TST-013**: MUST verify REQ-027 through REQ-031 with mocked Go proxy and GitHub payloads: exact aligned rows, `unknown (<reason>)` rows plus red notes on failures, and cache deltas driven only by the Go proxy outcome.
+- **TST-014**: MUST verify both develop aliases, forced variants, matching manual commands and absence of upgrades for standalone modifiers.
+- **TST-015**: MUST verify master ancestry and tag checks gate proxy indexing while canonical tags trigger GitHub releases on all branches.
+- **TST-016**: MUST run scripts/build.sh twice from identical cleaned states and verify exactly three distribution files with valid checksums after each run.
+- **TST-017**: MUST verify DES-026 through DES-038 by executing `./scripts/pre-release-check.sh`; pass iff exit code is 0 and `git status --porcelain --ignored` equals the pre-execution baseline.
+- **TST-018**: MUST verify DES-027, DES-034, and DES-035 in an isolated repository copy with an injected failing tool; pass iff exit code is non-zero, the diagnostic names the failed phase, and no generated artifacts remain.
+- **TST-019**: MUST verify with git check-ignore that target/ and Go coverage output are ignored.
+- **TST-020**: MUST verify DES-041 by parsing `.github/workflows/release-golang.yml` and asserting every `runs-on` value equals `ubuntu-24.04` and no `ubuntu-latest` label remains.
+- **TST-021**: MUST verify that only scripts/build.sh builds the tagged source in the release workflow and pre-release checks are absent.
+- **TST-022**: MUST run cleanup twice in a temporary repository, confirming generated targets disappear, the second run removes nothing and dist/, tracked content and user files survive.
+- **TST-023**: MUST verify build cleanup precedes compilation and all three lifecycle scripts omit destructive Git commands.
+- **TST-024**: MUST verify table glyphs, rounded corners and single and double separators against the required rendering.
+- **TST-025**: MUST verify disabled checks skip requests and cache writes while default, missing and malformed configurations allow checks.
+- **TST-026**: MUST verify REQ-045 by asserting `--ver` fetches Go proxy and GitHub and refreshes the cache even when `disable-version-check` is `yes`.
+- **TST-027**: MUST verify REQ-046 with an unwritable cache directory in an isolated `$HOME`: the CLI still dispatches, exits 0, and prints no traceback.
+- **TST-028**: MUST verify REQ-047 with a mocked Go proxy version carrying a non-integer suffix (e.g. `9.9.9rc1`): no error note prints and comparison uses leading integers.
+- **TST-029**: MUST verify launcher failure without go and exact read-only delegation with all arguments.
+- **TST-030**: MUST verify the go.mod language version satisfies DES-057.
+- **TST-031**: MUST verify exactly the two expected commands share one dispatcher.
+- **TST-032**: MUST verify DES-059 and DES-060 by parsing `README.md`: upgrade rows match the mandated argv and no schema-empty or configurable-color claims remain.
+- **TST-033**: MUST rename a temporary template copy with seven arguments, verify script retention byte-for-byte, check distinct publication naming and compile the renamed commands.
+- **TST-034**: MUST verify absence of original active names in processed contents and paths while excluding generated artifacts and the retained script.
+- **TST-035**: MUST verify every galias rule captures only versions matching the compiled Go Version.
+- **TST-036**: MUST derive installed version expectations from the compiled Version constant.
+- **TST-037**: MUST derive mock versions compared by the automatic check from Version to tolerate release bumps.
+- **TST-038**: MUST verify build uploads dist, release depends on build, restores dist and attaches dist/*.
+- **TST-039**: MUST verify DES-089 by parsing `.gitignore` and running `git check-ignore -v --no-index`; pass iff the negation rules `!dist/` and `!dist/**/*` are present and `dist/` artifacts are not ignored.
+- **TST-040**: MUST verify DES-091 through DES-099 by parsing README.md; pass iff every level-1 heading is immediately followed by its TODO line(s) carrying the mandated instructions.
+- **TST-041**: MUST verify DES-100 by scanning README.md outside fenced code blocks, headings, and HTML element lines; pass iff no sentence-continuation line break (line-wrap) remains.
+- **TST-042**: MUST verify isolated empty bootstrap, default reads, sparse validation, non-default persistence, default pruning and unset operations yielding an empty object.
+- **TST-043**: MUST verify DES-039, DES-103, and DES-104 by executing `scripts/pre-release-check.sh` with a `cli-usereq`-less `PATH` and with a non-zero-exiting stub: pass iff both runs abort non-zero naming the static-source-check phase.
+- **TST-044**: MUST verify DES-105 to DES-109 by asserting on a successful TST-033 run the per-active-source evidence lines and the byte-exact final change-request message.
+- **TST-045**: MUST verify both repository argument forms generate consistent imports and module paths without duplicating the owner.
