@@ -44,6 +44,9 @@ TODO: Update the badges and descriptions in this section to reflect the final ap
 TODO: Complete this section with a brief, easy-to-read paragraph. It must contain a bulleted list summarizing the main features of the application that provide the greatest value to the user.
 
 - Run the same commands as `systemmonitor` or `sysmon`.
+- Run as a supervised Linux background service (`--serve`) managed through `systemd --user` (`systemmonitor.service`).
+- Serve an embedded local web dashboard (`http://127.0.0.1:8080`) and versioned REST API (`http://127.0.0.1:8081/api/v1/*`) reporting service status, worker threads, and live Linux host metrics.
+- Handle `SIGHUP` live configuration reloads, `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
 - Compare the installed version with the Go module proxy and GitHub Releases.
 - Upgrade from a stable tag or from the `develop` branch on Linux.
 - Inspect configuration values, see examples and change settings atomically.
@@ -52,12 +55,13 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 # Quick Start
 TODO: Complete this section with a paragraph with the information needed for the immediate bring-up of the application to simplify first-time use. The described process must follow the flow: Installation -> Configuration -> Execution. Instructions must be clear and simple: OMIT all optional configuration details (which will go in the User's Guide).
 
-Install both commands from a tagged release. Add the Go binary directory to your PATH. The default configuration works immediately.
+Install both commands from a tagged release. Add the Go binary directory to your PATH. The default configuration works immediately and serves the local web dashboard at `http://127.0.0.1:8080` and REST API at `http://127.0.0.1:8081`.
 
 ```bash
 GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@latest github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@latest
 systemmonitor --help
 sysmon --print
+systemmonitor --serve
 ```
 
 # Requirements
@@ -66,7 +70,8 @@ TODO: Complete this section with a list of prerequisites necessary for installin
 - Go 1.22 or later for installing, upgrading, uninstalling or building from source.
 - Git for direct development installs and repository tooling.
 - HTTPS access to the Go proxy, Go checksum database and GitHub for downloads and online checks.
-- Linux for automatic upgrades and removal. Other systems display manual instructions.
+- Linux for automatic upgrades, removal, `/proc` host metrics, syslog integration, and background service execution. Other systems display manual instructions for management commands.
+- `systemd --user` (`systemctl --user`) on Linux to install and manage `systemmonitor.service` as a user daemon (optional when running `systemmonitor --serve` directly).
 - Bash and GNU tools for repository scripts. The pre-release script also requires `cli-usereq`.
 
 # User's Guide
@@ -106,6 +111,9 @@ The full help screen (printed by `--help` or by running the tool with no argumen
 ```text
 Usage: systemmonitor [command] [options] (0.2.0)
 
+Service Commands:
+  --serve     - Run systemmonitor as a supervised background service with HTTP and REST servers.
+
 Management Commands:
   --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
   --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.
@@ -126,6 +134,8 @@ Options:
   --develop   - With --upgrade: install from the GitHub development source.
   --force     - With --upgrade: force full re-download and reinstallation.
 ```
+
+Running `systemmonitor --serve` (or `sysmon --serve`) bypasses the automatic online version check, loads and validates the configuration, acquires the PID file lock, starts all four supervised worker threads, and stays in the foreground until stopped by a signal.
 
 ### Version report (`--ver` / `--version`)
 
@@ -154,6 +164,80 @@ A failed source prints `unknown (<reason>)` in place of the version, with a brig
 
 Run `systemmonitor --uninstall` on Linux. It checks both Go binaries' package paths before deleting either file. Configuration and cache files remain in place. For a manually unpacked release, delete the two binaries from the directory where you installed them.
 
+## Background service (`--serve` and `systemd --user`)
+
+### Install and manage the `systemd --user` service
+
+Use the repository scripts to install or remove the `systemmonitor.service` user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/systemmonitor.service`:
+
+```bash
+# Install, enable, and start systemmonitor.service (auto-detects or builds systemmonitor).
+./scripts/systemctl_install.sh
+
+# Or point the unit to a specific systemmonitor binary path.
+./scripts/systemctl_install.sh --binary /path/to/systemmonitor
+
+# Manage the running user service with systemctl.
+systemctl --user status systemmonitor.service
+systemctl --user start systemmonitor.service
+systemctl --user stop systemmonitor.service
+systemctl --user reload systemmonitor.service
+systemctl --user restart systemmonitor.service
+
+# Follow service logs in the systemd journal.
+journalctl --user -u systemmonitor.service -f
+
+# Stop, disable, and remove the unit file (preserves config.json and Go binaries).
+./scripts/systemctl_uninstall.sh
+```
+
+The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads configuration on `ExecReload=/bin/kill -HUP $MAINPID`, sends `SIGTERM` with `TimeoutStopSec=20`, logs to `journal` with `SyslogIdentifier=systemmonitor`, enables `NoNewPrivileges=true`, and restarts automatically on failure or hard-restart exit status (`Restart=on-failure`, `RestartForceExitStatus=75`, `RestartSec=3`). `scripts/systemctl_uninstall.sh` is idempotent and leaves `$HOME/.config/systemmonitor/config.json` and the installed executables untouched.
+
+### Signal handling
+
+| Signal / Command | Mode | Behavior |
+| --- | --- | --- |
+| `SIGHUP` (`systemctl --user reload systemmonitor.service`) | Live configuration reload | Re-reads and validates `config.json`, updates syslog settings if changed, and rebinds `http-server` or `rest-server` if their host or port changed. Invalid configuration or bind errors are logged while keeping the previous active configuration running. |
+| `SIGUSR1` | Soft in-process restart | Gracefully stops all four supervised workers, reloads configuration, and relaunches all workers inside the same process without releasing the PID file or changing PID. |
+| `SIGUSR2` | Hard restart | Aborts all workers immediately, releases and removes the PID file, and exits with status `75`, triggering `systemd --user` to restart the process via `RestartForceExitStatus=75`. |
+| `systemctl --user restart systemmonitor.service` | Managed hard restart | Stops the running process via `SIGTERM` and starts a fresh instance under `systemd --user`. |
+| `SIGTERM` / `SIGINT` | Graceful shutdown | Drains active HTTP and REST connections and cancels standby workers within `service:shutdown-timeout-sec` (default 15 seconds), releases and removes the PID file, and exits with status `0`. Sending a second `SIGTERM` or `SIGINT` during shutdown forces an immediate abort with exit status `1`. |
+
+### PID file and syslog behavior
+
+- **PID file locking**: On startup `--serve` creates missing parent directories, opens the PID file, acquires an exclusive non-blocking `flock` lock (`LOCK_EX | LOCK_NB`), writes the decimal process ID, and calls `fsync`. If another instance already holds the lock, startup aborts cleanly with exit status `1`. Stale unlocked PID files are safely overwritten. On exit the PID file is unlinked only if it still refers to the same inode (`os.SameFile`), then unlocked and closed. When `service:pid-file` is empty, the path defaults to `$XDG_RUNTIME_DIR/systemmonitor.pid`, or `$HOME/.local/state/systemmonitor/systemmonitor.pid` when `XDG_RUNTIME_DIR` is unset.
+- **Syslog with structured fallback**: When `service:syslog-enabled` is `yes` (default), lifecycle events (`INFO`, `WARNING`, `ERROR`) are sent to Linux syslog using `service:syslog-tag` (default `systemmonitor`) and `service:syslog-facility` (default `daemon`; supports `daemon`, `user`, `local0` through `local7`). If syslog is disabled or the local syslog socket is unreachable, the service logs a fallback notice and writes structured UTC-timestamped lines to stderr, which `systemd --user` captures in `journald`.
+
+## Web dashboard and REST API
+
+### Embedded web dashboard (`http-server`)
+
+By default the embedded HTTP server listens on `http://127.0.0.1:8080` and serves a self-contained monitoring dashboard (HTML, CSS, and vanilla JavaScript embedded directly in the binary with no external assets).
+
+- `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, bound endpoints), the four supervised worker threads table, and live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters).
+- `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"http://127.0.0.1:8081","refreshIntervalMs":2000}`) so the dashboard automatically discovers the active REST API endpoint even when custom hosts or ports are configured.
+
+### REST API endpoints (`rest-server`)
+
+By default the REST API server listens on `http://127.0.0.1:8081`. All endpoints return UTF-8 JSON with `Cache-Control: no-store` and CORS headers (`Access-Control-Allow-Origin` defaults to `http://<http_host>:<http_port>` unless overridden via `rest_server:cors-origin`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, OPTIONS`, and `OPTIONS` preflight responses returning `204 No Content`).
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/v1/health` | Liveness check returning `status` (`"ok"`), `program`, `version`, and UTC `timestamp`. |
+| `GET /api/v1/status` | Combined snapshot returning `timestamp`, `application` metadata, `threads` array, and live `system` metrics. |
+| `GET /api/v1/threads` | Ordered status snapshots (`id`, `name`, `implemented`, `state`, `restarts`, timestamps, `detail`) for all four supervised workers (`http-server`, `rest-server`, `data-capture`, `alerting`). |
+| `GET /api/v1/system` | Live Linux host metrics read from `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime` (hostname, uptime, load averages, differential CPU percentages, RAM and swap bytes and percentages). |
+
+Example queries:
+
+```bash
+curl -s http://127.0.0.1:8080/config.json
+curl -s http://127.0.0.1:8081/api/v1/health
+curl -s http://127.0.0.1:8081/api/v1/status
+curl -s http://127.0.0.1:8081/api/v1/threads
+curl -s http://127.0.0.1:8081/api/v1/system
+```
+
 ## Configuration
 
 ### Configuration file
@@ -165,10 +249,22 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | Section | Parameter | Type | Allowed values | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `version_check` | `disable-version-check` | Selection | `no`, `yes` | `no` | Disable the automatic online version check executed before argument parsing; `--ver` and `--version` stay active. |
+| `service` | `pid-file` | String | Any path (empty for auto) | `""` | PID file path; empty uses `$XDG_RUNTIME_DIR/systemmonitor.pid` or `$HOME/.local/state/systemmonitor/systemmonitor.pid`. |
+| `service` | `syslog-enabled` | Selection | `yes`, `no` | `yes` | Send service lifecycle and error logs to Linux syslog (falls back to stderr when unavailable). |
+| `service` | `syslog-tag` | String | Any string | `"systemmonitor"` | Syslog identifier tag emitted with service log messages. |
+| `service` | `syslog-facility` | Selection | `daemon`, `user`, `local0`..`local7` | `daemon` | Syslog facility used when syslog logging is enabled. |
+| `service` | `shutdown-timeout-sec` | Integer | `1`..`300` | `15` | Graceful shutdown timeout in seconds for stopping supervised workers. |
+| `http_server` | `host` | String | Non-empty host/IP | `"127.0.0.1"` | Bind address for the embedded HTTP web server. |
+| `http_server` | `port` | Integer | `1024`..`65535` | `8080` | TCP port for the embedded HTTP web server. |
+| `rest_server` | `host` | String | Non-empty host/IP | `"127.0.0.1"` | Bind address for the REST API server. |
+| `rest_server` | `port` | Integer | `1024`..`65535` | `8081` | TCP port for the REST API server. |
+| `rest_server` | `cors-origin` | String | Any origin (empty for auto) | `""` | Allowed CORS origin for REST API responses; empty resolves to `http://<http_host>:<http_port>`. |
+
+`http_server` and `rest_server` must not bind to the same `host:port` address.
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check` section holding the `disable-version-check` Selection parameter.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`) across four sections: `version_check`, `service`, `http_server`, and `rest_server`.
 
 | Command | Behavior |
 | --- | --- |
@@ -190,6 +286,12 @@ systemmonitor --print-raw
 systemmonitor --get version_check:disable-version-check
 systemmonitor --set version_check:disable-version-check yes
 systemmonitor --unset version_check:disable-version-check
+
+# Customize HTTP/REST ports and service logging, then reload the running service.
+systemmonitor --set http_server:port 8090
+systemmonitor --set rest_server:port 8091
+systemmonitor --set service:syslog-facility local0
+systemctl --user reload systemmonitor.service
 ```
 
 On any configuration failure the tool exits with code `1`, prints a diagnostic on stderr, and emits nothing on stdout.
@@ -206,9 +308,22 @@ Both colors drive the version-check notifications; no CLI option, configuration 
 # Documentation
 TODO: Complete this section with all information that cannot be placed in the other sections due to requirement incompatibilities (e.g., architectural notes, design, etc.). Information must be well-organized into logical sub-sections (H2, H3), in the most appropriate order and following documentation best practices.
 
+## Supervised four-thread service architecture
+
+When started with `--serve`, the main process supervises four canonical worker goroutines tracked in deterministic order and exposed through `GET /api/v1/threads` and `GET /api/v1/status`:
+
+| Worker ID | Status | Role |
+| --- | --- | --- |
+| `http-server` | Implemented (`running`) | Serves the embedded web dashboard (`/`) and runtime configuration (`/config.json`) on `http_server:host:port`. |
+| `rest-server` | Implemented (`running`) | Serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, and `/api/v1/system` with CORS and live Linux procfs metrics on `rest_server:host:port`. |
+| `data-capture` | Reserved slot (`standby`) | Structured standby worker (`implemented: false`) reserved for the future data-capture and monitoring module. |
+| `alerting` | Reserved slot (`standby`) | Structured standby worker (`implemented: false`) reserved for the future alerting module. |
+
+Each worker tracks its lifecycle state (`stopped`, `starting`, `running`, `standby`, `restarting`, `stopping`, `error`), restart count, timestamps, and last error, and participates uniformly in `SIGUSR1` soft restarts and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdowns.
+
 ## Automatic version check
 
-On every invocation the tool runs an online new-version check **before** argument parsing. The check is throttled by an idle-time cache:
+On every CLI invocation except `--serve`, the tool runs an online new-version check **before** argument parsing. The check is throttled by an idle-time cache:
 
 - Cache file: `$HOME/.cache/systemmonitor/check_version_idle-time.json`.
 - The HTTPS request to `https://proxy.golang.org/<escaped-module>/@latest` runs only when the cache file is absent or the cached idle-time has elapsed (2-second timeout).
@@ -218,6 +333,8 @@ On every invocation the tool runs an online new-version check **before** argumen
 
 ## Repository tooling scripts
 
+- `scripts/systemctl_install.sh` installs, enables, and starts the `systemmonitor.service` `systemd --user` unit (with optional `--binary <path>`).
+- `scripts/systemctl_uninstall.sh` idempotently stops, disables, and removes `systemmonitor.service` while preserving user configuration and Go binaries.
 - `scripts/clean.sh` removes generated target directories and coverage files while preserving the tracked release files in `dist/`.
 - `scripts/build.sh` cleans first, then produces a host binary bundle, a source archive and `SHA256SUMS` under `dist/`.
 - `scripts/pre-release-check.sh` verifies source, shell scripts, tests and a temporary build, then compares the repository status with its initial state.
