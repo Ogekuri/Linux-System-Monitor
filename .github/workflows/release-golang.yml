@@ -1,0 +1,181 @@
+name: Release githubtemplatego (Go)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+' # canonical version tag push (e.g. v1.2.3), no pre-release
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. Check whether the tag is on the master branch
+  check-branch:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    outputs:
+      is_master: ${{ steps.check.outputs.is_master }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check if tag is on master
+        id: check
+        run: |
+          git fetch origin master
+          if git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
+            echo "Tag $GITHUB_REF is on master."
+            echo "is_master=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping module indexing for $GITHUB_REF."
+            echo "is_master=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # 2. Builds the pre-built distribution artifacts from the repository tree
+  #    at the tagged release commit through `scripts/build.sh`, the only
+  #    build step of the workflow (DES-042, DES-043, DES-083, DES-084),
+  #    verifies that `dist/` holds at least one artifact (DES-085), and
+  #    publishes `dist/` as one GitHub Actions artifact (DES-086). Runs for
+  #    every canonical tag.
+  build:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+
+      - name: Verify the release version
+        run: |
+          version=$(sed -nE 's/^const Version[[:space:]]*=[[:space:]]*"([0-9.]+)"$/\1/p' src/cli/core.go)
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+
+      - name: Build the pre-built distribution artifacts
+        run: bash scripts/build.sh
+
+      - name: Verify the distribution artifacts
+        run: |
+          set -euo pipefail
+          dist_count=$(find dist -maxdepth 1 -type f | wc -l)
+          if [ "${dist_count}" -lt 1 ]; then
+            echo "ERROR: no distribution artifact found in dist/." >&2
+            exit 1
+          fi
+
+      - name: Upload the distribution artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # 3. Restores the `dist` artifact built by the `build` job (DES-087),
+  #    creates the GitHub release, and attaches every `dist/` file as a
+  #    release asset for the direct GitHub distribution (DES-088). Runs for
+  #    every canonical tag.
+  release:
+    permissions:
+      contents: write
+    needs: build
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Remove checked-in distribution artifacts
+        run: rm -rf dist
+
+      - name: Download the distribution artifacts
+        uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist
+
+      - name: Build Changelog
+        id: build_changelog
+        uses: mikepenz/release-changelog-builder-action@v6
+        with:
+          mode: "COMMIT"
+          configurationJson: |
+            {
+              "categories": [
+               { "title": "## ⛰️ Features", "labels": ["new"] },
+               { "title": "## 🏗️ Implementations", "labels": ["implement"] },
+               { "title": "## 🐛 Bug Fixes", "labels": ["fix"] },
+               { "title": "## 🚜 Changes", "labels": ["change"] },
+               { "title": "## 🎯 Cover Requirements", "labels": ["cover"] },
+               { "title": "## ✨ Refactor", "labels": ["refactor"] },
+               { "title": "## 📚 Documentation", "labels": ["docs"] },
+               { "title": "## 🎨 Styling", "labels": ["style"] },
+               { "title": "## ◀️ Revert", "labels": ["revert"] },
+               { "title": "## ⚙️ Miscellaneous Tasks", "labels": ["misc"] },
+               { "title": "## 💬 Other", "labels": ["other"] },
+               { "title": "## ❓ Unknown", "labels": ["unknown"] },
+               { "title": "## 🚀 Release", "labels": ["release"] }
+             ],
+             "ignore_labels": [
+                "release",
+                "ignore"
+             ],
+             "transformers": [
+              {
+                "pattern": "^[^\\(:\\s]+(\\([^\\)]+\\))?!?:\\s+([\\S]+[\\s\\S]*)",
+                "target": "$2 $1"
+              }
+             ],
+             "sort": {
+               "order": "ASC",
+               "on_property": "mergedAt"
+             },
+             "template": "#{{CHANGELOG}}\n\n<details>\n<summary>Uncategorized</summary>\n\n#{{UNCATEGORIZED}}\n</details>\n\n**Full Changelog**: [#{{FROM_TAG}}...#{{TO_TAG}}](https://github.com/#{{OWNER}}/#{{REPO}}/compare/#{{FROM_TAG}}...#{{TO_TAG}})",
+             "label_extractor": [
+               {
+                 "pattern": "^([^\\(:\\s]+)(\\([^\\)]+\\))?!?:\\s+([\\S]+[\\s\\S]*)",
+                 "on_property": "title",
+                 "target": "$1"
+               }
+             ]
+            }
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create GitHub Release with the distribution artifacts
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          tag_name: ${{ github.ref_name }}
+          name: ${{github.event.repository.name}} ${{ github.ref_name }}
+          body: ${{ steps.build_changelog.outputs.changelog }}
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+
+  publish-golang:
+    needs: [check-branch, release]
+    if: needs.check-branch.outputs.is_master == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: Request indexing of the tagged Go module
+        env:
+          GOPROXY: https://proxy.golang.org
+        run: |
+          module=$(go list -m)
+          go list -m "$module@$GITHUB_REF_NAME"

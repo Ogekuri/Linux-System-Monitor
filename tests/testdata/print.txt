@@ -1,0 +1,10 @@
+Application_Configuration - Current configuration
+└── version_check - [Path: version_check] Online version check executed before argument parsing.
+    └── disable-version-check = "no" (default)
+        ╭─────┬───────╮
+        │ Sel │ Value │
+        ╞═════╪═══════╡
+        │ [*] │ "no"  │
+        ├─────┼───────┤
+        │ [ ] │ "yes" │
+        ╰─────┴───────╯
