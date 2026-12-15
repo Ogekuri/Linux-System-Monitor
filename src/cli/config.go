@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
+	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
 )
 
@@ -43,7 +45,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 CTN-017
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -127,6 +129,100 @@ var schema = []section{
 				description: "Allowed CORS origin for REST API responses; empty resolves to http://<bound-addr>.",
 				kind:        kindString,
 				def:         "",
+			},
+		},
+	},
+	{
+		name:        "monitoring",
+		description: "Modular monitoring worker polling schedule and pluggable probe toggles.",
+		params: []parameter{
+			{
+				name:        "poll-interval-sec",
+				description: "Polling interval in seconds between monitoring probe cycles.",
+				kind:        kindInteger,
+				def:         15,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "systemctl-enabled",
+				description: "Enable the systemctl is-system-running system-state monitoring module.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+		},
+	},
+	{
+		name:        "alerting",
+		description: "Alert evaluation hysteresis, anti-flood controls, and Pushover notification settings.",
+		params: []parameter{
+			{
+				name:        "enabled",
+				description: "Enable alert state evaluation and Pushover notification dispatch in the alerting worker.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "fail-threshold",
+				description: "Consecutive unhealthy samples required before transitioning an alert to firing.",
+				kind:        kindInteger,
+				def:         3,
+				min:         1,
+				max:         100,
+			},
+			{
+				name:        "recovery-threshold",
+				description: "Consecutive healthy samples required before resolving a firing alert.",
+				kind:        kindInteger,
+				def:         2,
+				min:         1,
+				max:         100,
+			},
+			{
+				name:        "cooldown-sec",
+				description: "Minimum seconds between repeated firing notifications for the same alert key.",
+				kind:        kindInteger,
+				def:         300,
+				min:         0,
+				max:         86400,
+			},
+			{
+				name:        "repeat-interval-sec",
+				description: "Interval in seconds for ongoing firing reminders; 0 disables repeat notifications.",
+				kind:        kindInteger,
+				def:         3600,
+				min:         0,
+				max:         86400,
+			},
+			{
+				name:        "max-notifications-per-hour",
+				description: "Global sliding-window cap on notifications sent per hour across all alert keys.",
+				kind:        kindInteger,
+				def:         20,
+				min:         1,
+				max:         1000,
+			},
+			{
+				name:        "pushover-token",
+				description: "Pushover application API token; empty disables outbound Pushover delivery.",
+				kind:        kindString,
+				def:         "",
+			},
+			{
+				name:        "pushover-user",
+				description: "Pushover user or group key; empty disables outbound Pushover delivery.",
+				kind:        kindString,
+				def:         "",
+			},
+			{
+				name:        "pushover-priority",
+				description: "Pushover message priority (-2 lowest to 2 emergency with retry=60 and expire=1800).",
+				kind:        kindInteger,
+				def:         0,
+				min:         -2,
+				max:         2,
 			},
 		},
 	},
@@ -471,7 +567,7 @@ func checkDisabled(path string) bool {
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 // @return Validated service.Config or a descriptive error.
-// @satisfies DES-058 DES-108 DES-119 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064
+// @satisfies DES-058 DES-108 DES-119 DES-124 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077
 func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
 	root := object{}
 	data, err := os.ReadFile(path)
@@ -492,10 +588,14 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 	svcSec, _, _ := resolve("service")
 	httpSec, _, _ := resolve("http_server")
 	restSec, _, _ := resolve("rest_server")
+	monSec, _, _ := resolve("monitoring")
+	alertSec, _, _ := resolve("alerting")
 
 	svcVals := svcSec.effective(root)
 	httpVals := httpSec.effective(root)
 	restVals := restSec.effective(root)
+	monVals := monSec.effective(root)
+	alertVals := alertSec.effective(root)
 
 	httpHost := httpVals["host"].(string)
 	httpPort := httpVals["port"].(int)
@@ -510,6 +610,21 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 		HTTPHost:        httpHost,
 		HTTPPort:        httpPort,
 		CORSOrigin:      corsOrigin,
+		Monitoring: monitoring.Config{
+			PollInterval:     time.Duration(monVals["poll-interval-sec"].(int)) * time.Second,
+			SystemctlEnabled: monVals["systemctl-enabled"].(string) == "yes",
+		},
+		Alerting: alerting.Config{
+			Enabled:                 alertVals["enabled"].(string) == "yes",
+			FailThreshold:           alertVals["fail-threshold"].(int),
+			RecoveryThreshold:       alertVals["recovery-threshold"].(int),
+			Cooldown:                time.Duration(alertVals["cooldown-sec"].(int)) * time.Second,
+			RepeatInterval:          time.Duration(alertVals["repeat-interval-sec"].(int)) * time.Second,
+			MaxNotificationsPerHour: alertVals["max-notifications-per-hour"].(int),
+			PushoverToken:           alertVals["pushover-token"].(string),
+			PushoverUser:            alertVals["pushover-user"].(string),
+			PushoverPriority:        alertVals["pushover-priority"].(int),
+		},
 	}
 	if err := cfg.Validate(); err != nil {
 		return service.Config{}, err

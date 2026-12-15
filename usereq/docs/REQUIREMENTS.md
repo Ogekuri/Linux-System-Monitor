@@ -71,6 +71,8 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-011**: MUST provide executable Bash scripts `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` to install, enable, start, disable, and remove the `systemmonitor.service` user unit.
 - **PRJ-012**: MUST expose a local REST API reporting service status, managed thread states, current time, and Linux CPU and memory metrics.
 - **PRJ-013**: MUST expose an embedded JavaScript web application served over HTTP that polls the REST API and renders application, thread, and system status.
+- **PRJ-014**: MUST provide a modular monitoring framework inside the supervised `monitoring` worker with a pluggable `systemctl` system-state monitoring module.
+- **PRJ-015**: MUST provide an alerting engine inside the supervised `alerting` worker with hysteresis, anti-flood controls, and exclusive Pushover notification delivery.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -90,6 +92,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-015**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/systemctl_install.sh` or `scripts/systemctl_uninstall.sh`.
 - **CTN-016**: MUST NOT require external network or CDN resources to load or operate the embedded HTTP web application.
 - **CTN-017**: MUST bind the single shared TCP/IP entry-point listener to `127.0.0.1` by default for safe local-only operation.
+- **CTN-018**: MUST implement the monitoring framework, `systemctl` module, alerting engine, and Pushover client using only Go standard library packages without third-party dependencies.
+- **CTN-019**: MUST enforce strict separation forbidding `src/monitoring/` from importing `src/alerting/` or sending Pushover notifications directly.
+- **CTN-020**: MUST NOT expose `pushover-token` or `pushover-user` values in REST API responses, `/config.json`, embedded Web UI assets, or syslog and stderr logs.
+- **CTN-021**: MUST hardcode the production Pushover API URL to `https://api.pushover.net/1/messages.json` without exposing a user configuration parameter, while allowing test-only Go option injection.
 
 ## 3. Requirements
 
@@ -250,6 +256,13 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-117**: MUST set `SyslogIdentifier=systemmonitor`, `StandardOutput=journal`, `StandardError=journal`, and `NoNewPrivileges=true` in the installed systemd user unit.
 - **DES-118**: MUST resolve the `systemmonitor` binary in `scripts/systemctl_install.sh` from `--binary <path>`, `PATH`, Go bin directories, or a repository `go install ./cmd/systemmonitor ./cmd/sysmon` build.
 - **DES-119**: MUST bind one TCP listener on `http_server:host:port` and dispatch `/api` and `/api/*` to supervised `rest-server` and other paths to `http-server` via internal channels, returning HTTP 503 if unavailable.
+- **DES-120**: MUST isolate the modular monitoring framework and pluggable `systemctl` module under `src/monitoring/` behind a `Module` interface with registry, runner, and injectable command execution.
+- **DES-121**: MUST isolate each monitoring module probe with a bounded per-probe timeout, panic recovery, mutex-protected snapshot storage, and bounded non-blocking delivery to alerting.
+- **DES-122**: MUST isolate the alerting state machine, hysteresis and anti-flood evaluator, bounded recent-event ring buffer, and exclusive Pushover client under `src/alerting/`.
+- **DES-123**: MUST design the Pushover client in `src/alerting/` with injectable endpoint URL and `http.Client`, bounded timeout, and credential redaction in all returned errors.
+- **DES-124**: MUST wire active `monitoring` and `alerting` worker loops (`Implemented: true`, `StateRunning`) in `src/service/` with injectable `CommandRunner`, Pushover endpoint, HTTP client, and clock options.
+- **DES-125**: MUST connect `THR:main#monitoring` to `THR:main#alerting` through a bounded in-process Go channel so monitoring drops excess samples without blocking when alerting lags.
+- **DES-126**: MUST extend `src/web/rest_server.go` and embedded `src/web/assets/` additively to expose monitoring and alerting observability without breaking existing JSON keys or DOM identifiers.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -351,6 +364,21 @@ Options:
 - **REQ-071**: MUST render in the embedded web application the current application status, all four worker thread states, current date and time, and CPU and memory metrics polled from `/api/v1/status`.
 - **REQ-072**: MUST install, reload, enable, and start `systemmonitor.service` via `systemctl --user` when `scripts/systemctl_install.sh` executes.
 - **REQ-073**: MUST idempotently stop, disable, and remove `systemmonitor.service` and reload `systemctl --user` when `scripts/systemctl_uninstall.sh` executes while preserving user configuration and Go binaries.
+- **REQ-074**: MUST define canonical section `monitoring` with `poll-interval-sec` (Integer `1..3600`, default `15`) and `systemctl-enabled` (Selection `yes`/`no`, default `yes`).
+- **REQ-075**: MUST define canonical section `alerting` with `enabled` (Selection `yes`/`no`, default `yes`), `fail-threshold` (Integer `1..100`, default `3`), and `recovery-threshold` (Integer `1..100`, default `2`).
+- **REQ-076**: MUST define in section `alerting` parameters `cooldown-sec` (Integer `0..86400`, default `300`), `repeat-interval-sec` (Integer `0..86400`, default `3600`), and `max-notifications-per-hour` (Integer `1..1000`, default `20`).
+- **REQ-077**: MUST define in section `alerting` parameters `pushover-token` (String, default `""`), `pushover-user` (String, default `""`), and `pushover-priority` (Integer `-2..2`, default `0`).
+- **REQ-078**: MUST probe systemd via `systemctl is-system-running` in the `systemctl` module, parsing trimmed lowercase stdout even on non-zero exit for canonical states (`running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, `unknown`).
+- **REQ-079**: MUST record a probe error in the `systemctl` module when stdout is empty or command execution fails to start or exceeds the per-probe timeout.
+- **REQ-080**: MUST execute bounded best-effort `systemctl --failed --no-legend --plain --no-pager` when `systemctl` state is `degraded` to attach failed unit names to the sample.
+- **REQ-081**: MUST evaluate monitoring samples exclusively inside `THR:main#alerting`, transitioning an alert key to `firing` only after `fail-threshold` consecutive non-`running` samples.
+- **REQ-082**: MUST transition a `firing` alert key to `resolved` only after `recovery-threshold` consecutive `running` samples, resetting the recovery counter on any unhealthy sample without duplicate firing alerts.
+- **REQ-083**: MUST suppress duplicate steady-state notifications, enforce per-key `cooldown-sec` flap suppression, and emit optional ongoing reminders every `repeat-interval-sec` (`0` disables repeats).
+- **REQ-084**: MUST enforce a global sliding-window notification rate cap of `max-notifications-per-hour` and emit recovery notifications only when a corresponding firing notification was previously sent.
+- **REQ-085**: MUST deliver Pushover v1 HTTPS form-encoded POST notifications exclusively from `THR:main#alerting` with `token`, `user`, `title`, `message`, `priority`, and `timestamp`, adding `retry=60` and `expire=1800` when `priority` equals `2`.
+- **REQ-086**: MUST skip Pushover delivery with a warning log and recorded `skipped` status when `pushover-token` or `pushover-user` is empty, and record sanitized errors without crashing on delivery failures.
+- **REQ-087**: MUST propagate live `SIGHUP` configuration reloads to `monitoring` and `alerting` workers without changing process PID, and support clean `SIGUSR1` restart and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdown.
+- **REQ-088**: MUST expose additive REST endpoints `GET /api/v1/monitoring` and `GET /api/v1/alerts`, additive `monitoring` and `alerting` fields in `GET /api/v1/status` (with `pushover_configured` boolean only), and additive embedded Web UI cards.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -405,3 +433,11 @@ Options:
 - **TST-052**: MUST verify DES-107, DES-113, DES-114, REQ-068, REQ-069, and REQ-071 through the single shared endpoint by querying `/`, `/app.js`, `/style.css`, `/config.json`, and `/api/v1/{health,status,threads,system}` including CORS preflight headers.
 - **TST-053**: MUST verify REQ-007 for `--serve` by asserting service startup skips the interactive stdout automatic version check.
 - **TST-054**: MUST verify PRJ-011, CTN-015, DES-115 through DES-118, REQ-072, and REQ-073 in an isolated sandbox with mocked `systemctl` and temporary `XDG_CONFIG_HOME`, testing unit content, install, and idempotent uninstall.
+- **TST-055**: MUST verify `REQ-074` through `REQ-077` by testing CLI `--get`, `--set`, `--unset`, `--print`, `--info`, negative integer priorities (`-1`, `-2`), bounds validation, and updated configuration tree goldens.
+- **TST-056**: MUST verify `CTN-018` and `CTN-019` via automated Go package/AST tests confirming zero new third-party dependencies, no `src/monitoring` import of `src/alerting`, and exclusive alerting-side Pushover dispatch.
+- **TST-057**: MUST verify `DES-120`, `DES-121`, and `REQ-078` through `REQ-080` with mocked `CommandRunner` covering all canonical `systemctl` states, non-zero exit stdout parsing, degraded failed-unit listing, probe timeouts, and panic recovery.
+- **TST-058**: MUST verify `DES-122` and `REQ-081` through `REQ-084` with deterministic clocks covering enter/exit hysteresis, recovery counter resets, steady-state deduplication, cooldown suppression, repeat reminders, hourly rate cap, and recovery gating.
+- **TST-059**: MUST verify `CTN-020`, `CTN-021`, `DES-123`, `REQ-085`, and `REQ-086` with `httptest.Server` covering form fields, priority `2` (`retry=60`, `expire=1800`), missing-credential skips, HTTP/network failure resilience, and credential redaction in errors and logs.
+- **TST-060**: MUST verify `DES-124`, `DES-125`, and `REQ-087` by running supervised `monitoring` and `alerting` workers (`StateRunning`), verifying end-to-end sample-to-Pushover flow, live `SIGHUP` reload propagation, `SIGUSR1` restart, and clean shutdown.
+- **TST-061**: MUST verify `DES-126`, `CTN-020`, and `REQ-088` via REST tests on `/api/v1/monitoring`, `/api/v1/alerts`, `/api/v1/status`, and `/config.json` asserting schema fields, `pushover_configured` boolean, and zero secret leakage.
+- **TST-062**: MUST verify `DES-126`, `CTN-016`, and `REQ-088` via `node tests/web_ui_test.js` asserting embedded Web UI rendering of monitoring modules, alerting state, recent events, and absence of external URLs or secrets.

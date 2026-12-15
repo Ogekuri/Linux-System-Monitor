@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
+	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/sysinfo"
 	"github.com/Ogekuri/Linux-System-Monitor/src/web"
 )
@@ -54,7 +56,10 @@ const (
 	StateError      = "error"
 )
 
-const dispatchQueueCapacity = 64
+const (
+	dispatchQueueCapacity         = 64
+	monitoringSampleQueueCapacity = 64
+)
 
 // ConfigLoader reloads and validates the runtime Config on SIGHUP and SIGUSR1.
 // @brief Supply live configuration reloading to the supervisor.
@@ -63,20 +68,26 @@ const dispatchQueueCapacity = 64
 type ConfigLoader func() (Config, error)
 
 // Options configures a Supervisor instance.
-// @brief Configure supervisor version, initial config, hooks, and signal injection.
-// @details Optional Signals, OnReady, and WorkerHooks enable deterministic testing without global state.
-// @satisfies DES-105 DES-112 REQ-060
+// @brief Configure supervisor version, initial config, hooks, monitoring/alerting test injectors, and signal injection.
+// @details Optional Signals, OnReady, WorkerHooks, CommandRunner, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, and MonitoringModules enable deterministic testing without global state.
+// @satisfies DES-105 DES-112 DES-124 CTN-021 REQ-060
 type Options struct {
-	Program     string
-	Version     string
-	Config      Config
-	LoadConfig  ConfigLoader
-	ProcRoot    string
-	Stdout      io.Writer
-	Stderr      io.Writer
-	Signals     chan os.Signal
-	OnReady     func(*Supervisor)
-	WorkerHooks map[string]func(context.Context) error
+	Program            string
+	Version            string
+	Config             Config
+	LoadConfig         ConfigLoader
+	ProcRoot           string
+	Stdout             io.Writer
+	Stderr             io.Writer
+	Signals            chan os.Signal
+	OnReady            func(*Supervisor)
+	WorkerHooks        map[string]func(context.Context) error
+	CommandRunner      monitoring.CommandRunner
+	PushoverEndpoint   string
+	PushoverHTTPClient *http.Client
+	Now                func() time.Time
+	ProbeTimeout       time.Duration
+	MonitoringModules  []monitoring.Module
 }
 
 type responseTracker struct {
@@ -112,11 +123,14 @@ type workerSlot struct {
 
 // Supervisor orchestrates the single TCP/IP entry point, four service workers, PID file, syslog logger, and OS signals.
 // @brief Coordinate one shared TCP/IP listener, four supervised goroutines, and signal-driven lifecycle transitions.
-// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, and WaitGroup tracking.
-// @satisfies PRJ-010 CTN-005 CTN-014 DES-105 DES-112 DES-119 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067
+// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, and WaitGroup tracking.
+// @satisfies PRJ-010 PRJ-014 PRJ-015 CTN-005 CTN-014 CTN-018 DES-105 DES-112 DES-119 DES-124 DES-125 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087
 type Supervisor struct {
-	opts      Options
-	collector *sysinfo.Collector
+	opts          Options
+	collector     *sysinfo.Collector
+	sampleCh      chan monitoring.Sample
+	monitorRunner *monitoring.Runner
+	alertEngine   *alerting.Engine
 
 	mu               sync.RWMutex
 	cfg              Config
@@ -137,11 +151,11 @@ type Supervisor struct {
 }
 
 // NewSupervisor creates a Supervisor initialized with the four canonical worker slots.
-// @brief Construct a new service Supervisor.
+// @brief Construct a new service Supervisor with active HTTP, REST, monitoring, and alerting workers.
 // @details Complexity: O(1). Side effects: none until Run is called.
 // @param opts Supervisor configuration and optional test hooks.
 // @return Initialized Supervisor pointer.
-// @satisfies DES-105 DES-112 REQ-060 REQ-061
+// @satisfies DES-105 DES-112 DES-124 DES-125 REQ-060 REQ-061
 func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
@@ -174,27 +188,54 @@ func NewSupervisor(opts Options) *Supervisor {
 			snapshot: web.ThreadSnapshot{
 				ID:          WorkerMonitoring,
 				Name:        "Monitoring",
-				Implemented: false,
+				Implemented: true,
 				State:       StateStopped,
-				Detail:      "future module not yet implemented",
+				Detail:      "modular monitoring worker",
 			},
 		},
 		WorkerAlerting: {
 			snapshot: web.ThreadSnapshot{
 				ID:          WorkerAlerting,
 				Name:        "Alerting",
-				Implemented: false,
+				Implemented: true,
 				State:       StateStopped,
-				Detail:      "future module not yet implemented",
+				Detail:      "alerting and pushover delivery worker",
 			},
 		},
 	}
+
+	sampleCh := make(chan monitoring.Sample, monitoringSampleQueueCapacity)
+	reg := monitoring.NewRegistry()
+	reg.Register(monitoring.NewSystemctlModule(opts.CommandRunner))
+	for _, mod := range opts.MonitoringModules {
+		reg.Register(mod)
+	}
+	monCfg := opts.Config.Monitoring
+	if opts.ProbeTimeout > 0 {
+		monCfg.ProbeTimeout = opts.ProbeTimeout
+	}
+	monRunner := monitoring.NewRunner(monitoring.RunnerOptions{
+		Registry: reg,
+		Config:   monCfg,
+		Output:   sampleCh,
+		Now:      opts.Now,
+	})
+	pushClient := alerting.NewPushoverClient(opts.PushoverEndpoint, opts.PushoverHTTPClient)
+	alertEng := alerting.NewEngine(alerting.EngineOptions{
+		Config: opts.Config.Alerting,
+		Client: pushClient,
+		Now:    opts.Now,
+	})
+
 	return &Supervisor{
-		opts:        opts,
-		collector:   sysinfo.NewCollector(opts.ProcRoot),
-		cfg:         opts.Config,
-		workerOrder: order,
-		workers:     workers,
+		opts:          opts,
+		collector:     sysinfo.NewCollector(opts.ProcRoot),
+		sampleCh:      sampleCh,
+		monitorRunner: monRunner,
+		alertEngine:   alertEng,
+		cfg:           opts.Config,
+		workerOrder:   order,
+		workers:       workers,
 	}
 }
 
@@ -341,6 +382,24 @@ func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetrics, error) {
 	return s.collector.Collect()
 }
 
+// MonitoringStatus implements web.StatusProvider returning the latest monitoring snapshot.
+// @brief Return a thread-safe snapshot of modular monitoring state and module probe results.
+// @details Delegates to monitoring.Runner.Snapshot.
+// @return monitoring.Snapshot copy.
+// @satisfies PRJ-014 DES-121 DES-126 REQ-088
+func (s *Supervisor) MonitoringStatus() monitoring.Snapshot {
+	return s.monitorRunner.Snapshot()
+}
+
+// AlertingStatus implements web.StatusProvider returning the latest credential-free alerting snapshot.
+// @brief Return a thread-safe snapshot of alerting hysteresis states and recent delivery events.
+// @details Delegates to alerting.Engine.Snapshot; never exposes Pushover credentials.
+// @return alerting.Snapshot copy.
+// @satisfies PRJ-015 CTN-020 DES-122 DES-126 REQ-088
+func (s *Supervisor) AlertingStatus() alerting.Snapshot {
+	return s.alertEngine.Snapshot()
+}
+
 // CORSOrigin implements web.StatusProvider returning the active CORS origin.
 // @brief Resolve the active CORS origin from current config and the single bound listening address.
 // @details Automatically derives http://<bound-addr> when rest_server:cors-origin is empty.
@@ -359,11 +418,14 @@ func (s *Supervisor) CORSOrigin() string {
 }
 
 // Now implements web.StatusProvider returning the current UTC time.
-// @brief Return the current UTC timestamp.
+// @brief Return the current UTC timestamp (using injected clock when configured).
 // @details Complexity: O(1).
 // @return Current time.Time in UTC.
-// @satisfies REQ-069
+// @satisfies REQ-069 DES-124
 func (s *Supervisor) Now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now().UTC()
+	}
 	return time.Now().UTC()
 }
 
@@ -410,12 +472,18 @@ func (s *Supervisor) getLogger() *Logger {
 	return s.logger
 }
 
-// @brief Swap the active Logger safely under write lock.
+// @brief Swap the active Logger safely under write lock and propagate to monitoring and alerting workers.
 func (s *Supervisor) setLogger(l *Logger) {
 	s.mu.Lock()
 	old := s.logger
 	s.logger = l
 	s.mu.Unlock()
+	if s.monitorRunner != nil {
+		s.monitorRunner.SetLogger(l)
+	}
+	if s.alertEngine != nil {
+		s.alertEngine.SetLogger(l)
+	}
 	if old != nil && old != l {
 		_ = old.Close()
 	}
@@ -638,7 +706,7 @@ func (s *Supervisor) startAll(isRestart bool) error {
 	s.listenAddr = actualAddr
 	s.mu.Unlock()
 
-	order := []string{WorkerREST, WorkerHTTP, WorkerMonitoring, WorkerAlerting}
+	order := []string{WorkerREST, WorkerHTTP, WorkerAlerting, WorkerMonitoring}
 	for _, id := range order {
 		if err := s.startWorker(id, isRestart); err != nil {
 			_ = ln.Close()
@@ -682,8 +750,11 @@ func (s *Supervisor) startWorker(id string, isRestart bool) error {
 	case WorkerREST:
 		s.startDispatchWorker(id, web.NewRESTHandler(s), ctx, cancel, done)
 		return nil
-	case WorkerMonitoring, WorkerAlerting:
-		s.startStandbyWorker(id, ctx, cancel, done)
+	case WorkerMonitoring:
+		s.startMonitoringWorker(ctx, cancel, done)
+		return nil
+	case WorkerAlerting:
+		s.startAlertingWorker(ctx, cancel, done)
 		return nil
 	default:
 		cancel()
@@ -737,37 +808,135 @@ func (s *Supervisor) startDispatchWorker(id string, handler http.Handler, ctx co
 	<-ready
 }
 
-// @brief Launch a structured standby goroutine for future modules (monitoring, alerting).
-// @satisfies DES-112 REQ-061
-func (s *Supervisor) startStandbyWorker(id string, ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+// @brief Format a concise credential-free status detail string for the monitoring worker.
+// @satisfies DES-124 REQ-074
+func monitoringWorkerDetail(cfg monitoring.Config) string {
+	pollSec := int(cfg.PollInterval / time.Second)
+	if pollSec <= 0 {
+		pollSec = 15
+	}
+	sysState := "disabled"
+	if cfg.SystemctlEnabled {
+		sysState = "enabled"
+	}
+	return fmt.Sprintf("polling every %ds (systemctl: %s)", pollSec, sysState)
+}
+
+// @brief Format a concise credential-free status detail string for the alerting worker.
+// @satisfies CTN-020 DES-124 REQ-075 REQ-077
+func alertingWorkerDetail(cfg alerting.Config) string {
+	mode := "disabled"
+	if cfg.Enabled {
+		mode = "enabled"
+	}
+	pushover := "not configured"
+	if cfg.PushoverConfigured() {
+		pushover = "configured"
+	}
+	return fmt.Sprintf("alerting %s (pushover: %s)", mode, pushover)
+}
+
+// @brief Propagate updated monitoring and alerting configuration to active workers and refresh worker details.
+// @satisfies DES-124 REQ-087
+func (s *Supervisor) applyRuntimeSubconfigs(cfg Config) {
+	monCfg := cfg.Monitoring
+	if s.opts.ProbeTimeout > 0 {
+		monCfg.ProbeTimeout = s.opts.ProbeTimeout
+	}
+	if s.monitorRunner != nil {
+		s.monitorRunner.UpdateConfig(monCfg)
+	}
+	if s.alertEngine != nil {
+		s.alertEngine.UpdateConfig(cfg.Alerting)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	s.mu.Lock()
-	slot := s.workers[id]
+	if slot := s.workers[WorkerMonitoring]; slot != nil && slot.snapshot.State == StateRunning {
+		slot.snapshot.Detail = monitoringWorkerDetail(monCfg)
+		slot.snapshot.UpdatedAt = now
+	}
+	if slot := s.workers[WorkerAlerting]; slot != nil && slot.snapshot.State == StateRunning {
+		slot.snapshot.Detail = alertingWorkerDetail(cfg.Alerting)
+		slot.snapshot.UpdatedAt = now
+	}
+	s.mu.Unlock()
+}
+
+// @brief Launch the supervised modular monitoring goroutine (THR:main#monitoring).
+// @satisfies PRJ-014 DES-112 DES-124 DES-125 REQ-061 REQ-074 REQ-087
+func (s *Supervisor) startMonitoringWorker(ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+	s.mu.Lock()
+	slot := s.workers[WorkerMonitoring]
 	slot.cancel = cancel
 	slot.jobs = nil
 	slot.done = done
+	monCfg := s.cfg.Monitoring
+	if s.opts.ProbeTimeout > 0 {
+		monCfg.ProbeTimeout = s.opts.ProbeTimeout
+	}
 	s.mu.Unlock()
+
+	s.monitorRunner.UpdateConfig(monCfg)
 
 	ready := make(chan struct{})
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer close(done)
-		defer s.recoverWorkerPanic(id)
+		defer s.recoverWorkerPanic(WorkerMonitoring)
 
-		if hook := s.workerHook(id); hook != nil {
+		if hook := s.workerHook(WorkerMonitoring); hook != nil {
 			close(ready)
 			if err := hook(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				s.setWorkerState(id, StateError, "worker error", err.Error())
+				s.setWorkerState(WorkerMonitoring, StateError, "worker error", err.Error())
 				return
 			}
-			s.markStoppedIfNotRestarting(id)
+			s.markStoppedIfNotRestarting(WorkerMonitoring)
 			return
 		}
 
-		s.setWorkerState(id, StateStandby, "standby (future module not yet implemented)", "")
+		s.setWorkerState(WorkerMonitoring, StateRunning, monitoringWorkerDetail(monCfg), "")
 		close(ready)
-		<-ctx.Done()
-		s.markStoppedIfNotRestarting(id)
+		s.monitorRunner.Run(ctx)
+		s.markStoppedIfNotRestarting(WorkerMonitoring)
+	}()
+	<-ready
+}
+
+// @brief Launch the supervised alerting and exclusive Pushover delivery goroutine (THR:main#alerting).
+// @satisfies PRJ-015 CTN-020 DES-112 DES-124 DES-125 REQ-061 REQ-081 REQ-085 REQ-087
+func (s *Supervisor) startAlertingWorker(ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+	s.mu.Lock()
+	slot := s.workers[WorkerAlerting]
+	slot.cancel = cancel
+	slot.jobs = nil
+	slot.done = done
+	alertCfg := s.cfg.Alerting
+	s.mu.Unlock()
+
+	s.alertEngine.UpdateConfig(alertCfg)
+
+	ready := make(chan struct{})
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer close(done)
+		defer s.recoverWorkerPanic(WorkerAlerting)
+
+		if hook := s.workerHook(WorkerAlerting); hook != nil {
+			close(ready)
+			if err := hook(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				s.setWorkerState(WorkerAlerting, StateError, "worker error", err.Error())
+				return
+			}
+			s.markStoppedIfNotRestarting(WorkerAlerting)
+			return
+		}
+
+		s.setWorkerState(WorkerAlerting, StateRunning, alertingWorkerDetail(alertCfg), "")
+		close(ready)
+		s.alertEngine.Run(ctx, s.sampleCh)
+		s.markStoppedIfNotRestarting(WorkerAlerting)
 	}()
 	<-ready
 }
@@ -966,6 +1135,7 @@ func (s *Supervisor) handleReload() {
 
 		s.shutdownEntryServer(oldSrv, oldDone, newCfg.ShutdownTimeout)
 		s.updateDispatchWorkerDetails(actualAddr)
+		s.applyRuntimeSubconfigs(newCfg)
 		s.printListeningURL(actualAddr)
 		logger.Info("configuration reload completed (listen=http://%s)", actualAddr)
 		return
@@ -983,6 +1153,7 @@ func (s *Supervisor) handleReload() {
 	s.lastReloadError = ""
 	s.mu.Unlock()
 
+	s.applyRuntimeSubconfigs(newCfg)
 	logger.Info("configuration reload completed (listen=%s)", s.ListenAddress())
 }
 

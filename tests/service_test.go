@@ -7,15 +7,20 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
+	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
 )
 
@@ -195,6 +200,9 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		Stdout:   &outBuf,
 		Stderr:   &logBuf,
 		Signals:  sigCh,
+		CommandRunner: func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			return []byte("running\n"), nil, 0, nil
+		},
 		LoadConfig: func() (service.Config, error) {
 			cfgMu.Lock()
 			defer cfgMu.Unlock()
@@ -232,11 +240,14 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 	wantStates := map[string]string{
 		service.WorkerHTTP:       service.StateRunning,
 		service.WorkerREST:       service.StateRunning,
-		service.WorkerMonitoring: service.StateStandby,
-		service.WorkerAlerting:   service.StateStandby,
+		service.WorkerMonitoring: service.StateRunning,
+		service.WorkerAlerting:   service.StateRunning,
 	}
 	for _, th := range threads {
 		equal(t, th.State, wantStates[th.ID])
+		if !th.Implemented {
+			t.Fatalf("expected worker %s to report Implemented=true", th.ID)
+		}
 		if th.ID == service.WorkerMonitoring {
 			equal(t, th.Name, "Monitoring")
 		}
@@ -654,5 +665,213 @@ func TestSupervisorHardRestartAndWorkerPanicRecovery(t *testing.T) {
 	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Fatalf("expected PID file removed after SIGUSR2")
+	}
+}
+
+// @satisfies TST-060 PRJ-014 PRJ-015 CTN-020 CTN-021 DES-124 DES-125 REQ-078 REQ-080 REQ-081 REQ-082 REQ-085 REQ-087 REQ-088
+func TestSupervisorMonitoringAlertingEndToEndAndReload(t *testing.T) {
+	const (
+		secretToken = "tok-super-secret-e2e-123"
+		secretUser  = "usr-super-secret-e2e-456"
+	)
+
+	var pushMu sync.Mutex
+	var receivedForms []url.Values
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		cp := url.Values{}
+		for k, v := range r.PostForm {
+			cp[k] = append([]string(nil), v...)
+		}
+		pushMu.Lock()
+		receivedForms = append(receivedForms, cp)
+		pushMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":1,"request":"req-e2e"}`))
+	}))
+	defer pushSrv.Close()
+
+	var degraded atomic.Bool
+	degraded.Store(true)
+
+	mockRunner := func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+		if name == "systemctl" && len(args) > 0 && args[0] == "is-system-running" {
+			if degraded.Load() {
+				return []byte("degraded\n"), nil, 1, errors.New("exit status 1")
+			}
+			return []byte("running\n"), nil, 0, nil
+		}
+		if name == "systemctl" && len(args) > 0 && args[0] == "--failed" {
+			return []byte("nginx.service loaded failed failed Nginx Web Server\n"), nil, 0, nil
+		}
+		return nil, nil, 1, errors.New("unexpected command")
+	}
+
+	proc := syntheticProc(t)
+	pidPath := filepath.Join(t.TempDir(), "mon-alert-e2e.pid")
+	baseCfg := service.Config{
+		PIDFile:         pidPath,
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 5 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:     60 * time.Millisecond,
+			SystemctlEnabled: true,
+			ProbeTimeout:     time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           2,
+			RecoveryThreshold:       2,
+			Cooldown:                0,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			PushoverToken:           secretToken,
+			PushoverUser:            secretUser,
+			PushoverPriority:        2,
+		},
+	}
+
+	var cfgMu sync.Mutex
+	reloadCfg := baseCfg
+	sigCh := make(chan os.Signal, 8)
+	ready := make(chan *service.Supervisor, 1)
+	var outBuf syncBuffer
+	var logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Version:            "0.2.0",
+		Config:             baseCfg,
+		ProcRoot:           proc,
+		Stdout:             &outBuf,
+		Stderr:             &logBuf,
+		Signals:            sigCh,
+		CommandRunner:      mockRunner,
+		PushoverEndpoint:   pushSrv.URL,
+		PushoverHTTPClient: pushSrv.Client(),
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return reloadCfg, nil
+		},
+		OnReady: func(s *service.Supervisor) { ready <- s },
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	s := <-ready
+
+	// Wait for enter hysteresis (2 degraded samples) to fire one Pushover emergency notification.
+	waitUntil(t, 3*time.Second, func() bool {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		return len(receivedForms) >= 1
+	}, "firing Pushover notification from THR:main#alerting")
+
+	pushMu.Lock()
+	firingForm := receivedForms[0]
+	pushMu.Unlock()
+	equal(t, firingForm.Get("token"), secretToken)
+	equal(t, firingForm.Get("user"), secretUser)
+	equal(t, firingForm.Get("priority"), "2")
+	equal(t, firingForm.Get("retry"), "60")
+	equal(t, firingForm.Get("expire"), "1800")
+	contains(t, firingForm.Get("title"), "[ALERT]", "systemctl:system")
+	contains(t, firingForm.Get("message"), "degraded", "nginx.service")
+
+	// Verify REST endpoints and /config.json expose monitoring + alerting observability with zero secret leakage.
+	client := &http.Client{Timeout: 3 * time.Second}
+	base := "http://" + s.ListenAddress()
+	for _, endpoint := range []string{"/config.json", "/api/v1/monitoring", "/api/v1/alerts", "/api/v1/status"} {
+		resp, err := client.Get(base + endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s returned %d", endpoint, resp.StatusCode)
+		}
+		body := raw.String()
+		if strings.Contains(body, secretToken) || strings.Contains(body, secretUser) {
+			t.Fatalf("secret leaked in %s response: %s", endpoint, body)
+		}
+		if endpoint == "/api/v1/alerts" || endpoint == "/api/v1/status" {
+			contains(t, body, `"pushover_configured":true`)
+		}
+		if endpoint == "/api/v1/monitoring" || endpoint == "/api/v1/status" {
+			contains(t, body, `"nginx.service"`, `"degraded"`)
+		}
+	}
+
+	// Switch systemctl back to running and wait for recovery notification.
+	degraded.Store(false)
+	waitUntil(t, 3*time.Second, func() bool {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		return len(receivedForms) >= 2
+	}, "recovery Pushover notification")
+
+	pushMu.Lock()
+	resolvedForm := receivedForms[1]
+	pushMu.Unlock()
+	contains(t, resolvedForm.Get("title"), "[RESOLVED]", "systemctl:system")
+	contains(t, resolvedForm.Get("message"), "running")
+
+	// Live SIGHUP reload disables systemctl module and changes priority to -1 without changing PID.
+	cfgMu.Lock()
+	reloadCfg = baseCfg
+	reloadCfg.Monitoring.SystemctlEnabled = false
+	reloadCfg.Alerting.PushoverPriority = -1
+	reloadCfg.Alerting.PushoverToken = ""
+	reloadCfg.Alerting.PushoverUser = ""
+	cfgMu.Unlock()
+
+	sigCh <- syscall.SIGHUP
+	waitUntil(t, 3*time.Second, func() bool {
+		mon := s.MonitoringStatus()
+		al := s.AlertingStatus()
+		return s.AppStatus().ReloadCount == 1 &&
+			mon.ActiveModules == 0 &&
+			!al.PushoverConfigured &&
+			al.PushoverPriority == -1
+	}, "SIGHUP propagation to monitoring and alerting workers")
+
+	// SIGUSR1 soft restart restarts all 4 active workers cleanly under the same PID.
+	sigCh <- syscall.SIGUSR1
+	waitUntil(t, 3*time.Second, func() bool {
+		if s.AppStatus().SoftRestartCount != 1 {
+			return false
+		}
+		for _, th := range s.Threads() {
+			if th.Restarts < 1 || th.State != service.StateRunning || !th.Implemented {
+				return false
+			}
+		}
+		return true
+	}, "SIGUSR1 soft restart of active monitoring and alerting workers")
+
+	// Verify stderr/syslog logs never leaked Pushover secrets.
+	logs := logBuf.String()
+	if strings.Contains(logs, secretToken) || strings.Contains(logs, secretUser) {
+		t.Fatalf("secret leaked in service logs: %s", logs)
+	}
+
+	// Clean SIGTERM shutdown.
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM exit")
 	}
 }

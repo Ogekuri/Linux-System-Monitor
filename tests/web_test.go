@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
+	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/sysinfo"
 	"github.com/Ogekuri/Linux-System-Monitor/src/web"
 )
@@ -32,8 +35,8 @@ func (f fakeProvider) Threads() []web.ThreadSnapshot {
 	return []web.ThreadSnapshot{
 		{ID: "http-server", Name: "HTTP Server", Implemented: true, State: "running"},
 		{ID: "rest-server", Name: "REST API Server", Implemented: true, State: "running"},
-		{ID: "monitoring", Name: "Monitoring", Implemented: false, State: "standby"},
-		{ID: "alerting", Name: "Alerting", Implemented: false, State: "standby"},
+		{ID: "monitoring", Name: "Monitoring", Implemented: true, State: "running"},
+		{ID: "alerting", Name: "Alerting", Implemented: true, State: "running"},
 	}
 }
 
@@ -46,6 +49,73 @@ func (f fakeProvider) SystemMetrics() (sysinfo.SystemMetrics, error) {
 		CPU:           sysinfo.CPUStats{Cores: 4, UsagePercent: 25.0, UserPercent: 20.0, SystemPercent: 5.0, IdlePercent: 75.0},
 		Memory:        sysinfo.MemoryStats{TotalBytes: 8 << 30, AvailableBytes: 4 << 30, UsedBytes: 4 << 30, UsedPercent: 50.0},
 	}, nil
+}
+
+func (f fakeProvider) MonitoringStatus() monitoring.Snapshot {
+	sample := monitoring.Sample{
+		Module:      "systemctl",
+		Key:         "systemctl:system",
+		Healthy:     false,
+		State:       monitoring.StateDegraded,
+		Detail:      "systemd state: degraded (failed units: nginx.service)",
+		FailedUnits: []string{"nginx.service"},
+		CheckedAt:   "2026-12-15T12:00:00Z",
+		DurationMs:  12,
+	}
+	return monitoring.Snapshot{
+		PollIntervalSec: 15,
+		ActiveModules:   1,
+		DroppedSamples:  0,
+		UpdatedAt:       "2026-12-15T12:00:00Z",
+		Modules: []monitoring.ModuleStatus{
+			{
+				Name:       "systemctl",
+				Enabled:    true,
+				LastSample: &sample,
+				CheckCount: 4,
+				ErrorCount: 0,
+			},
+		},
+	}
+}
+
+func (f fakeProvider) AlertingStatus() alerting.Snapshot {
+	return alerting.Snapshot{
+		Enabled:                 true,
+		PushoverConfigured:      true,
+		PushoverPriority:        1,
+		FailThreshold:           3,
+		RecoveryThreshold:       2,
+		CooldownSec:             300,
+		RepeatIntervalSec:       3600,
+		MaxNotificationsPerHour: 20,
+		NotificationsLastHour:   1,
+		ActiveAlerts:            1,
+		LastDeliveryStatus:      alerting.DeliverySent,
+		LastDeliveryAt:          "2026-12-15T12:00:00Z",
+		Alerts: []alerting.AlertKeySnapshot{
+			{
+				Key:                 "systemctl:system",
+				Module:              "systemctl",
+				State:               alerting.StateFiring,
+				LastSampleState:     monitoring.StateDegraded,
+				ConsecutiveFailures: 3,
+				NotifiedFiring:      true,
+				LastTransitionAt:    "2026-12-15T12:00:00Z",
+			},
+		},
+		RecentEvents: []alerting.Event{
+			{
+				Timestamp:      "2026-12-15T12:00:00Z",
+				Key:            "systemctl:system",
+				Module:         "systemctl",
+				Type:           alerting.EventFiring,
+				SampleState:    monitoring.StateDegraded,
+				DeliveryStatus: alerting.DeliverySent,
+				Detail:         "systemd state: degraded (failed units: nginx.service)",
+			},
+		},
+	}
 }
 
 func (f fakeProvider) CORSOrigin() string { return f.origin }
@@ -127,9 +197,11 @@ func TestHTTPAndRESTHandlers(t *testing.T) {
 		keys []string
 	}{
 		{"/api/v1/health", []string{"status", "program", "version", "timestamp"}},
-		{"/api/v1/status", []string{"timestamp", "application", "threads", "system"}},
+		{"/api/v1/status", []string{"timestamp", "application", "threads", "system", "monitoring", "alerting"}},
 		{"/api/v1/threads", []string{"timestamp", "threads"}},
 		{"/api/v1/system", []string{"timestamp", "system"}},
+		{"/api/v1/monitoring", []string{"timestamp", "monitoring"}},
+		{"/api/v1/alerts", []string{"timestamp", "alerting"}},
 	} {
 		rr := httptest.NewRecorder()
 		restHandler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, endpoint.path, nil))
@@ -146,6 +218,48 @@ func TestHTTPAndRESTHandlers(t *testing.T) {
 			if _, ok := obj[k]; !ok {
 				t.Fatalf("GET %s missing key %q in %v", endpoint.path, k, obj)
 			}
+		}
+	}
+}
+
+// @satisfies TST-061 CTN-020 DES-126 REQ-088
+func TestRESTMonitoringAndAlertingEndpointsAndNoSecretLeak(t *testing.T) {
+	restHandler := web.NewRESTHandler(fakeProvider{origin: "http://127.0.0.1:8080"})
+
+	// Verify /api/v1/monitoring structure and failed units.
+	monRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(monRec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring", nil))
+	if monRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/monitoring returned %d", monRec.Code)
+	}
+	contains(t, monRec.Body.String(), `"systemctl"`, `"degraded"`, `"nginx.service"`)
+
+	// Verify /api/v1/alerts exposes pushover_configured boolean and zero secret keys.
+	alRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(alRec, httptest.NewRequest(http.MethodGet, "/api/v1/alerts", nil))
+	if alRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/alerts returned %d", alRec.Code)
+	}
+	body := alRec.Body.String()
+	contains(t, body, `"pushover_configured":true`, `"systemctl:system"`, `"firing"`, `"recent_events"`)
+	for _, forbidden := range []string{"pushover_token", "pushover_user", "pushover-token", "pushover-user"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("GET /api/v1/alerts must never contain key %q: %s", forbidden, body)
+		}
+	}
+
+	// Verify /config.json does not expose any Pushover credentials.
+	httpHandler := web.NewHTTPHandler(func() web.HTTPConfig {
+		return web.HTTPConfig{RestBaseURL: "", RefreshIntervalMs: 2000}
+	})
+	cfgRec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(cfgRec, httptest.NewRequest(http.MethodGet, "/config.json", nil))
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("GET /config.json returned %d", cfgRec.Code)
+	}
+	for _, forbidden := range []string{"pushover", "token", "user"} {
+		if strings.Contains(strings.ToLower(cfgRec.Body.String()), forbidden) {
+			t.Fatalf("GET /config.json must not expose %q: %s", forbidden, cfgRec.Body.String())
 		}
 	}
 }

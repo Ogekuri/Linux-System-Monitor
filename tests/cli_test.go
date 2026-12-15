@@ -123,9 +123,13 @@ func TestConfigurationTrees(t *testing.T) {
 				"├── version_check - [Path: version_check]",
 				"├── service - [Path: service]",
 				"├── http_server - [Path: http_server]",
-				"└── rest_server - [Path: rest_server]",
+				"├── rest_server - [Path: rest_server]",
+				"├── monitoring - [Path: monitoring]",
+				"└── alerting - [Path: alerting]",
 				"\n│   └── disable-version-check",
-				"\n    └── cors-origin",
+				"\n│   └── cors-origin",
+				"\n│   └── systemctl-enabled",
+				"\n    └── pushover-priority",
 				"\n        ╭",
 				"\n        ╞",
 				"\n        ├",
@@ -394,4 +398,90 @@ func TestServeSkipsAutomaticVersionCheck(t *testing.T) {
 	if _, err := os.Stat(cache); !os.IsNotExist(err) {
 		t.Fatalf("expected --serve to skip version check and not create cache %s", cache)
 	}
+}
+
+// @satisfies TST-055 CTN-021 REQ-074 REQ-075 REQ-076 REQ-077 DES-108 DES-109
+func TestMonitoringAndAlertingConfigurationSchema(t *testing.T) {
+	config := gated(t)
+
+	// Verify defaults across monitoring and alerting sections.
+	equal(t, invoke(t, 0, "--get", "monitoring:poll-interval-sec"), "15\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:systemctl-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "alerting:enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "alerting:fail-threshold"), "3\n")
+	equal(t, invoke(t, 0, "--get", "alerting:recovery-threshold"), "2\n")
+	equal(t, invoke(t, 0, "--get", "alerting:cooldown-sec"), "300\n")
+	equal(t, invoke(t, 0, "--get", "alerting:repeat-interval-sec"), "3600\n")
+	equal(t, invoke(t, 0, "--get", "alerting:max-notifications-per-hour"), "20\n")
+	equal(t, invoke(t, 0, "--get", "alerting:pushover-token"), "\"\"\n")
+	equal(t, invoke(t, 0, "--get", "alerting:pushover-user"), "\"\"\n")
+	equal(t, invoke(t, 0, "--get", "alerting:pushover-priority"), "0\n")
+
+	// Set non-default values including negative integers (-1, -2) and emergency priority (2).
+	equal(t, invoke(t, 0, "--set", "monitoring:poll-interval-sec", "30"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:systemctl-enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:fail-threshold", "5"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:recovery-threshold", "4"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:cooldown-sec", "0"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:repeat-interval-sec", "0"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:max-notifications-per-hour", "50"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:pushover-token", "tok-sample"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:pushover-user", "usr-sample"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:pushover-priority", "-2"), "")
+	equal(t, invoke(t, 0, "--get", "alerting:pushover-priority"), "-2\n")
+	equal(t, invoke(t, 0, "--set", "alerting:pushover-priority", "-1"), "")
+	equal(t, invoke(t, 0, "--get", "alerting:pushover-priority"), "-1\n")
+	equal(t, invoke(t, 0, "--set", "alerting:pushover-priority", "2"), "")
+	equal(t, invoke(t, 0, "--get", "alerting:pushover-priority"), "2\n")
+
+	contains(t, invoke(t, 0, "--print", "alerting:pushover-priority"), "pushover-priority = 2 (custom | default: 0)")
+	contains(t, invoke(t, 0, "--info", "alerting:pushover-priority"), "[Integer: -2..2]", "Set cmd : --set alerting:pushover-priority 0")
+
+	// Verify LoadServiceConfig maps all monitoring and alerting overrides accurately.
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+	cfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Monitoring.PollInterval != 30*time.Second || cfg.Monitoring.SystemctlEnabled {
+		t.Fatalf("unexpected monitoring config: %+v", cfg.Monitoring)
+	}
+	if cfg.Alerting.Enabled || cfg.Alerting.FailThreshold != 5 || cfg.Alerting.RecoveryThreshold != 4 ||
+		cfg.Alerting.Cooldown != 0 || cfg.Alerting.RepeatInterval != 0 ||
+		cfg.Alerting.MaxNotificationsPerHour != 50 || cfg.Alerting.PushoverToken != "tok-sample" ||
+		cfg.Alerting.PushoverUser != "usr-sample" || cfg.Alerting.PushoverPriority != 2 {
+		t.Fatalf("unexpected alerting config: %+v", cfg.Alerting)
+	}
+
+	// Verify boundary and unknown-parameter rejections preserve stored config.
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "monitoring:poll-interval-sec", "0"},
+		{"--set", "monitoring:poll-interval-sec", "3601"},
+		{"--set", "monitoring:systemctl-enabled", "maybe"},
+		{"--set", "alerting:enabled", "true"},
+		{"--set", "alerting:fail-threshold", "0"},
+		{"--set", "alerting:fail-threshold", "101"},
+		{"--set", "alerting:recovery-threshold", "0"},
+		{"--set", "alerting:recovery-threshold", "101"},
+		{"--set", "alerting:cooldown-sec", "-1"},
+		{"--set", "alerting:cooldown-sec", "86401"},
+		{"--set", "alerting:repeat-interval-sec", "-1"},
+		{"--set", "alerting:repeat-interval-sec", "86401"},
+		{"--set", "alerting:max-notifications-per-hour", "0"},
+		{"--set", "alerting:max-notifications-per-hour", "1001"},
+		{"--set", "alerting:pushover-priority", "-3"},
+		{"--set", "alerting:pushover-priority", "3"},
+		{"--set", "alerting:pushover-url", "https://example.invalid"},
+		{"--get", "alerting:pushover-url"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	// Unset both sections and verify default pruning collapses file to {}.
+	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
+	equal(t, invoke(t, 0, "--unset", "alerting"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
 }

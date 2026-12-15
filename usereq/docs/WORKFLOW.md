@@ -6,11 +6,12 @@
 | --- | --- | --- | --- | --- | --- |
 | `PROC:main` | Process | Shell or systemd user manager | Check versions, dispatch CLI commands, or supervise the shared TCP/IP entry point and four-thread daemon (`--serve`) | `main`, `cli.Run`, `Supervisor.Run` | `cmd/systemmonitor/main.go`, `cmd/sysmon/main.go`, `src/cli/core.go`, `src/service/supervisor.go` |
 | `PROC:go-manage` | Process | `PROC:main` | Install both programs or locate installed executables on Linux | External Go toolchain | `src/cli/management.go` |
+| `PROC:systemctl` | Process | `PROC:main` | Report systemd running state and best-effort failed unit names on Linux | External `systemctl` executable | `src/monitoring/systemctl.go` |
 | `THR:main#tcp-entrypoint` | Thread (goroutine) | `PROC:main` | Accept all incoming TCP/HTTP traffic on the single configured listener (`http_server:host:port`) and dispatch requests via internal channels to `http-server` or `rest-server` | `startEntryPointWithListener`, `dispatchRequest` | `src/service/supervisor.go` |
 | `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded web interface and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
-| `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) with CORS and live Linux metrics | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go` |
-| `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Structured standby worker slot reserved for monitoring module | `startStandbyWorker` | `src/service/supervisor.go` |
-| `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Structured standby worker slot reserved for future alerting module | `startStandbyWorker` | `src/service/supervisor.go` |
+| `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) including monitoring and alerting observability | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
+| `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Execute modular periodic monitoring probes (starting with `systemctl`), maintain mutex-protected snapshots, and publish samples non-blockingly to alerting | `startMonitoringWorker`, `monitoring.Runner.Run` | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/monitoring/systemctl.go` |
+| `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute Pushover HTTPS delivery exclusively | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go` |
 
 ## Execution Units
 
@@ -38,46 +39,57 @@
       - `notify(...)`: `Write a colored status message` [`src/cli/version_check.go`]
       - `saveCache(...)`: `Persist four timestamps based on the proxy result` [`src/cli/version_check.go`]
     - `serve(...)`: `Load validated service configuration and execute the supervised daemon runtime` [`src/cli/core.go`]
-      - `LoadServiceConfig(...)`: `Read, validate, and resolve service, shared entry-point, and REST CORS settings from config.json` [`src/cli/config.go`]
+      - `LoadServiceConfig(...)`: `Read, validate, and resolve service, shared entry-point, REST CORS, monitoring, and alerting settings from config.json` [`src/cli/config.go`]
         - `load(...)`: `Decode the JSON object when config.json exists` [`src/cli/config.go`]
         - `validate(...)`: `Verify schema sections, parameter names, and typed constraints` [`src/cli/config.go`]
-        - `resolve(...)`: `Look up canonical schema sections for service, http_server, and rest_server` [`src/cli/config.go`]
+        - `resolve(...)`: `Look up canonical schema sections for service, http_server, rest_server, monitoring, and alerting` [`src/cli/config.go`]
         - `effective(...)`: `Resolve stored overrides against schema defaults` [`src/cli/config.go`]
         - `ResolveCORSOrigin(...)`: `Derive default CORS origin from shared bind host and port when unset` [`src/service/config.go`]
         - `ResolvePIDFile(...)`: `Derive default PID path from XDG_RUNTIME_DIR or home fallback when unset` [`src/service/config.go`]
-        - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, and syslog facility` [`src/service/config.go`]
+        - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, syslog facility, monitoring, and alerting bounds` [`src/service/config.go`]
           - `ParseFacility(...)`: `Validate canonical syslog facility name` [`src/service/syslog.go`]
-      - `NewSupervisor(...)`: `Construct the supervisor with four canonical worker slots and a procfs collector` [`src/service/supervisor.go`]
+      - `NewSupervisor(...)`: `Construct the supervisor with four active worker slots, procfs collector, monitoring runner, alerting engine, and bounded sample channel` [`src/service/supervisor.go`]
         - `NewCollector(...)`: `Initialize the Linux procfs metrics collector` [`src/sysinfo/metrics.go`]
+        - `NewRegistry(...)`: `Initialize the pluggable monitoring module registry` [`src/monitoring/monitoring.go`]
+        - `NewSystemctlModule(...)`: `Construct the systemctl system-state monitoring module` [`src/monitoring/systemctl.go`]
+        - `NewRunner(...)`: `Construct the scheduled monitoring probe runner writing to the bounded sample channel` [`src/monitoring/monitoring.go`]
+        - `NewPushoverClient(...)`: `Construct the Pushover v1 HTTPS delivery client` [`src/alerting/pushover.go`]
+        - `NewEngine(...)`: `Construct the hysteresis and anti-flood alerting engine` [`src/alerting/engine.go`]
       - `Run(...)`: `Validate config, open syslog, acquire PID lock, start shared listener and workers, and dispatch OS signals` [`src/service/supervisor.go`]
         - `Validate(...)`: `Re-verify runtime service configuration invariants` [`src/service/config.go`]
         - `NewLogger(...)`: `Open Linux syslog writer or fall back to structured stderr logging` [`src/service/syslog.go`]
           - `ParseFacility(...)`: `Map facility name to syslog priority` [`src/service/syslog.go`]
           - `writeFallback(...)`: `Emit a structured fallback notice under mutex` [`src/service/syslog.go`]
             - `writeFallbackLocked(...)`: `Format and write a timestamped fallback record` [`src/service/syslog.go`]
-        - `setLogger(...)`: `Store the active logger and close any replaced writer` [`src/service/supervisor.go`]
+        - `setLogger(...)`: `Store the active logger, propagate it to monitoring and alerting workers, and close any replaced writer` [`src/service/supervisor.go`]
+          - `SetLogger(...)`: `Update monitoring runner log sink` [`src/monitoring/monitoring.go`]
+          - `SetLogger(...)`: `Update alerting engine log sink` [`src/alerting/engine.go`]
           - `Close(...)`: `Close an open syslog connection` [`src/service/syslog.go`]
         - `AcquirePIDFile(...)`: `Create parent directories, acquire non-blocking flock, write PID, and fsync` [`src/service/pidfile.go`]
         - `Info(...)`: `Emit informational lifecycle log records` [`src/service/syslog.go`]
           - `log(...)`: `Dispatch formatted message to syslog or fallback writer` [`src/service/syslog.go`]
-        - `startAll(...)`: `Bind one shared TCP listener, launch all four workers, and start the entry-point HTTP server` [`src/service/supervisor.go`]
+        - `startAll(...)`: `Bind one shared TCP listener, launch all four active workers (alerting before monitoring), and start the entry-point HTTP server` [`src/service/supervisor.go`]
           - `currentConfig(...)`: `Read the active configuration copy under read lock` [`src/service/supervisor.go`]
           - `ListenAddr(...)`: `Format the single shared TCP/IP bind host and port` [`src/service/config.go`]
-          - `startWorker(...)`: `Prepare worker state and launch the matching channel-dispatched or standby goroutine` [`src/service/supervisor.go`]
+          - `startWorker(...)`: `Prepare worker state and launch the matching dispatch, monitoring, or alerting goroutine` [`src/service/supervisor.go`]
             - `setWorkerState(...)`: `Update worker snapshot and log state transition` [`src/service/supervisor.go`]
             - `startDispatchWorker(...)`: `Create internal job channel and spawn THR:main#http-server or THR:main#rest-server` [`src/service/supervisor.go`]
               - `NewHTTPHandler(...)`: `Construct the HTTP ServeMux for /config.json and embedded assets` [`src/web/http_server.go`]
               - `NewRESTHandler(...)`: `Construct the REST ServeMux with CORS middleware` [`src/web/rest_server.go`]
-            - `startStandbyWorker(...)`: `Spawn THR:main#monitoring or THR:main#alerting in standby mode` [`src/service/supervisor.go`]
+            - `startAlertingWorker(...)`: `Spawn THR:main#alerting consuming samples and delivering Pushover alerts` [`src/service/supervisor.go`]
+            - `startMonitoringWorker(...)`: `Spawn THR:main#monitoring running periodic probes` [`src/service/supervisor.go`]
           - `startEntryPointWithListener(...)`: `Spawn THR:main#tcp-entrypoint serving the single TCP listener` [`src/service/supervisor.go`]
         - `printListeningURL(...)`: `Print the bound HTTP application URL to stdout once the shared listener is ready` [`src/service/supervisor.go`]
-        - `handleReload(...)`: `Reload config on SIGHUP, update syslog if changed, and rebind the single shared listener with rollback on bind failure` [`src/service/supervisor.go`]
+        - `handleReload(...)`: `Reload config on SIGHUP, update syslog if changed, propagate monitoring and alerting settings live, and rebind the single shared listener with rollback on bind failure` [`src/service/supervisor.go`]
           - `LoadServiceConfig(...)`: `Reload and validate configuration via injected loader` [`src/cli/config.go`]
           - `ListenAddr(...)`: `Compare previous and updated shared bind endpoints` [`src/service/config.go`]
           - `stopEntryPoint(...)`: `Stop the previous entry-point listener when same-port host change requires release before rebind` [`src/service/supervisor.go`]
           - `startEntryPointWithListener(...)`: `Swap in the newly bound shared entry-point server or restore previous listener on rollback` [`src/service/supervisor.go`]
           - `shutdownEntryServer(...)`: `Gracefully drain the replaced entry-point HTTP server` [`src/service/supervisor.go`]
           - `updateDispatchWorkerDetails(...)`: `Update running HTTP and REST worker details with the rebound address` [`src/service/supervisor.go`]
+          - `applyRuntimeSubconfigs(...)`: `Propagate reloaded monitoring and alerting settings live and refresh worker details` [`src/service/supervisor.go`]
+            - `UpdateConfig(...)`: `Apply reloaded monitoring poll interval and module flags live` [`src/monitoring/monitoring.go`]
+            - `UpdateConfig(...)`: `Apply reloaded alerting thresholds, anti-flood limits, and Pushover settings live` [`src/alerting/engine.go`]
           - `printListeningURL(...)`: `Print the rebound HTTP application URL to stdout after SIGHUP listener rebind` [`src/service/supervisor.go`]
         - `handleSoftRestart(...)`: `Drain the entry point, stop all four workers, reload config, and relaunch entry point plus all workers in-process on SIGUSR1` [`src/service/supervisor.go`]
           - `stopAll(...)`: `Drain the shared entry point and concurrently stop all four workers within ShutdownTimeout` [`src/service/supervisor.go`]
@@ -151,6 +163,16 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **External boundaries** — Go module proxy, checksum database, GitHub repository, and local toolchain directories.
 
+### PROC:systemctl
+
+**Entrypoint** — The external `systemctl` executable invoked under bounded context timeout by `DefaultCommandRunner`.
+
+**Lifecycle** — Spawned periodically from `THR:main#monitoring` to execute `systemctl is-system-running` and, best-effort when state is `degraded`, `systemctl --failed --no-legend --plain --no-pager`. Terminated automatically when the probe context expires.
+
+**Internal Call-Trace Tree** — No internal functions. The external process starts in `DefaultCommandRunner(...)` in `src/monitoring/systemctl.go`.
+
+**External boundaries** — Linux systemd manager (D-Bus / systemd socket) and OS process execution.
+
 ### THR:main#tcp-entrypoint
 
 **Entrypoint** — Shared TCP/IP entry-point goroutine spawned by `Supervisor.startEntryPointWithListener` serving a single `http.Server` bound to `http_server:host:port` with handler `Supervisor.dispatchRequest`.
@@ -202,11 +224,17 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
     - `corsMiddleware(...)`: `Attach CORS and no-store headers and short-circuit OPTIONS preflight requests` [`src/web/rest_server.go`]
       - `CORSOrigin(...)`: `Resolve active Access-Control-Allow-Origin from config or bound shared address` [`src/service/supervisor.go`]
         - `ResolveCORSOrigin(...)`: `Derive fallback HTTP origin when explicit origin is empty` [`src/service/config.go`]
-      - `NewRESTHandler(...)` (`GET /api/v1/health`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/status` handlers): `Build JSON payloads from StatusProvider snapshots` [`src/web/rest_server.go`]
+      - `NewRESTHandler(...)` (`GET /api/v1/health`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`, `/api/v1/status` handlers): `Build JSON payloads from StatusProvider snapshots` [`src/web/rest_server.go`]
         - `AppStatus(...)`: `Return process metadata, PID, uptime, reload/restart counters, and shared listening address` [`src/service/supervisor.go`]
           - `PID(...)`: `Read locked PID value` [`src/service/pidfile.go`]
           - `Path(...)`: `Read locked PID file path` [`src/service/pidfile.go`]
         - `Threads(...)`: `Return ordered status snapshots for all four supervised workers` [`src/service/supervisor.go`]
+        - `MonitoringStatus(...)`: `Return cloned modular monitoring status snapshot` [`src/service/supervisor.go`]
+          - `Snapshot(...)`: `Copy per-module probe state, counters, and drop totals under read lock` [`src/monitoring/monitoring.go`]
+            - `cloneSample(...)`: `Clone sample slices safely` [`src/monitoring/monitoring.go`]
+        - `AlertingStatus(...)`: `Return credential-free alerting state and recent event snapshot` [`src/service/supervisor.go`]
+          - `Snapshot(...)`: `Prune hourly window and copy alert key states, pushover_configured flag, and recent events` [`src/alerting/engine.go`]
+            - `pruneSentLocked(...)`: `Drop delivery timestamps older than one hour` [`src/alerting/engine.go`]
         - `SystemMetrics(...)`: `Collect live Linux host metrics from procfs` [`src/service/supervisor.go`]
           - `Collect(...)`: `Read loadavg, stat, meminfo, and uptime and compute differential CPU usage` [`src/sysinfo/metrics.go`]
             - `readLoadAvg(...)`: `Parse 1m, 5m, and 15m load averages from /proc/loadavg` [`src/sysinfo/metrics.go`]
@@ -225,35 +253,61 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 ### THR:main#monitoring
 
-**Entrypoint** — Worker goroutine spawned by `Supervisor.startStandbyWorker` with worker ID `monitoring`.
+**Entrypoint** — Worker goroutine spawned by `Supervisor.startMonitoringWorker` executing `monitoring.Runner.Run`.
 
-**Lifecycle** — Launched during `Supervisor.startAll`, transitions to `standby` (`implemented: false`), blocks on context cancellation, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers panics into `error` state.
+**Lifecycle** — Launched during `Supervisor.startAll`, transitions to `running` (`implemented: true`), runs an immediate probe cycle followed by periodic ticker cycles across all enabled registered modules (`systemctl`), updates poll interval and module toggles live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Isolates probe panics per module and recovers worker panics into `error` state. Never imports `src/alerting` or sends Pushover notifications.
 
 **Internal Call-Trace Tree**
 
-- `startStandbyWorker(...)` (goroutine closure): `Hold the structured monitoring worker slot in standby until context cancellation` [`src/service/supervisor.go`]
+- `startMonitoringWorker(...)` (goroutine closure): `Run the supervised modular monitoring loop until context cancellation` [`src/service/supervisor.go`]
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
-  - `setWorkerState(...)`: `Record standby or error state transition` [`src/service/supervisor.go`]
+  - `monitoringWorkerDetail(...)`: `Build credential-free monitoring worker detail text` [`src/service/supervisor.go`]
+  - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
+  - `Run(...)`: `Execute initial probe cycle, periodic ticker cycles, and live SIGHUP reload ticks` [`src/monitoring/monitoring.go`]
+    - `RunOnce(...)`: `Iterate registered modules, store mutex-protected snapshots, and publish samples non-blockingly` [`src/monitoring/monitoring.go`]
+      - `Modules(...)`: `Enumerate registered modules in deterministic order` [`src/monitoring/monitoring.go`]
+      - `Enabled(...)`: `Check module enablement against active monitoring config` [`src/monitoring/systemctl.go`]
+      - `probeModuleIsolated(...)`: `Bound module probe with per-probe timeout and panic recovery` [`src/monitoring/monitoring.go`]
+        - `Probe(...)`: `Run systemctl is-system-running, normalize state, and collect failed units when degraded` [`src/monitoring/systemctl.go`]
+          - `DefaultCommandRunner(...)`: `Execute bounded OS subprocess via os/exec.CommandContext` [`src/monitoring/systemctl.go`]
+          - `normalizeSystemctlState(...)`: `Map trimmed lowercase stdout onto canonical systemd state` [`src/monitoring/systemctl.go`]
+          - `collectFailedUnits(...)`: `Run bounded best-effort systemctl --failed --no-legend --plain --no-pager` [`src/monitoring/systemctl.go`]
+          - `formatProbeError(...)`: `Format empty-stdout or command-start failure diagnostics` [`src/monitoring/systemctl.go`]
+      - `cloneSample(...)`: `Isolate sample slice copies for snapshot storage and alerting channel handoff` [`src/monitoring/monitoring.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on shutdown` [`src/service/supervisor.go`]
-  - `recoverWorkerPanic(...)`: `Catch panics and record error state` [`src/service/supervisor.go`]
+  - `recoverWorkerPanic(...)`: `Catch worker panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Go runtime goroutine scheduler and `context.Context` cancellation channel.
+**External boundaries** — External `systemctl` process (`PROC:systemctl`), Go runtime goroutine scheduler, timers, and bounded Go channel `Supervisor.sampleCh`.
 
 ### THR:main#alerting
 
-**Entrypoint** — Worker goroutine spawned by `Supervisor.startStandbyWorker` with worker ID `alerting`.
+**Entrypoint** — Worker goroutine spawned by `Supervisor.startAlertingWorker` executing `alerting.Engine.Run`.
 
-**Lifecycle** — Launched during `Supervisor.startAll`, transitions to `standby` (`implemented: false`), blocks on context cancellation, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers panics into `error` state.
+**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps, and exclusive Pushover v1 HTTPS notification delivery with credential redaction. Reloads settings live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
 
 **Internal Call-Trace Tree**
 
-- `startStandbyWorker(...)` (goroutine closure): `Hold the structured alerting worker slot in standby until context cancellation` [`src/service/supervisor.go`]
+- `startAlertingWorker(...)` (goroutine closure): `Run the supervised alerting consumer loop until context cancellation` [`src/service/supervisor.go`]
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
-  - `setWorkerState(...)`: `Record standby or error state transition` [`src/service/supervisor.go`]
+  - `alertingWorkerDetail(...)`: `Build credential-free alerting worker detail text` [`src/service/supervisor.go`]
+  - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
+  - `Run(...)`: `Consume monitoring samples from sampleCh until context cancellation` [`src/alerting/engine.go`]
+    - `ProcessSample(...)`: `Evaluate hysteresis and anti-flood transitions and plan notification dispatch` [`src/alerting/engine.go`]
+      - `ensureKeyLocked(...)`: `Locate or initialize per-key alert state` [`src/alerting/engine.go`]
+      - `planNotificationLocked(...)`: `Enforce cooldown, Pushover credential presence, and hourly rate cap` [`src/alerting/engine.go`]
+        - `PushoverConfigured(...)`: `Check whether both Pushover credentials are non-empty` [`src/alerting/engine.go`]
+        - `pruneSentLocked(...)`: `Prune sliding one-hour notification timestamp window` [`src/alerting/engine.go`]
+        - `recordEventLocked(...)`: `Record skipped or suppressed event in bounded ring buffer` [`src/alerting/engine.go`]
+        - `formatMessage(...)`: `Build credential-free Pushover title and message body` [`src/alerting/engine.go`]
+      - `deliverNotification(...)`: `Execute outbound Pushover HTTP call outside lock and record redacted outcome` [`src/alerting/engine.go`]
+        - `Send(...)`: `POST form-encoded Pushover v1 payload (adding retry=60 and expire=1800 for priority 2)` [`src/alerting/pushover.go`]
+          - `RedactSecrets(...)`: `Scrub token and user values from any error string` [`src/alerting/pushover.go`]
+        - `RedactSecrets(...)`: `Ensure recorded failure reasons and logs contain zero secrets` [`src/alerting/pushover.go`]
+        - `recordEventLocked(...)`: `Record sent or failed delivery event in bounded ring buffer` [`src/alerting/engine.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on shutdown` [`src/service/supervisor.go`]
-  - `recoverWorkerPanic(...)`: `Catch panics and record error state` [`src/service/supervisor.go`]
+  - `recoverWorkerPanic(...)`: `Catch worker panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Go runtime goroutine scheduler and `context.Context` cancellation channel.
+**External boundaries** — Pushover v1 HTTPS API (`https://api.pushover.net/1/messages.json`), Go `net/http` client, OS hostname lookup, Go runtime goroutine scheduler, and bounded Go channel `Supervisor.sampleCh`.
 
 ## Communication Edges
 
@@ -267,12 +321,15 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | PROC:main -> Go proxy | HTTPS GET | `https://proxy.golang.org/<escaped-module>/@latest` | JSON response with `Version` | `src/cli/version_check.go` |
 | PROC:main -> GitHub | HTTPS GET | `https://api.github.com/repos/Ogekuri/Linux-System-Monitor/releases/latest` | JSON response with `tag_name` | `src/cli/version_check.go` |
 | PROC:main -> filesystem | Read and write | `$HOME/.cache/systemmonitor/check_version_idle-time.json` | Epoch and UTC strings for the last check and next eligible check | `src/cli/version_check.go` |
-| PROC:main -> filesystem | Read and atomic replacement | `$HOME/.config/systemmonitor/config.json` | Sparse configuration JSON (`version_check`, `service`, `http_server`, `rest_server`) | `src/cli/config.go` |
+| PROC:main -> filesystem | Read and atomic replacement | `$HOME/.config/systemmonitor/config.json` | Sparse configuration JSON (`version_check`, `service`, `http_server`, `rest_server`, `monitoring`, `alerting`) | `src/cli/config.go` |
 | PROC:main -> PROC:go-manage | Child process | `go install` | Both packages at `@latest` through the Go proxy or `@develop` directly, optional fresh cache | `src/cli/management.go` |
 | PROC:go-manage -> PROC:main | Captured stdout and exit status | `go env` | JSON with GOBIN and GOPATH | `src/cli/management.go` |
 | PROC:main -> filesystem | Build metadata read and removal | GOBIN or first GOPATH bin directory | Verified installed binaries | `src/cli/management.go` |
 | PROC:main <-> THR:main#tcp-entrypoint, THR:main#http-server, THR:main#rest-server, THR:main#monitoring, THR:main#alerting | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup` | Entry-point listener lifecycle, worker lifecycle control, runtime config snapshots, and thread state updates | `src/service/supervisor.go` |
 | Browser / HTTP / REST client <-> THR:main#tcp-entrypoint | HTTP GET / OPTIONS over single TCP listener | Configured `http_server:host:port` (default `127.0.0.1:8080`) serving UI (`/`, `/config.json`, static assets) and REST (`/api`, `/api/v1/*`) | Embedded HTML/CSS/JS assets, `no-store` JSON payloads with CORS headers, or HTTP 503 on worker unavailability | `src/service/supervisor.go`, `src/web/http_server.go`, `src/web/rest_server.go` |
 | THR:main#tcp-entrypoint <-> THR:main#http-server | In-process Go channels (`slot.jobs`, `job.done`) | Non-`/api` HTTP routes (`/`, `/config.json`, `/app.js`, `/style.css`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/http_server.go` |
-| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go` |
+| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go` |
 | THR:main#rest-server -> Linux procfs | Read-only file I/O | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Host load averages, differential CPU percentages, RAM/swap bytes, and uptime seconds | `src/sysinfo/metrics.go`, `src/service/supervisor.go` |
+| THR:main#monitoring -> PROC:systemctl | Bounded child process (`os/exec.CommandContext`) | `systemctl is-system-running` and best-effort `systemctl --failed --no-legend --plain --no-pager` | Normalized canonical systemd state (`running`, `degraded`, etc.) and optional failed unit names | `src/monitoring/systemctl.go` |
+| THR:main#monitoring -> THR:main#alerting | Bounded non-blocking in-process Go channel | `Supervisor.sampleCh` (capacity 64) | Cloned `monitoring.Sample` observations (`module`, `key`, `healthy`, `state`, `failed_units`, `error`, `checked_at`) | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
+| THR:main#alerting -> Pushover API | Exclusive HTTPS POST (`application/x-www-form-urlencoded`) | `https://api.pushover.net/1/messages.json` (injectable in Go tests only) | `token`, `user`, `title`, `message`, `priority`, `timestamp` (plus `retry=60`, `expire=1800` when `priority == 2`) | `src/alerting/pushover.go`, `src/alerting/engine.go` |

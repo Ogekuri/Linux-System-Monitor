@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
+	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/sysinfo"
 )
 
@@ -46,21 +48,23 @@ type AppStatusSnapshot struct {
 // StatusProvider supplies runtime snapshots and CORS policy to the REST server.
 // @brief Decouple REST handlers from the concrete supervisor implementation.
 // @details All methods must be safe for concurrent HTTP handler invocation.
-// @satisfies DES-107 DES-113 REQ-069
+// @satisfies DES-107 DES-113 DES-126 REQ-069 REQ-088
 type StatusProvider interface {
 	AppStatus() AppStatusSnapshot
 	Threads() []ThreadSnapshot
 	SystemMetrics() (sysinfo.SystemMetrics, error)
+	MonitoringStatus() monitoring.Snapshot
+	AlertingStatus() alerting.Snapshot
 	CORSOrigin() string
 	Now() time.Time
 }
 
 // NewRESTHandler constructs the Go 1.22 ServeMux REST API handler with CORS middleware.
 // @brief Build the REST API HTTP handler.
-// @details Registers GET /api/v1/health, /api/v1/status, /api/v1/threads, and /api/v1/system with CORS and no-store headers.
-// @param provider Thread-safe StatusProvider supplying application, thread, and system snapshots.
+// @details Registers GET /api/v1/health, /api/v1/status, /api/v1/threads, /api/v1/system, /api/v1/monitoring, and /api/v1/alerts with CORS and no-store headers.
+// @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, and alerting snapshots.
 // @return Configured http.Handler.
-// @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 DES-107 DES-113 REQ-069
+// @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 REQ-069 REQ-088
 func NewRESTHandler(provider StatusProvider) http.Handler {
 	mux := http.NewServeMux()
 
@@ -96,12 +100,28 @@ func NewRESTHandler(provider StatusProvider) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("GET /api/v1/monitoring", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"timestamp":  provider.Now().UTC().Format(time.RFC3339),
+			"monitoring": provider.MonitoringStatus(),
+		})
+	})
+
+	mux.HandleFunc("GET /api/v1/alerts", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"timestamp": provider.Now().UTC().Format(time.RFC3339),
+			"alerting":  provider.AlertingStatus(),
+		})
+	})
+
 	mux.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, r *http.Request) {
 		metrics, err := provider.SystemMetrics()
 		resp := map[string]any{
 			"timestamp":   provider.Now().UTC().Format(time.RFC3339),
 			"application": provider.AppStatus(),
 			"threads":     provider.Threads(),
+			"monitoring":  provider.MonitoringStatus(),
+			"alerting":    provider.AlertingStatus(),
 		}
 		if err != nil {
 			resp["system_error"] = err.Error()

@@ -8,12 +8,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
+	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 )
 
 // Config holds the resolved runtime configuration for the supervised service.
-// @brief Carry validated service, shared TCP entry-point, and REST CORS runtime settings.
+// @brief Carry validated service, shared TCP entry-point, REST CORS, monitoring, and alerting runtime settings.
 // @details Constructed by the CLI configuration loader and reloaded on SIGHUP and SIGUSR1.
-// @satisfies DES-105 DES-119 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059
+// @satisfies DES-105 DES-119 DES-124 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077
 type Config struct {
 	PIDFile         string
 	SyslogEnabled   bool
@@ -23,15 +26,17 @@ type Config struct {
 	HTTPHost        string
 	HTTPPort        int
 	CORSOrigin      string
+	Monitoring      monitoring.Config
+	Alerting        alerting.Config
 }
 
 // DefaultConfig returns a Config populated with safe local-only defaults.
 // @brief Construct default service settings.
-// @details Binds the single shared TCP/IP entry-point listener to 127.0.0.1:8080 with 15s shutdown timeout.
+// @details Binds the single shared TCP/IP entry-point listener to 127.0.0.1:8080 with 15s shutdown timeout and canonical monitoring/alerting defaults.
 // @param home User home directory for fallback PID path resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment value.
 // @return Default Config instance.
-// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059
+// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077
 func DefaultConfig(home, xdgRuntimeDir string) Config {
 	return Config{
 		PIDFile:         ResolvePIDFile("", home, xdgRuntimeDir),
@@ -42,6 +47,8 @@ func DefaultConfig(home, xdgRuntimeDir string) Config {
 		HTTPHost:        "127.0.0.1",
 		HTTPPort:        8080,
 		CORSOrigin:      "",
+		Monitoring:      monitoring.DefaultConfig(),
+		Alerting:        alerting.DefaultConfig(),
 	}
 }
 
@@ -88,10 +95,10 @@ func (c Config) ListenAddr() string {
 }
 
 // Validate verifies runtime invariants for the single shared TCP/IP entry point and service settings.
-// @brief Validate runtime service configuration invariants.
-// @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, and syslog facility.
+// @brief Validate runtime service, monitoring, and alerting configuration invariants.
+// @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting bounds.
 // @return Nil if valid, or a descriptive validation error.
-// @satisfies DES-119 REQ-054 REQ-055 REQ-056 REQ-057
+// @satisfies DES-119 DES-124 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.PIDFile) == "" {
 		return fmt.Errorf("service pid-file must not be empty")
@@ -107,6 +114,27 @@ func (c Config) Validate() error {
 	}
 	if _, err := ParseFacility(c.SyslogFacility); err != nil {
 		return err
+	}
+	if c.Monitoring.PollInterval < 0 || c.Monitoring.PollInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:poll-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Alerting.FailThreshold < 0 || c.Alerting.FailThreshold > 100 {
+		return fmt.Errorf("alerting:fail-threshold must be between 1 and 100")
+	}
+	if c.Alerting.RecoveryThreshold < 0 || c.Alerting.RecoveryThreshold > 100 {
+		return fmt.Errorf("alerting:recovery-threshold must be between 1 and 100")
+	}
+	if c.Alerting.Cooldown < 0 || c.Alerting.Cooldown > 86400*time.Second {
+		return fmt.Errorf("alerting:cooldown-sec must be between 0 and 86400 seconds")
+	}
+	if c.Alerting.RepeatInterval < 0 || c.Alerting.RepeatInterval > 86400*time.Second {
+		return fmt.Errorf("alerting:repeat-interval-sec must be between 0 and 86400 seconds")
+	}
+	if c.Alerting.MaxNotificationsPerHour < 0 || c.Alerting.MaxNotificationsPerHour > 1000 {
+		return fmt.Errorf("alerting:max-notifications-per-hour must be between 1 and 1000")
+	}
+	if c.Alerting.PushoverPriority < -2 || c.Alerting.PushoverPriority > 2 {
+		return fmt.Errorf("alerting:pushover-priority must be between -2 and 2")
 	}
 	return nil
 }

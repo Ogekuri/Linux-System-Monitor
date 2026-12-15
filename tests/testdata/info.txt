@@ -115,16 +115,162 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼─────────┤
 │       │ Default    │ 8080    │
 │       ╰────────────┴─────────╯
-└── rest_server - [Path: rest_server] REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.
-    Full overwrite : --set rest_server '{"cors-origin":""}'
-    Reset block : --unset rest_server
-    └── cors-origin - [String] Allowed CORS origin for REST API responses; empty resolves to http://<bound-addr>.
-        Default : "" (restored via: --unset rest_server:cors-origin)
-        Set cmd : --set rest_server:cors-origin ""
-        ╭────────────┬────────╮
-        │ Constraint │ Value  │
-        ╞════════════╪════════╡
-        │ Type       │ String │
-        ├────────────┼────────┤
-        │ Default    │ ""     │
-        ╰────────────┴────────╯
+├── rest_server - [Path: rest_server] REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.
+│   Full overwrite : --set rest_server '{"cors-origin":""}'
+│   Reset block : --unset rest_server
+│   └── cors-origin - [String] Allowed CORS origin for REST API responses; empty resolves to http://<bound-addr>.
+│       Default : "" (restored via: --unset rest_server:cors-origin)
+│       Set cmd : --set rest_server:cors-origin ""
+│       ╭────────────┬────────╮
+│       │ Constraint │ Value  │
+│       ╞════════════╪════════╡
+│       │ Type       │ String │
+│       ├────────────┼────────┤
+│       │ Default    │ ""     │
+│       ╰────────────┴────────╯
+├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
+│   Full overwrite : --set monitoring '{"poll-interval-sec":15,"systemctl-enabled":"yes"}'
+│   Reset block : --unset monitoring
+│   ├── poll-interval-sec - [Integer: 1..3600] Polling interval in seconds between monitoring probe cycles.
+│   │   Default : 15 (restored via: --unset monitoring:poll-interval-sec)
+│   │   Set cmd : --set monitoring:poll-interval-sec 15
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 15      │
+│   │   ╰────────────┴─────────╯
+│   └── systemctl-enabled - [Selection: 2 allowed values] Enable the systemctl is-system-running system-state monitoring module.
+│       Default : "yes" (restored via: --unset monitoring:systemctl-enabled)
+│       Set cmd : --set monitoring:systemctl-enabled yes
+│       Allowed Values:
+│       ╭───────┬─────────┬─────────╮
+│       │ Value │ Default │ Meaning │
+│       ╞═══════╪═════════╪═════════╡
+│       │ yes   │ default │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ no    │         │ -       │
+│       ╰───────┴─────────┴─────────╯
+└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, and Pushover notification settings.
+    Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600}'
+    Reset block : --unset alerting
+    ├── enabled - [Selection: 2 allowed values] Enable alert state evaluation and Pushover notification dispatch in the alerting worker.
+    │   Default : "yes" (restored via: --unset alerting:enabled)
+    │   Set cmd : --set alerting:enabled yes
+    │   Allowed Values:
+    │   ╭───────┬─────────┬─────────╮
+    │   │ Value │ Default │ Meaning │
+    │   ╞═══════╪═════════╪═════════╡
+    │   │ yes   │ default │ -       │
+    │   ├───────┼─────────┼─────────┤
+    │   │ no    │         │ -       │
+    │   ╰───────┴─────────┴─────────╯
+    ├── fail-threshold - [Integer: 1..100] Consecutive unhealthy samples required before transitioning an alert to firing.
+    │   Default : 3 (restored via: --unset alerting:fail-threshold)
+    │   Set cmd : --set alerting:fail-threshold 3
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ 1       │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 100     │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 3       │
+    │   ╰────────────┴─────────╯
+    ├── recovery-threshold - [Integer: 1..100] Consecutive healthy samples required before resolving a firing alert.
+    │   Default : 2 (restored via: --unset alerting:recovery-threshold)
+    │   Set cmd : --set alerting:recovery-threshold 2
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ 1       │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 100     │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 2       │
+    │   ╰────────────┴─────────╯
+    ├── cooldown-sec - [Integer: 0..86400] Minimum seconds between repeated firing notifications for the same alert key.
+    │   Default : 300 (restored via: --unset alerting:cooldown-sec)
+    │   Set cmd : --set alerting:cooldown-sec 300
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ 0       │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 86400   │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 300     │
+    │   ╰────────────┴─────────╯
+    ├── repeat-interval-sec - [Integer: 0..86400] Interval in seconds for ongoing firing reminders; 0 disables repeat notifications.
+    │   Default : 3600 (restored via: --unset alerting:repeat-interval-sec)
+    │   Set cmd : --set alerting:repeat-interval-sec 3600
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ 0       │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 86400   │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 3600    │
+    │   ╰────────────┴─────────╯
+    ├── max-notifications-per-hour - [Integer: 1..1000] Global sliding-window cap on notifications sent per hour across all alert keys.
+    │   Default : 20 (restored via: --unset alerting:max-notifications-per-hour)
+    │   Set cmd : --set alerting:max-notifications-per-hour 20
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ 1       │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 1000    │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 20      │
+    │   ╰────────────┴─────────╯
+    ├── pushover-token - [String] Pushover application API token; empty disables outbound Pushover delivery.
+    │   Default : "" (restored via: --unset alerting:pushover-token)
+    │   Set cmd : --set alerting:pushover-token ""
+    │   ╭────────────┬────────╮
+    │   │ Constraint │ Value  │
+    │   ╞════════════╪════════╡
+    │   │ Type       │ String │
+    │   ├────────────┼────────┤
+    │   │ Default    │ ""     │
+    │   ╰────────────┴────────╯
+    ├── pushover-user - [String] Pushover user or group key; empty disables outbound Pushover delivery.
+    │   Default : "" (restored via: --unset alerting:pushover-user)
+    │   Set cmd : --set alerting:pushover-user ""
+    │   ╭────────────┬────────╮
+    │   │ Constraint │ Value  │
+    │   ╞════════════╪════════╡
+    │   │ Type       │ String │
+    │   ├────────────┼────────┤
+    │   │ Default    │ ""     │
+    │   ╰────────────┴────────╯
+    └── pushover-priority - [Integer: -2..2] Pushover message priority (-2 lowest to 2 emergency with retry=60 and expire=1800).
+        Default : 0 (restored via: --unset alerting:pushover-priority)
+        Set cmd : --set alerting:pushover-priority 0
+        ╭────────────┬─────────╮
+        │ Constraint │ Value   │
+        ╞════════════╪═════════╡
+        │ Type       │ Integer │
+        ├────────────┼─────────┤
+        │ Minimum    │ -2      │
+        ├────────────┼─────────┤
+        │ Maximum    │ 2       │
+        ├────────────┼─────────┤
+        │ Default    │ 0       │
+        ╰────────────┴─────────╯

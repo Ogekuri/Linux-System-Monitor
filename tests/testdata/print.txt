@@ -96,14 +96,136 @@ Application_Configuration - Current configuration
 │       ├──────────┼─────────────┤
 │       │ Default  │ 8080        │
 │       ╰──────────┴─────────────╯
-└── rest_server - [Path: rest_server] REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.
-    └── cors-origin = "" (default)
-        ╭──────────┬────────╮
-        │ Property │ Value  │
-        ╞══════════╪════════╡
-        │ Type     │ String │
-        ├──────────┼────────┤
-        │ Current  │ ""     │
-        ├──────────┼────────┤
-        │ Default  │ ""     │
-        ╰──────────┴────────╯
+├── rest_server - [Path: rest_server] REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.
+│   └── cors-origin = "" (default)
+│       ╭──────────┬────────╮
+│       │ Property │ Value  │
+│       ╞══════════╪════════╡
+│       │ Type     │ String │
+│       ├──────────┼────────┤
+│       │ Current  │ ""     │
+│       ├──────────┼────────┤
+│       │ Default  │ ""     │
+│       ╰──────────┴────────╯
+├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
+│   ├── poll-interval-sec = 15 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 15      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 15      │
+│   │   ╰──────────┴─────────╯
+│   └── systemctl-enabled = "yes" (default)
+│       ╭─────┬───────╮
+│       │ Sel │ Value │
+│       ╞═════╪═══════╡
+│       │ [*] │ "yes" │
+│       ├─────┼───────┤
+│       │ [ ] │ "no"  │
+│       ╰─────┴───────╯
+└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, and Pushover notification settings.
+    ├── enabled = "yes" (default)
+    │   ╭─────┬───────╮
+    │   │ Sel │ Value │
+    │   ╞═════╪═══════╡
+    │   │ [*] │ "yes" │
+    │   ├─────┼───────┤
+    │   │ [ ] │ "no"  │
+    │   ╰─────┴───────╯
+    ├── fail-threshold = 3 (default)
+    │   ╭──────────┬─────────╮
+    │   │ Property │ Value   │
+    │   ╞══════════╪═════════╡
+    │   │ Type     │ Integer │
+    │   ├──────────┼─────────┤
+    │   │ Range    │ 1..100  │
+    │   ├──────────┼─────────┤
+    │   │ Current  │ 3       │
+    │   ├──────────┼─────────┤
+    │   │ Default  │ 3       │
+    │   ╰──────────┴─────────╯
+    ├── recovery-threshold = 2 (default)
+    │   ╭──────────┬─────────╮
+    │   │ Property │ Value   │
+    │   ╞══════════╪═════════╡
+    │   │ Type     │ Integer │
+    │   ├──────────┼─────────┤
+    │   │ Range    │ 1..100  │
+    │   ├──────────┼─────────┤
+    │   │ Current  │ 2       │
+    │   ├──────────┼─────────┤
+    │   │ Default  │ 2       │
+    │   ╰──────────┴─────────╯
+    ├── cooldown-sec = 300 (default)
+    │   ╭──────────┬──────────╮
+    │   │ Property │ Value    │
+    │   ╞══════════╪══════════╡
+    │   │ Type     │ Integer  │
+    │   ├──────────┼──────────┤
+    │   │ Range    │ 0..86400 │
+    │   ├──────────┼──────────┤
+    │   │ Current  │ 300      │
+    │   ├──────────┼──────────┤
+    │   │ Default  │ 300      │
+    │   ╰──────────┴──────────╯
+    ├── repeat-interval-sec = 3600 (default)
+    │   ╭──────────┬──────────╮
+    │   │ Property │ Value    │
+    │   ╞══════════╪══════════╡
+    │   │ Type     │ Integer  │
+    │   ├──────────┼──────────┤
+    │   │ Range    │ 0..86400 │
+    │   ├──────────┼──────────┤
+    │   │ Current  │ 3600     │
+    │   ├──────────┼──────────┤
+    │   │ Default  │ 3600     │
+    │   ╰──────────┴──────────╯
+    ├── max-notifications-per-hour = 20 (default)
+    │   ╭──────────┬─────────╮
+    │   │ Property │ Value   │
+    │   ╞══════════╪═════════╡
+    │   │ Type     │ Integer │
+    │   ├──────────┼─────────┤
+    │   │ Range    │ 1..1000 │
+    │   ├──────────┼─────────┤
+    │   │ Current  │ 20      │
+    │   ├──────────┼─────────┤
+    │   │ Default  │ 20      │
+    │   ╰──────────┴─────────╯
+    ├── pushover-token = "" (default)
+    │   ╭──────────┬────────╮
+    │   │ Property │ Value  │
+    │   ╞══════════╪════════╡
+    │   │ Type     │ String │
+    │   ├──────────┼────────┤
+    │   │ Current  │ ""     │
+    │   ├──────────┼────────┤
+    │   │ Default  │ ""     │
+    │   ╰──────────┴────────╯
+    ├── pushover-user = "" (default)
+    │   ╭──────────┬────────╮
+    │   │ Property │ Value  │
+    │   ╞══════════╪════════╡
+    │   │ Type     │ String │
+    │   ├──────────┼────────┤
+    │   │ Current  │ ""     │
+    │   ├──────────┼────────┤
+    │   │ Default  │ ""     │
+    │   ╰──────────┴────────╯
+    └── pushover-priority = 0 (default)
+        ╭──────────┬─────────╮
+        │ Property │ Value   │
+        ╞══════════╪═════════╡
+        │ Type     │ Integer │
+        ├──────────┼─────────┤
+        │ Range    │ -2..2   │
+        ├──────────┼─────────┤
+        │ Current  │ 0       │
+        ├──────────┼─────────┤
+        │ Default  │ 0       │
+        ╰──────────┴─────────╯

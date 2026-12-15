@@ -1,7 +1,7 @@
 "use strict";
 
 // @brief Verify embedded web assets have no external CDN URLs and perform same-origin relative REST polling.
-// @satisfies TST-052 CTN-016 DES-114 REQ-068 REQ-071
+// @satisfies TST-052 TST-062 CTN-016 CTN-020 DES-114 DES-126 REQ-068 REQ-071 REQ-088
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -14,7 +14,11 @@ const styleCss = fs.readFileSync(path.join(assetsDir, "style.css"), "utf8");
 
 assert.ok(!/https?:\/\//i.test(indexHtml), "index.html must not reference external URLs");
 assert.ok(!/https?:\/\//i.test(styleCss), "style.css must not reference external URLs");
+assert.ok(!/https?:\/\//i.test(appJs), "app.js must not reference external URLs");
+assert.ok(!/pushover-token|pushover-user|pushover_token|pushover_user/i.test(indexHtml + appJs), "embedded web assets must never expose pushover credentials");
 assert.ok(indexHtml.includes("app-listen-addr"), "index.html must display unified listen endpoint");
+assert.ok(indexHtml.includes("monitoring-body"), "index.html must include monitoring card");
+assert.ok(indexHtml.includes("alert-events-body"), "index.html must include alerting card");
 assert.ok(appJs.includes("app-listen-addr"), "app.js must populate unified listen endpoint");
 assert.ok(appJs.includes("/config.json"), "app.js must load /config.json");
 assert.ok(appJs.includes("/api/v1/status"), "app.js must poll /api/v1/status");
@@ -113,9 +117,70 @@ async function main() {
     threads: [
       { id: "http-server", name: "HTTP Server", implemented: true, state: "running", restarts: 0, detail: "ok" },
       { id: "rest-server", name: "REST API Server", implemented: true, state: "running", restarts: 0, detail: "ok" },
-      { id: "monitoring", name: "Monitoring", implemented: false, state: "standby", restarts: 0, detail: "stub" },
-      { id: "alerting", name: "Alerting", implemented: false, state: "standby", restarts: 0, detail: "stub" },
+      { id: "monitoring", name: "Monitoring", implemented: true, state: "running", restarts: 0, detail: "polling every 15s (systemctl: enabled)" },
+      { id: "alerting", name: "Alerting", implemented: true, state: "running", restarts: 0, detail: "alerting enabled (pushover: configured)" },
     ],
+    monitoring: {
+      poll_interval_sec: 15,
+      active_modules: 1,
+      dropped_samples: 0,
+      updated_at: "2026-12-15T12:00:00Z",
+      modules: [
+        {
+          name: "systemctl",
+          enabled: true,
+          check_count: 5,
+          error_count: 0,
+          last_sample: {
+            module: "systemctl",
+            key: "systemctl:system",
+            healthy: false,
+            state: "degraded",
+            detail: "systemd state: degraded (failed units: nginx.service)",
+            failed_units: ["nginx.service"],
+            checked_at: "2026-12-15T12:00:00Z",
+            duration_ms: 9,
+          },
+        },
+      ],
+    },
+    alerting: {
+      enabled: true,
+      pushover_configured: true,
+      pushover_priority: 1,
+      fail_threshold: 3,
+      recovery_threshold: 2,
+      cooldown_sec: 300,
+      repeat_interval_sec: 3600,
+      max_notifications_per_hour: 20,
+      notifications_last_hour: 1,
+      active_alerts: 1,
+      last_delivery_status: "sent",
+      last_delivery_at: "2026-12-15T12:00:00Z",
+      alerts: [
+        {
+          key: "systemctl:system",
+          module: "systemctl",
+          state: "firing",
+          last_sample_state: "degraded",
+          consecutive_failures: 3,
+          consecutive_recoveries: 0,
+          notified_firing: true,
+          last_transition_at: "2026-12-15T12:00:00Z",
+        },
+      ],
+      recent_events: [
+        {
+          timestamp: "2026-12-15T12:00:00Z",
+          key: "systemctl:system",
+          module: "systemctl",
+          type: "firing",
+          sample_state: "degraded",
+          delivery_status: "sent",
+          detail: "systemd state: degraded (failed units: nginx.service)",
+        },
+      ],
+    },
     system: {
       hostname: "linux-host",
       uptime_seconds: 3600,
@@ -145,6 +210,16 @@ async function main() {
   assert.ok(okRun.elements.get("error-banner").classList.contains("hidden"));
   assert.equal(okRun.elements.get("app-listen-addr").textContent, "0.0.0.0:8080");
   assert.equal(okRun.elements.get("threads-body").children.length, 4);
+  assert.equal(okRun.elements.get("monitoring-poll-interval").textContent, "15s");
+  assert.equal(okRun.elements.get("monitoring-active-modules").textContent, "1");
+  assert.equal(okRun.elements.get("monitoring-body").children.length, 1);
+  assert.equal(okRun.elements.get("monitoring-body").children[0].children[0].textContent, "systemctl");
+  assert.equal(okRun.elements.get("alerting-enabled").textContent, "enabled");
+  assert.equal(okRun.elements.get("alerting-pushover-status").textContent, "configured");
+  assert.equal(okRun.elements.get("alerting-active-count").textContent, "1");
+  assert.equal(okRun.elements.get("alerting-rate-usage").textContent, "1 / 20 per hour");
+  assert.equal(okRun.elements.get("alerts-body").children.length, 1);
+  assert.equal(okRun.elements.get("alert-events-body").children.length, 1);
 
   // Scenario 2: trailing slash restBaseUrl ("/") normalizes cleanly to "/api/v1/status".
   const slashRun = await runAppScenario(
