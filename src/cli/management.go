@@ -12,13 +12,13 @@ import (
 )
 
 // @satisfies REQ-001 REQ-039
-const help = `Usage: githubtemplatego [command] [options] (` + Version + `)
+const help = `Usage: systemmonitor [command] [options] (` + Version + `)
 
 Management Commands:
-  --upgrade   - Reinstall githubtemplatego on Linux; print manual command elsewhere.
-  --uninstall - Uninstall githubtemplatego on Linux; print manual command elsewhere.
-  --ver       - Print the githubtemplatego version.
-  --version   - Print the githubtemplatego version.
+  --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
+  --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.
+  --ver       - Print the systemmonitor version.
+  --version   - Print the systemmonitor version.
   --help      - Print the full help screen.
 
 Configuration Commands:
@@ -95,7 +95,7 @@ func (a application) upgrade(develop, force bool) int {
 // @satisfies REQ-005 REQ-006 CTN-009 DES-005
 func (a application) uninstall() int {
 	if a.platform != "linux" {
-		return a.manual("--uninstall", `bin="$(go env GOBIN)"; if [ -z "$bin" ]; then gp="$(go env GOPATH)"; bin="${gp%%:*}/bin"; fi; rm -f -- "$bin/githubtemplatego" "$bin/templatego"`)
+		return a.manual("--uninstall", `bin="$(go env GOBIN)"; if [ -z "$bin" ]; then gp="$(go env GOPATH)"; bin="${gp%%:*}/bin"; fi; rm -f -- "$bin/systemmonitor" "$bin/sysmon"`)
 	}
 	data, err := exec.Command("go", "env", "-json", "GOBIN", "GOPATH").Output()
 	if err != nil {

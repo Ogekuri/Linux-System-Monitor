@@ -1,10 +1,10 @@
-# githubtemplatego Runtime Workflow
+# systemmonitor Runtime Workflow
 
 ## Execution Units Index
 
 | ID | Type | Parent process | Role | Entrypoint(s) | Defining file(s) |
 | --- | --- | --- | --- | --- | --- |
-| `PROC:main` | Process | Shell or launcher | Check versions and dispatch commands | `main`, `cli.Run` | `cmd/githubtemplatego/main.go`, `cmd/templatego/main.go`, `src/cli/core.go` |
+| `PROC:main` | Process | Shell or launcher | Check versions and dispatch commands | `main`, `cli.Run` | `cmd/systemmonitor/main.go`, `cmd/sysmon/main.go`, `src/cli/core.go` |
 | `PROC:go-manage` | Process | `PROC:main` | Install both programs or locate installed executables on Linux | External Go toolchain | `src/cli/management.go` |
 
 No explicit threads detected. The Go runtime manages its own threads.
@@ -93,12 +93,12 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 | Direction | Mechanism | Endpoint or channel | Payload | Declaration files |
 | --- | --- | --- | --- | --- |
-| Shell -> PROC:main | Process arguments | Both executables | Flags, paths and values | `cmd/githubtemplatego/main.go`, `cmd/templatego/main.go`, `src/cli/core.go` |
+| Shell -> PROC:main | Process arguments | Both executables | Flags, paths and values | `cmd/systemmonitor/main.go`, `cmd/sysmon/main.go`, `src/cli/core.go` |
 | PROC:main -> Shell | Standard streams and exit | stdout, stderr, status | Help, notifications, reports, JSON, trees or diagnostics | `src/cli/core.go`, `src/cli/management.go`, `src/cli/config.go`, `src/cli/render.go`, `src/cli/version_check.go` |
 | PROC:main -> Go proxy | HTTPS GET | `https://proxy.golang.org/<escaped-module>/@latest` | JSON response with `Version` | `src/cli/version_check.go` |
-| PROC:main -> GitHub | HTTPS GET | `https://api.github.com/repos/Ogekuri/GitHub-Template-Go/releases/latest` | JSON response with `tag_name` | `src/cli/version_check.go` |
-| PROC:main -> filesystem | Read and write | `$HOME/.cache/githubtemplatego/check_version_idle-time.json` | Epoch and UTC strings for the last check and next eligible check | `src/cli/version_check.go` |
-| PROC:main -> filesystem | Read and atomic replacement | `$HOME/.config/githubtemplatego/config.json` | Sparse configuration JSON | `src/cli/config.go` |
+| PROC:main -> GitHub | HTTPS GET | `https://api.github.com/repos/Ogekuri/Linux-System-Monitor/releases/latest` | JSON response with `tag_name` | `src/cli/version_check.go` |
+| PROC:main -> filesystem | Read and write | `$HOME/.cache/systemmonitor/check_version_idle-time.json` | Epoch and UTC strings for the last check and next eligible check | `src/cli/version_check.go` |
+| PROC:main -> filesystem | Read and atomic replacement | `$HOME/.config/systemmonitor/config.json` | Sparse configuration JSON | `src/cli/config.go` |
 | PROC:main -> PROC:go-manage | Child process | `go install` | Both packages at `@latest` through the Go proxy or `@develop` directly, optional fresh cache | `src/cli/management.go` |
 | PROC:go-manage -> PROC:main | Captured stdout and exit status | `go env` | JSON with GOBIN and GOPATH | `src/cli/management.go` |
 | PROC:main -> filesystem | Build metadata read and removal | GOBIN or first GOPATH bin directory | Verified installed binaries | `src/cli/management.go` |

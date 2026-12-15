@@ -24,12 +24,12 @@ if [[ -z "$os" || -z "$arch" || -z "$version" ]]; then
 fi
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-base="githubtemplatego-$version"
+base="systemmonitor-$version"
 bundle="$base-$os-$arch"
 source="$base-source"
 mkdir -p "$stage/$bundle/bin" "$stage/$source" "$stage/dist"
 
-go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o "$stage/$bundle/bin/" ./cmd/githubtemplatego ./cmd/templatego
+go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o "$stage/$bundle/bin/" ./cmd/systemmonitor ./cmd/sysmon
 cp README.md LICENSE "$stage/$bundle/"
 cp -R go.mod go.sum cmd src tests scripts .github .gitignore .galias.conf README.md LICENSE "$stage/$source/"
 (
@@ -38,7 +38,7 @@ cp -R go.mod go.sum cmd src tests scripts .github .gitignore .galias.conf README
         tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' -czf "dist/$folder.tar.gz" "$folder"
         tar -tzf "dist/$folder.tar.gz" > "$folder.list"
     done
-    for name in githubtemplatego templatego; do
+    for name in systemmonitor sysmon; do
         if [[ ! -s "$bundle/bin/$name" || ! -x "$bundle/bin/$name" ]] || ! grep -Fxq "$bundle/bin/$name" "$bundle.list"; then
             echo "ERROR: Missing or invalid executable: $name" >&2
             exit 1
@@ -59,7 +59,7 @@ if [[ -f dist/SHA256SUMS ]]; then
         fi
     done < dist/SHA256SUMS
 fi
-rm -f -- dist/githubtemplatego-*.tar.gz
+rm -f -- dist/systemmonitor-*.tar.gz
 cp -- "$stage"/dist/* dist/
 if [[ $(find dist -mindepth 1 -maxdepth 1 | wc -l) != 3 ]]; then
     echo "ERROR: Unexpected entries in dist/" >&2

@@ -206,7 +206,7 @@ import (
 ## Definitions
 
 ### mod `package cli` `priv` (L1-46)
-- const `const help = `Usage: githubtemplatego [command] [options] (` + Version + `)` `priv` (L15)
+- const `const help = `Usage: systemmonitor [command] [options] (` + Version + `)` `priv` (L15)
   - @satisfies REQ-001 REQ-039
 - method `func (a application) manual(flag, command string) int` `priv` (L40-46)
   - @brief Print non-Linux installation or removal instructions.

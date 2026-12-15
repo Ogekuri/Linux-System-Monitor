@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/Ogekuri/GitHub-Template-Go/src/cli"
+	"github.com/Ogekuri/Linux-System-Monitor/src/cli"
 )
 
 // @brief Forward command arguments and exit with the shared dispatcher status.

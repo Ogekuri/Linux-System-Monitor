@@ -1,4 +1,4 @@
-# githubtemplatego Requirements
+# systemmonitor Requirements
 
 ## 1. Introduction
 
@@ -16,31 +16,31 @@ This document MUST follow these authoring rules (LLM-first, normative SRS):
   - Do NOT add YAML front matter or in-document revision history; use git history / CHANGELOG.md for change tracking.
 
 ### 1.2 Project Scope
-The Go module `github.com/Ogekuri/GitHub-Template-Go` provides two commands with the same English interface. Stable installation uses the public Go module proxy and release tags on `master`. Development installation resolves `develop` directly from GitHub.
+The Go module `github.com/Ogekuri/Linux-System-Monitor` provides two commands with the same English interface. Stable installation uses the public Go module proxy and release tags on `master`. Development installation resolves `develop` directly from GitHub.
 
-The CLI checks for updates before dispatch, except when disabled or throttled. Explicit version reports query both the proxy and GitHub. The configuration commands use `$HOME/.config/githubtemplatego/config.json`. Both commands share the implementation in `src/cli`.
+The CLI checks for updates before dispatch, except when disabled or throttled. Explicit version reports query both the proxy and GitHub. The configuration commands use `$HOME/.config/systemmonitor/config.json`. Both commands share the implementation in `src/cli`.
 
 Keyword substitution mapping (skeleton initialization):
 
 | Keyword | Resolved value |
 | --- | --- |
 | `%AUTHOR%` | Francesco Rolando |
-| `%DESCRIPTION%` | GitHub template for Go app |
-| `%PROGRAM%` | githubtemplatego |
-| `%SHORTNAME%` | templatego |
+| `%DESCRIPTION%` | System Monitor for Linux |
+| `%PROGRAM%` | systemmonitor |
+| `%SHORTNAME%` | sysmon |
 | `%SRCDIR%` | src/cli |
 | `%OWNER%` | Ogekuri |
-| `%REPOSITORY%` | Ogekuri/GitHub-Template-Go |
+| `%REPOSITORY%` | Ogekuri/Linux-System-Monitor |
 
 Rename-instantiation mapping (`scripts/rename-me.sh`; literal source strings; a source string is active when its target value differs from it):
 
 | Parameter | Source string occurrence |
 | --- | --- |
-| `--description` (mandatory) | `GitHub template for Go app` |
-| `--program` (mandatory) | `githubtemplatego` |
-| `--shortname` (mandatory) | `templatego` |
-| `--repository` (mandatory) | `Ogekuri/GitHub-Template-Go` |
-| `--publishname` (mandatory) | `githubtemplatego` inside `.github/workflows/release-golang.yml` (A-15) |
+| `--description` (mandatory) | `System Monitor for Linux` |
+| `--program` (mandatory) | `systemmonitor` |
+| `--shortname` (mandatory) | `sysmon` |
+| `--repository` (mandatory) | `Ogekuri/Linux-System-Monitor` |
+| `--publishname` (mandatory) | `systemmonitor` inside `.github/workflows/release-golang.yml` (A-15) |
 | `--author` (optional) | `Francesco Rolando` |
 | `--owner` (optional) | `Ogekuri` |
 
@@ -55,7 +55,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **A-08**: The CLI uses the standard Go HTTP client synchronously.
 - **A-09**: Linux detection uses `runtime.GOOS`.
 - **A-10**: Go tests use isolated homes, injected HTTP responses and temporary repositories.
-- **A-11**: The binary target names equal `%PROGRAM%` (`githubtemplatego`, long name) and `%SHORTNAME%` (`templatego`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
+- **A-11**: The binary target names equal `%PROGRAM%` (`systemmonitor`, long name) and `%SHORTNAME%` (`sysmon`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
 - **A-12**: Both command packages call the shared dispatcher.
 - **A-13**: The release workflow pins Ubuntu 24.04.
 - **A-14**: Renaming updates the module path and internal imports together.
@@ -73,7 +73,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 
 ### 2.1 Project Functions
 - **PRJ-001**: MUST provide a Go CLI installable through the public module proxy from tagged master releases and directly from GitHub at develop.
-- **PRJ-002**: MUST support local execution of the CLI through the launcher script `scripts/githubtemplatego.sh`.
+- **PRJ-002**: MUST support local execution of the CLI through the launcher script `scripts/systemmonitor.sh`.
 - **PRJ-003**: MUST provide text-based management commands `--help`, `--ver`, `--version`, `--upgrade`, and `--uninstall`, implemented independently from the core application logic.
 - **PRJ-004**: MUST provide an automatic online new-version check that runs before CLI argument parsing and is throttled by an idle-time cache.
 - **PRJ-005**: MUST provide a text-only CLI interface in English; no GUI functionality is required.
@@ -86,8 +86,8 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
 - **CTN-002**: MUST use the resolved template identities in module metadata, Go sources, scripts, tests and documentation.
-- **CTN-003**: MUST name the launcher `scripts/githubtemplatego.sh`.
-- **CTN-004**: MUST place the short command under `cmd/templatego`.
+- **CTN-003**: MUST name the launcher `scripts/systemmonitor.sh`.
+- **CTN-004**: MUST place the short command under `cmd/sysmon`.
 - **CTN-005**: MUST keep shared application code under `src/cli`.
 - **CTN-006**: MUST hardcode the version-check HTTPS timeout to 2 seconds.
 - **CTN-007**: MUST hardcode the standard idle-delay to 3600 seconds and the failure backoff idle-delay to 86400 seconds.
@@ -96,7 +96,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-010**: MUST NOT set `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` or `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` in `.github/workflows/release-golang.yml`.
 - **CTN-011**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/build.sh`, `scripts/clean.sh`, or `scripts/pre-release-check.sh`.
 - **CTN-012**: MUST diagnose missing `go` and exit nonzero before launcher delegation.
-- **CTN-013**: MUST delegate through `go run -mod=readonly ./cmd/githubtemplatego` with the original arguments.
+- **CTN-013**: MUST delegate through `go run -mod=readonly ./cmd/systemmonitor` with the original arguments.
 - **CTN-014**: MUST re-verify `scripts/rename-me.sh` at every source change, updating its substitution coverage when sources add or remove template-string occurrences, and MUST re-execute its test.
 
 ## 3. Requirements
@@ -104,11 +104,11 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ### 3.1 Design and Implementation
 - **DES-001**: MUST define a buildable and installable Go module in `go.mod` with dependency checksums in `go.sum`.
 - **DES-002**: MUST include both command packages, shared code and embedded data in the published Go module.
-- **DES-003**: MUST expose exactly two binary targets, named `githubtemplatego` and `templatego`, both invoking the CLI dispatch defined in the `src/cli/` library modules.
-- **DES-004**: MUST locate the primary entrypoint in `cmd/githubtemplatego/main.go` and dispatch in `src/cli/core.go`.
+- **DES-003**: MUST expose exactly two binary targets, named `systemmonitor` and `sysmon`, both invoking the CLI dispatch defined in the `src/cli/` library modules.
+- **DES-004**: MUST locate the primary entrypoint in `cmd/systemmonitor/main.go` and dispatch in `src/cli/core.go`.
 - **DES-005**: MUST isolate management commands (`--help`, `--ver`, `--version`, `--upgrade`, `--uninstall`) from core logic in the dedicated module `management.go` or clearly separated functions.
 - **DES-006**: MUST isolate the online version check (HTTPS query, cache persistence, notification rendering) in the dedicated module `version_check.go` invoked before argument parsing.
-- **DES-007**: MUST store the cache file at `$HOME/.cache/githubtemplatego/check_version_idle-time.json`, creating missing parent directories.
+- **DES-007**: MUST store the cache file at `$HOME/.cache/systemmonitor/check_version_idle-time.json`, creating missing parent directories.
 - **DES-008**: SHOULD render notifications with ANSI SGR colors: bright green for availability, bright red for errors.
 - **DES-009**: SHOULD follow the proposed repository layout below (depth-limited; generated and virtual directories omitted).
 
@@ -118,12 +118,12 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ├── go.mod
 ├── go.sum
 ├── cmd/
-│   ├── githubtemplatego/main.go
-│   └── templatego/main.go
+│   ├── systemmonitor/main.go
+│   └── sysmon/main.go
 ├── scripts/
 │   ├── build.sh
 │   ├── clean.sh
-│   ├── githubtemplatego.sh
+│   ├── systemmonitor.sh
 │   ├── pre-release-check.sh
 │   └── rename-me.sh
 ├── src/cli/
@@ -195,7 +195,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-062**: MUST accept mandatory parameters `--description`, `--program`, `--shortname`, `--repository`, and `--publishname`, terminating non-zero with a usage diagnostic when any is missing, empty, or newline-bearing.
 - **DES-063**: MUST accept optional author and owner values, preserving defaults when omitted unless a qualified repository provides the owner.
 - **DES-064**: MUST replace every active source-string occurrence inside all template text file contents, excluding the script itself, `.git`, `temp/`, and generated directories.
-- **DES-065**: MUST order substitutions so `githubtemplatego` is replaced before its substring `templatego`.
+- **DES-065**: MUST order substitutions so `systemmonitor` is replaced before its substring `sysmon`.
 - **DES-066**: MUST rename every file and directory whose name contains an active source string, applying the same mapping deepest-first.
 - **DES-067**: MUST substitute program-name occurrences inside `.github/workflows/release-golang.yml` with `publishname` before the global `program` substitution (A-15).
 - **DES-068**: MUST terminate non-zero with a diagnostic when any substitution, rename, or residual verification step fails.
@@ -207,12 +207,12 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-074**: MUST validate `tar` and `sha256sum` availability inside the `scripts/build.sh` toolchain loop and terminate non-zero naming the first missing tool.
 - **DES-075**: MUST derive the bundle platform from nonempty `go env GOOS` and `go env GOARCH` results.
 - **DES-076**: MUST derive both archive versions from the compiled application version constant.
-- **DES-077**: MUST stage `githubtemplatego-<version>-<goos>-<goarch>/` containing bin/githubtemplatego, bin/templatego, README.md and LICENSE.
+- **DES-077**: MUST stage `systemmonitor-<version>-<goos>-<goarch>/` containing bin/systemmonitor, bin/sysmon, README.md and LICENSE.
 - **DES-078**: MUST package the staged bundle into a correspondingly named gzip tar archive under dist/ and remove staging files.
-- **DES-079**: MUST create `dist/githubtemplatego-<version>-source.tar.gz` containing the Go module metadata, both commands, shared sources, tests, scripts, README.md and LICENSE.
+- **DES-079**: MUST create `dist/systemmonitor-<version>-source.tar.gz` containing the Go module metadata, both commands, shared sources, tests, scripts, README.md and LICENSE.
 - **DES-080**: MUST write `dist/SHA256SUMS` holding one `sha256sum`-format line per regular file directly under `dist/`, excluding itself, sorted by filename byte order.
 - **DES-081**: MUST store exactly the binary bundle, source archive and SHA256SUMS directly under dist/.
-- **DES-082**: MUST terminate non-zero with a diagnostic when any `dist/` artifact is absent or empty, or when the bundle archive listing lacks `bin/githubtemplatego` or `bin/templatego`.
+- **DES-082**: MUST terminate non-zero with a diagnostic when any `dist/` artifact is absent or empty, or when the bundle archive listing lacks `bin/systemmonitor` or `bin/sysmon`.
 - **DES-083**: MUST restrict release workflow builds to scripts/build.sh.
 - **DES-084**: MUST execute scripts/build.sh in a dedicated build job after checking out the tagged commit and setting up Go.
 - **DES-085**: MUST terminate the `build` job non-zero when `dist/` holds no regular file after `scripts/build.sh` exits successfully.
@@ -246,13 +246,13 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
 
 ```
-Usage: githubtemplatego [command] [options] (x.y.z)
+Usage: systemmonitor [command] [options] (x.y.z)
 
 Management Commands:
-  --upgrade   - Reinstall githubtemplatego on Linux; print manual command elsewhere.
-  --uninstall - Uninstall githubtemplatego on Linux; print manual command elsewhere.
-  --ver       - Print the githubtemplatego version.
-  --version   - Print the githubtemplatego version.
+  --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
+  --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.
+  --ver       - Print the systemmonitor version.
+  --version   - Print the systemmonitor version.
   --help      - Print the full help screen.
 
 Configuration Commands:
@@ -294,7 +294,7 @@ Options:
 - **REQ-026**: MUST color version-check notifications with the ANSI prefixes from the embedded internal color JSON of the dedicated file `src/cli/colors.json`.
 - **REQ-027**: MUST format each `--ver` report row as `<label padded to 18 characters> : <version>`, rendering the labels `Current Installed`, `Latest @ Go proxy`, and `Latest @ GitHub` with aligned version numbers.
 - **REQ-028**: MUST fill the `Latest @ Go proxy` report row with the latest version from `https://proxy.golang.org/<escaped-module>/@latest`.
-- **REQ-029**: MUST fill the `Latest @ GitHub` report row with the latest release tag from `https://api.github.com/repos/Ogekuri/GitHub-Template-Go/releases/latest`, stripped of its `v` prefix.
+- **REQ-029**: MUST fill the `Latest @ GitHub` report row with the latest release tag from `https://api.github.com/repos/Ogekuri/Linux-System-Monitor/releases/latest`, stripped of its `v` prefix.
 - **REQ-030**: MUST print `unknown (<reason>)` in place of the version for a failed report source, `<reason>` naming the encountered error, plus a bright red note naming that source.
 - **REQ-031**: MUST update the version-check cache from the report Go proxy outcome only: 3600-second idle-delay on success, 86400-second idle-delay on failure.
 - **REQ-032**: MUST install both command packages at `@develop` with `GOPROXY=direct go install` on Linux for either development flag.
@@ -313,7 +313,7 @@ Options:
 - **REQ-045**: MUST keep the `--ver` and `--version` report active with its REQ-002 fetches and REQ-031 cache update regardless of the `disable-version-check` value.
 - **REQ-046**: MUST treat version-check cache persistence as best effort: a failing cache write MUST NOT raise, print, or alter exit status and argument dispatch (refines REQ-010, A-06).
 - **REQ-047**: MUST compare versions by tolerant tuple parsing: every dot-separated component contributes its leading integer digits; missing or non-numeric prefixes evaluate as zero.
-- **REQ-048**: MUST execute the identical CLI dispatch of the `githubtemplatego` binary when invoked through the deployed `templatego` short-name binary.
+- **REQ-048**: MUST execute the identical CLI dispatch of the `systemmonitor` binary when invoked through the deployed `sysmon` short-name binary.
 - **REQ-049**: MUST persist in the configuration file only parameters whose values differ from their schema defaults; default-valued members MUST NOT appear in the file.
 - **REQ-050**: MUST remove from the configuration file every parameter whose configured value equals its schema default, including through `--set` of the default value.
 - **REQ-051**: MUST omit every section left without persisted members after default-value pruning, reducing an all-default configuration to an empty JSON object.
