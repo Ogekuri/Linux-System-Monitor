@@ -111,7 +111,7 @@ func TestHelpAndStandaloneModifiers(t *testing.T) {
 	}
 }
 
-// @satisfies TST-008 TST-009 TST-024 REQ-019 REQ-020 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
+// @satisfies TST-008 TST-009 TST-024 TST-074 REQ-019 REQ-020 REQ-107 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
 func TestConfigurationTrees(t *testing.T) {
 	config := gated(t)
 	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
@@ -129,7 +129,8 @@ func TestConfigurationTrees(t *testing.T) {
 				"└── database - [Path: database]",
 				"\n│   └── disable-version-check",
 				"\n│   └── cors-origin",
-				"\n│   └── systemctl-enabled",
+				"\n│   ├── systemctl-enabled",
+				"\n│   └── resources-interval-sec",
 				"\n│   └── web-push-state-file",
 				"\n    └── retention-days",
 				"\n        ╭",
@@ -602,5 +603,82 @@ func TestDatabaseConfigurationSchema(t *testing.T) {
 
 	// Unsetting restores schema defaults and prunes config back to empty object.
 	equal(t, invoke(t, 0, "--unset", "database"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-074 REQ-107 DES-108 DES-109
+func TestResourcesMonitoringConfigurationSchema(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	// Verify resources monitoring schema defaults via CLI and LoadServiceConfig.
+	equal(t, invoke(t, 0, "--get", "monitoring:resources-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:resources-interval-sec"), "10\n")
+
+	defCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !defCfg.Monitoring.ResourcesEnabled {
+		t.Fatal("expected ResourcesEnabled=true by default")
+	}
+	if defCfg.Monitoring.ResourcesInterval != 10*time.Second {
+		t.Fatalf("expected default ResourcesInterval 10s, got %v", defCfg.Monitoring.ResourcesInterval)
+	}
+
+	// Set custom overrides and verify --print, --info, and LoadServiceConfig mapping.
+	equal(t, invoke(t, 0, "--set", "monitoring:resources-enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:resources-interval-sec", "30"), "")
+
+	contains(t, invoke(t, 0, "--print", "monitoring:resources-enabled"), `resources-enabled = "no" (custom | default: "yes")`)
+	contains(t, invoke(t, 0, "--print", "monitoring:resources-interval-sec"), "resources-interval-sec = 30 (custom | default: 10)")
+	contains(t, invoke(t, 0, "--info", "monitoring:resources-enabled"), "[Selection: 2 allowed values]", "Set cmd : --set monitoring:resources-enabled yes")
+	contains(t, invoke(t, 0, "--info", "monitoring:resources-interval-sec"), "[Integer: 1..3600]", "Set cmd : --set monitoring:resources-interval-sec 10")
+
+	customCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customCfg.Monitoring.ResourcesEnabled {
+		t.Fatal("expected ResourcesEnabled=false after override")
+	}
+	if customCfg.Monitoring.ResourcesInterval != 30*time.Second {
+		t.Fatalf("expected custom ResourcesInterval 30s, got %v", customCfg.Monitoring.ResourcesInterval)
+	}
+
+	// Verify boundary values (1 and 3600) succeed.
+	equal(t, invoke(t, 0, "--set", "monitoring:resources-interval-sec", "1"), "")
+	equal(t, invoke(t, 0, "--get", "monitoring:resources-interval-sec"), "1\n")
+	equal(t, invoke(t, 0, "--set", "monitoring:resources-interval-sec", "3600"), "")
+	equal(t, invoke(t, 0, "--get", "monitoring:resources-interval-sec"), "3600\n")
+
+	// Verify out-of-range and invalid selection values are rejected without mutating config.
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "monitoring:resources-enabled", "maybe"},
+		{"--set", "monitoring:resources-enabled", "true"},
+		{"--set", "monitoring:resources-interval-sec", "0"},
+		{"--set", "monitoring:resources-interval-sec", "-5"},
+		{"--set", "monitoring:resources-interval-sec", "3601"},
+		{"--set", "monitoring:resources-interval-sec", "fast"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	// Verify service.Config.Validate() rejects negative and >3600s resources intervals.
+	badNeg := customCfg
+	badNeg.Monitoring.ResourcesInterval = -1 * time.Second
+	if err := badNeg.Validate(); err == nil {
+		t.Fatal("expected Validate error for negative ResourcesInterval")
+	}
+	badHigh := customCfg
+	badHigh.Monitoring.ResourcesInterval = 3601 * time.Second
+	if err := badHigh.Validate(); err == nil {
+		t.Fatal("expected Validate error for ResourcesInterval > 3600s")
+	}
+
+	// Unsetting restores schema defaults and prunes config back to empty object.
+	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
 	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
 }

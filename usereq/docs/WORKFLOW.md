@@ -10,7 +10,7 @@
 | `THR:main#tcp-entrypoint` | Thread (goroutine) | `PROC:main` | Accept all incoming TCP/HTTP traffic on the single configured listener (`http_server:host:port`) and dispatch requests via internal channels to `http-server` or `rest-server` | `startEntryPointWithListener`, `dispatchRequest` | `src/service/supervisor.go` |
 | `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded PWA (`index.html`, `app.js`, `style.css`, `sw.js`, `manifest.webmanifest`, icons) and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
 | `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) including monitoring, alerting, and Web Push subscription management | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go`, `src/alerting/webpush.go` |
-| `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Execute modular periodic monitoring probes (starting with `systemctl`), maintain mutex-protected snapshots, and publish samples non-blockingly to alerting | `startMonitoringWorker`, `monitoring.Runner.Run` | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/monitoring/systemctl.go` |
+| `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Execute modular periodic monitoring probes (`systemctl`, `resources`) at independent per-module cadences, record CPU/memory history into `storage.Store`, maintain mutex-protected snapshots, and publish alertable samples non-blockingly to alerting | `startMonitoringWorker`, `monitoring.Runner.Run` | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/monitoring/systemctl.go`, `src/monitoring/resources.go` |
 | `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute parallel Pushover and Web Push HTTPS delivery | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go`, `src/alerting/webpush.go` |
 | `THR:main#storage-sync` | Thread (goroutine) | `PROC:main` | Periodically purge expired records and flush dirty in-memory monitoring database snapshots atomically to disk on `database:save-interval-sec` ticks | `startStorageSync`, `storage.Store.Run` | `src/service/supervisor.go`, `src/storage/database.go` |
 
@@ -51,16 +51,19 @@
         - `ResolveDatabaseFile(...)`: `Derive default monitoring database file path under $HOME/.local/state/systemmonitor/monitoring.db.gz when unset` [`src/service/config.go`]
         - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, syslog facility, monitoring, alerting, and database bounds` [`src/service/config.go`]
           - `ParseFacility(...)`: `Validate canonical syslog facility name` [`src/service/syslog.go`]
-      - `NewSupervisor(...)`: `Construct the supervisor with four active worker slots, procfs collector, in-memory database store, monitoring runner, alerting engine, and bounded sample channel` [`src/service/supervisor.go`]
-        - `NewCollector(...)`: `Initialize the Linux procfs metrics collector` [`src/sysinfo/metrics.go`]
+      - `NewSupervisor(...)`: `Construct the supervisor with four active worker slots, procfs collectors, in-memory database store, monitoring runner with systemctl and resources modules, alerting engine, and bounded sample channel` [`src/service/supervisor.go`]
+        - `NewStore(...)`: `Construct the thread-safe in-memory monitoring time-series database` [`src/storage/database.go`]
+        - `newProcResourceSampler(...)`: `Construct a dedicated sysinfo.Collector-backed resource sampler isolated from REST polling` [`src/service/supervisor.go`]
+          - `NewCollector(...)`: `Initialize the dedicated procfs metrics collector for resources monitoring` [`src/sysinfo/metrics.go`]
         - `NewRegistry(...)`: `Initialize the pluggable monitoring module registry` [`src/monitoring/monitoring.go`]
         - `NewSystemctlModule(...)`: `Construct the systemctl system-state monitoring module` [`src/monitoring/systemctl.go`]
-        - `NewRunner(...)`: `Construct the scheduled monitoring probe runner writing to the bounded sample channel` [`src/monitoring/monitoring.go`]
+        - `NewResourcesModule(...)`: `Construct the pluggable CPU and memory load monitoring module backed by storageHistoryAdapter` [`src/monitoring/resources.go`]
+        - `NewRunner(...)`: `Construct the per-module scheduled monitoring probe runner with HistoryStore and bounded sample channel` [`src/monitoring/monitoring.go`]
         - `NewPushoverClient(...)`: `Construct the Pushover v1 HTTPS delivery client` [`src/alerting/pushover.go`]
         - `NewWebPushClient(...)`: `Construct the pure-stdlib RFC 8291/8292 Web Push delivery client` [`src/alerting/webpush.go`]
         - `NewEngine(...)`: `Construct the hysteresis and anti-flood alerting engine and initialize the WebPushStore when enabled` [`src/alerting/engine.go`]
           - `NewWebPushStore(...)`: `Load existing VAPID keys and subscriptions or generate and persist a P-256 keypair with 0600 permissions` [`src/alerting/webpush.go`]
-        - `NewStore(...)`: `Construct the thread-safe in-memory monitoring time-series database` [`src/storage/database.go`]
+        - `NewCollector(...)`: `Initialize the Linux procfs metrics collector for REST API polling` [`src/sysinfo/metrics.go`]
       - `Run(...)`: `Validate config, open syslog, acquire PID lock, reload monitoring database, start shared listener, workers, and storage sync, and dispatch OS signals` [`src/service/supervisor.go`]
         - `Validate(...)`: `Re-verify runtime service configuration invariants` [`src/service/config.go`]
         - `NewLogger(...)`: `Open Linux syslog writer or fall back to structured stderr logging` [`src/service/syslog.go`]
@@ -100,7 +103,7 @@
           - `shutdownEntryServer(...)`: `Gracefully drain the replaced entry-point HTTP server` [`src/service/supervisor.go`]
           - `updateDispatchWorkerDetails(...)`: `Update running HTTP and REST worker details with the rebound address` [`src/service/supervisor.go`]
           - `applyRuntimeSubconfigs(...)`: `Propagate reloaded monitoring, alerting, and database settings live and refresh worker details` [`src/service/supervisor.go`]
-            - `UpdateConfig(...)`: `Apply reloaded monitoring poll interval and module flags live` [`src/monitoring/monitoring.go`]
+            - `UpdateConfig(...)`: `Apply reloaded monitoring poll/resources intervals and module toggles live` [`src/monitoring/monitoring.go`]
             - `UpdateConfig(...)`: `Apply reloaded alerting thresholds, anti-flood limits, and Pushover settings live` [`src/alerting/engine.go`]
             - `UpdateConfig(...)`: `Apply reloaded database save interval and retention period live and immediately enforce retention` [`src/storage/database.go`]
           - `printListeningURL(...)`: `Print the rebound HTTP application URL to stdout after SIGHUP listener rebind` [`src/service/supervisor.go`]
@@ -281,7 +284,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **Entrypoint** — Worker goroutine spawned by `Supervisor.startMonitoringWorker` executing `monitoring.Runner.Run`.
 
-**Lifecycle** — Launched during `Supervisor.startAll`, transitions to `running` (`implemented: true`), runs an immediate probe cycle followed by periodic ticker cycles across all enabled registered modules (`systemctl`), updates poll interval and module toggles live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Isolates probe panics per module and recovers worker panics into `error` state. Never imports `src/alerting` or sends Pushover notifications.
+**Lifecycle** — Launched during `Supervisor.startAll`, transitions to `running` (`implemented: true`), runs an immediate probe cycle followed by single-timer independent per-module `ScheduledModule` cycles across all enabled registered modules (`systemctl` at `poll-interval-sec`, `resources` at `resources-interval-sec`), records CPU and memory load history into `storage.Store` under `cpu.usage_percent` and `memory.used_percent` while suppressing alerting handoff for telemetry-only samples, updates intervals and module toggles live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Isolates probe panics per module and recovers worker panics into `error` state. Never imports `src/alerting` or sends Pushover notifications.
 
 **Internal Call-Trace Tree**
 
@@ -289,21 +292,32 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
   - `monitoringWorkerDetail(...)`: `Build credential-free monitoring worker detail text` [`src/service/supervisor.go`]
   - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
-  - `Run(...)`: `Execute initial probe cycle, periodic ticker cycles, and live SIGHUP reload ticks` [`src/monitoring/monitoring.go`]
-    - `RunOnce(...)`: `Iterate registered modules, store mutex-protected snapshots, and publish samples non-blockingly` [`src/monitoring/monitoring.go`]
+  - `Run(...)`: `Execute initial probe cycle, single-timer independent per-module cycles, and live SIGHUP reload rescheduling` [`src/monitoring/monitoring.go`]
+    - `RunOnce(...)`: `Iterate registered modules once via runModule` [`src/monitoring/monitoring.go`]
       - `Modules(...)`: `Enumerate registered modules in deterministic order` [`src/monitoring/monitoring.go`]
-      - `Enabled(...)`: `Check module enablement against active monitoring config` [`src/monitoring/systemctl.go`]
-      - `probeModuleIsolated(...)`: `Bound module probe with per-probe timeout and panic recovery` [`src/monitoring/monitoring.go`]
-        - `Probe(...)`: `Run systemctl is-system-running, normalize state, and collect failed units when degraded` [`src/monitoring/systemctl.go`]
-          - `DefaultCommandRunner(...)`: `Execute bounded OS subprocess via os/exec.CommandContext` [`src/monitoring/systemctl.go`]
-          - `normalizeSystemctlState(...)`: `Map trimmed lowercase stdout onto canonical systemd state` [`src/monitoring/systemctl.go`]
-          - `collectFailedUnits(...)`: `Run bounded best-effort systemctl --failed --no-legend --plain --no-pager` [`src/monitoring/systemctl.go`]
-          - `formatProbeError(...)`: `Format empty-stdout or command-start failure diagnostics` [`src/monitoring/systemctl.go`]
-      - `cloneSample(...)`: `Isolate sample slice copies for snapshot storage and alerting channel handoff` [`src/monitoring/monitoring.go`]
+      - `runModule(...)`: `Evaluate enablement, execute bounded isolated probe, update mutex-protected snapshot, and publish alertable samples non-blockingly` [`src/monitoring/monitoring.go`]
+        - `moduleInterval(...)`: `Resolve per-module ScheduledModule interval or fall back to PollInterval` [`src/monitoring/monitoring.go`]
+          - `Interval(...)`: `Return configured resources sampling interval` [`src/monitoring/resources.go`]
+        - `durationToSeconds(...)`: `Convert module schedule interval to positive whole seconds for snapshots` [`src/monitoring/monitoring.go`]
+        - `Enabled(...)`: `Check module enablement against active monitoring config` [`src/monitoring/systemctl.go`, `src/monitoring/resources.go`]
+        - `probeTimeoutForModule(...)`: `Bound per-probe timeout to the active module schedule` [`src/monitoring/monitoring.go`]
+        - `probeModuleIsolated(...)`: `Bound module probe with per-probe timeout and panic recovery` [`src/monitoring/monitoring.go`]
+          - `Probe(...)`: `Run systemctl is-system-running, normalize state, and collect failed units when degraded` [`src/monitoring/systemctl.go`]
+            - `DefaultCommandRunner(...)`: `Execute bounded OS subprocess via os/exec.CommandContext` [`src/monitoring/systemctl.go`]
+            - `normalizeSystemctlState(...)`: `Map trimmed lowercase stdout onto canonical systemd state` [`src/monitoring/systemctl.go`]
+            - `collectFailedUnits(...)`: `Run bounded best-effort systemctl --failed --no-legend --plain --no-pager` [`src/monitoring/systemctl.go`]
+            - `formatProbeError(...)`: `Format empty-stdout or command-start failure diagnostics` [`src/monitoring/systemctl.go`]
+          - `Probe(...)`: `Sample aggregate CPU and RAM utilization, clamp to [0, 100], persist batch to HistoryStore, and mark sample SkipAlerting` [`src/monitoring/resources.go`]
+            - `newProcResourceSampler(...)` (closure): `Collect differential CPU and memory readings from dedicated sysinfo.Collector` [`src/service/supervisor.go`]
+              - `Collect(...)`: `Read Linux procfs counters and compute differential CPU and RAM usage` [`src/sysinfo/metrics.go`]
+            - `clampPercent2(...)`: `Clamp finite percentage into [0, 100] rounded to two decimals` [`src/monitoring/resources.go`]
+            - `RecordBatch(...)`: `Forward cpu.usage_percent and memory.used_percent batch to storage.Store` [`src/service/supervisor.go`]
+              - `RecordBatch(...)`: `Insert or upsert timestamp-sorted series samples atomically in memory` [`src/storage/database.go`]
+        - `cloneSample(...)`: `Isolate sample slice and map copies for snapshot storage and alerting channel handoff` [`src/monitoring/monitoring.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on shutdown` [`src/service/supervisor.go`]
   - `recoverWorkerPanic(...)`: `Catch worker panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — External `systemctl` process (`PROC:systemctl`), Go runtime goroutine scheduler, timers, and bounded Go channel `Supervisor.sampleCh`.
+**External boundaries** — External `systemctl` process (`PROC:systemctl`), Linux procfs (`/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime`), in-memory `storage.Store`, Go runtime goroutine scheduler, timers, and bounded Go channel `Supervisor.sampleCh`.
 
 ### THR:main#alerting
 
@@ -383,7 +397,9 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`, `/api/v1/push/config`, `/api/v1/push/subscribe`, `/api/v1/push/unsubscribe`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go` |
 | THR:main#rest-server -> Linux procfs | Read-only file I/O | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Host load averages, differential CPU percentages, RAM/swap bytes, and uptime seconds | `src/sysinfo/metrics.go`, `src/service/supervisor.go` |
 | THR:main#monitoring -> PROC:systemctl | Bounded child process (`os/exec.CommandContext`) | `systemctl is-system-running` and best-effort `systemctl --failed --no-legend --plain --no-pager` | Normalized canonical systemd state (`running`, `degraded`, etc.) and optional failed unit names | `src/monitoring/systemctl.go` |
-| THR:main#monitoring -> THR:main#alerting | Bounded non-blocking in-process Go channel | `Supervisor.sampleCh` (capacity 64) | Cloned `monitoring.Sample` observations (`module`, `key`, `healthy`, `state`, `failed_units`, `error`, `checked_at`) | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
+| THR:main#monitoring -> Linux procfs | Read-only file I/O via dedicated `sysinfo.Collector` | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Differential CPU utilization percentage and RAM utilization percentage isolated from REST polling | `src/monitoring/resources.go`, `src/service/supervisor.go`, `src/sysinfo/metrics.go` |
+| THR:main#monitoring -> storage.Store | In-process thread-safe `HistoryStore.RecordBatch` via `storageHistoryAdapter` | In-memory time-series database (`Supervisor.store`) | Canonical `cpu.usage_percent` and `memory.used_percent` metrics sharing one UTC timestamp | `src/monitoring/resources.go`, `src/service/supervisor.go`, `src/storage/database.go` |
+| THR:main#monitoring -> THR:main#alerting | Bounded non-blocking in-process Go channel | `Supervisor.sampleCh` (capacity 64) | Cloned alertable `monitoring.Sample` observations (`SkipAlerting == false`: `module`, `key`, `healthy`, `state`, `failed_units`, `error`, `checked_at`) | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
 | PROC:main / THR:main#rest-server / THR:main#alerting -> filesystem | Atomic read/write (`0700` dir, `0600` file, fsync, rename) | Configured `alerting:web-push-state-file` or `$HOME/.local/state/systemmonitor/webpush.json` | JSON storing P-256 VAPID keypair and deduplicated browser Web Push subscriptions | `src/alerting/webpush.go`, `src/alerting/engine.go`, `src/service/config.go` |
 | THR:main#alerting -> Pushover API | Parallel HTTPS POST (`application/x-www-form-urlencoded`) | `https://api.pushover.net/1/messages.json` (injectable in Go tests only) | `token`, `user`, `title`, `message`, `priority`, `timestamp` (plus `retry=60`, `expire=1800` when `priority == 2`) | `src/alerting/pushover.go`, `src/alerting/engine.go` |
 | THR:main#alerting -> Browser Push Services | Parallel HTTPS POST (`Content-Encoding: aes128gcm`, RFC 8292 `vapid` Authorization) | Registered browser subscription endpoints | RFC 8291/8188 encrypted JSON notification payload (`title`, `body`, `tag`, `event_type`, `key`, `state`, `timestamp`, `url`) | `src/alerting/webpush.go`, `src/alerting/engine.go` |

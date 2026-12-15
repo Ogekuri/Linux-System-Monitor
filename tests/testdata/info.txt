@@ -129,7 +129,7 @@ Application_Configuration - Configuration schema and command reference
 │       │ Default    │ ""     │
 │       ╰────────────┴────────╯
 ├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
-│   Full overwrite : --set monitoring '{"poll-interval-sec":15,"systemctl-enabled":"yes"}'
+│   Full overwrite : --set monitoring '{"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"systemctl-enabled":"yes"}'
 │   Reset block : --unset monitoring
 │   ├── poll-interval-sec - [Integer: 1..3600] Polling interval in seconds between monitoring probe cycles.
 │   │   Default : 15 (restored via: --unset monitoring:poll-interval-sec)
@@ -145,17 +145,42 @@ Application_Configuration - Configuration schema and command reference
 │   │   ├────────────┼─────────┤
 │   │   │ Default    │ 15      │
 │   │   ╰────────────┴─────────╯
-│   └── systemctl-enabled - [Selection: 2 allowed values] Enable the systemctl is-system-running system-state monitoring module.
-│       Default : "yes" (restored via: --unset monitoring:systemctl-enabled)
-│       Set cmd : --set monitoring:systemctl-enabled yes
-│       Allowed Values:
-│       ╭───────┬─────────┬─────────╮
-│       │ Value │ Default │ Meaning │
-│       ╞═══════╪═════════╪═════════╡
-│       │ yes   │ default │ -       │
-│       ├───────┼─────────┼─────────┤
-│       │ no    │         │ -       │
-│       ╰───────┴─────────┴─────────╯
+│   ├── systemctl-enabled - [Selection: 2 allowed values] Enable the systemctl is-system-running system-state monitoring module.
+│   │   Default : "yes" (restored via: --unset monitoring:systemctl-enabled)
+│   │   Set cmd : --set monitoring:systemctl-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── resources-enabled - [Selection: 2 allowed values] Enable the CPU and memory load monitoring module storing historical metrics in the monitoring database.
+│   │   Default : "yes" (restored via: --unset monitoring:resources-enabled)
+│   │   Set cmd : --set monitoring:resources-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   └── resources-interval-sec - [Integer: 1..3600] Sampling interval in seconds for the CPU and memory load monitoring module.
+│       Default : 10 (restored via: --unset monitoring:resources-interval-sec)
+│       Set cmd : --set monitoring:resources-interval-sec 10
+│       ╭────────────┬─────────╮
+│       │ Constraint │ Value   │
+│       ╞════════════╪═════════╡
+│       │ Type       │ Integer │
+│       ├────────────┼─────────┤
+│       │ Minimum    │ 1       │
+│       ├────────────┼─────────┤
+│       │ Maximum    │ 3600    │
+│       ├────────────┼─────────┤
+│       │ Default    │ 10      │
+│       ╰────────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'
 │   Reset block : --unset alerting

@@ -17,7 +17,7 @@ import (
 // Config holds the resolved runtime configuration for the supervised service.
 // @brief Carry validated service, shared TCP entry-point, REST CORS, monitoring, alerting, and database runtime settings.
 // @details Constructed by the CLI configuration loader and reloaded on SIGHUP and SIGUSR1.
-// @satisfies DES-105 DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-100
+// @satisfies DES-105 DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-100 REQ-107
 type Config struct {
 	PIDFile         string
 	SyslogEnabled   bool
@@ -133,7 +133,7 @@ func (c Config) ListenAddr() string {
 // @brief Validate runtime service, monitoring, alerting, and database configuration invariants.
 // @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting/database bounds.
 // @return Nil if valid, or a descriptive validation error.
-// @satisfies DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099
+// @satisfies DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.PIDFile) == "" {
 		return fmt.Errorf("service pid-file must not be empty")
@@ -152,6 +152,9 @@ func (c Config) Validate() error {
 	}
 	if c.Monitoring.PollInterval < 0 || c.Monitoring.PollInterval > 3600*time.Second {
 		return fmt.Errorf("monitoring:poll-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.ResourcesInterval < 0 || c.Monitoring.ResourcesInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:resources-interval-sec must be between 1 and 3600 seconds")
 	}
 	if c.Alerting.FailThreshold < 0 || c.Alerting.FailThreshold > 100 {
 		return fmt.Errorf("alerting:fail-threshold must be between 1 and 100")

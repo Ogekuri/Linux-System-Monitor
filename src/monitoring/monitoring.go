@@ -24,9 +24,10 @@ const (
 )
 
 const (
-	defaultPollInterval = 15 * time.Second
-	defaultProbeTimeout = 5 * time.Second
-	minProbeTimeout     = 100 * time.Millisecond
+	defaultPollInterval      = 15 * time.Second
+	defaultResourcesInterval = 10 * time.Second
+	defaultProbeTimeout      = 5 * time.Second
+	minProbeTimeout          = 100 * time.Millisecond
 )
 
 // LogSink receives structured monitoring diagnostic log messages.
@@ -40,33 +41,40 @@ type LogSink interface {
 }
 
 // Config holds runtime settings for the monitoring worker and its modules.
-// @brief Carry validated monitoring polling interval and per-module enable flags.
+// @brief Carry validated monitoring polling intervals and per-module enable flags.
 // @details Updated live on SIGHUP reloads via Runner.UpdateConfig.
-// @satisfies PRJ-014 DES-120 REQ-074 REQ-087
+// @satisfies PRJ-014 PRJ-017 DES-120 DES-138 REQ-074 REQ-087 REQ-107 REQ-111
 type Config struct {
-	PollInterval     time.Duration
-	SystemctlEnabled bool
-	ProbeTimeout     time.Duration
+	PollInterval      time.Duration
+	SystemctlEnabled  bool
+	ResourcesEnabled  bool
+	ResourcesInterval time.Duration
+	ProbeTimeout      time.Duration
 }
 
 // DefaultConfig returns a Config initialized with canonical schema defaults.
 // @brief Construct default monitoring runtime settings.
-// @details Defaults to 15s polling interval, systemctl module enabled, and 5s bounded probe timeout.
+// @details Defaults to 15s polling interval, systemctl module enabled, resources module enabled at 10s interval, and 5s bounded probe timeout.
 // @return Default Config value.
-// @satisfies REQ-074 DES-121
+// @satisfies REQ-074 REQ-107 DES-121 DES-138
 func DefaultConfig() Config {
 	return Config{
-		PollInterval:     defaultPollInterval,
-		SystemctlEnabled: true,
-		ProbeTimeout:     defaultProbeTimeout,
+		PollInterval:      defaultPollInterval,
+		SystemctlEnabled:  true,
+		ResourcesEnabled:  true,
+		ResourcesInterval: defaultResourcesInterval,
+		ProbeTimeout:      defaultProbeTimeout,
 	}
 }
 
 // @brief Normalize unset timing durations to safe bounded defaults.
-// @satisfies DES-121 REQ-074
+// @satisfies DES-121 DES-138 REQ-074 REQ-107
 func (c Config) normalized() Config {
 	if c.PollInterval <= 0 {
 		c.PollInterval = defaultPollInterval
+	}
+	if c.ResourcesInterval <= 0 {
+		c.ResourcesInterval = defaultResourcesInterval
 	}
 	if c.ProbeTimeout <= 0 {
 		c.ProbeTimeout = defaultProbeTimeout
@@ -78,28 +86,37 @@ func (c Config) normalized() Config {
 }
 
 // Sample represents one immutable observation emitted by a monitoring module.
-// @brief Capture a single point-in-time probe result for observability and alerting handoff.
-// @details Produced inside THR:main#monitoring and forwarded over a bounded channel to THR:main#alerting.
-// @satisfies PRJ-014 DES-120 DES-121 DES-125 REQ-078 REQ-079 REQ-080
+// @brief Capture a single point-in-time probe result for observability, telemetry, and alerting handoff.
+// @details Produced inside THR:main#monitoring and forwarded over a bounded channel to THR:main#alerting unless SkipAlerting is true.
+// @satisfies PRJ-014 PRJ-017 DES-120 DES-121 DES-125 DES-139 REQ-078 REQ-079 REQ-080 REQ-110
 type Sample struct {
-	Module      string   `json:"module"`
-	Key         string   `json:"key"`
-	Healthy     bool     `json:"healthy"`
-	State       string   `json:"state"`
-	Detail      string   `json:"detail,omitempty"`
-	FailedUnits []string `json:"failed_units,omitempty"`
-	Error       string   `json:"error,omitempty"`
-	CheckedAt   string   `json:"checked_at"`
-	DurationMs  int64    `json:"duration_ms"`
+	Module       string             `json:"module"`
+	Key          string             `json:"key"`
+	Healthy      bool               `json:"healthy"`
+	State        string             `json:"state"`
+	Detail       string             `json:"detail,omitempty"`
+	FailedUnits  []string           `json:"failed_units,omitempty"`
+	Metrics      map[string]float64 `json:"metrics,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	CheckedAt    string             `json:"checked_at"`
+	DurationMs   int64              `json:"duration_ms"`
+	SkipAlerting bool               `json:"-"`
 }
 
-// @brief Create an isolated copy of a Sample slice-backed fields.
-// @satisfies DES-121
+// @brief Create an isolated copy of Sample slice- and map-backed fields.
+// @satisfies DES-121 REQ-110
 func cloneSample(s Sample) Sample {
 	if len(s.FailedUnits) > 0 {
 		units := make([]string, len(s.FailedUnits))
 		copy(units, s.FailedUnits)
 		s.FailedUnits = units
+	}
+	if len(s.Metrics) > 0 {
+		metrics := make(map[string]float64, len(s.Metrics))
+		for k, v := range s.Metrics {
+			metrics[k] = v
+		}
+		s.Metrics = metrics
 	}
 	return s
 }
@@ -107,26 +124,28 @@ func cloneSample(s Sample) Sample {
 // ModuleStatus describes the latest observed state and counters for one registered module.
 // @brief Represent per-module monitoring status in REST and Web UI snapshots.
 // @details Stored under mutex inside Runner and cloned when Snapshot is queried.
-// @satisfies DES-121 REQ-088
+// @satisfies DES-121 DES-138 REQ-088 REQ-110
 type ModuleStatus struct {
-	Name       string  `json:"name"`
-	Enabled    bool    `json:"enabled"`
-	LastSample *Sample `json:"last_sample,omitempty"`
-	LastError  string  `json:"last_error,omitempty"`
-	CheckCount int64   `json:"check_count"`
-	ErrorCount int64   `json:"error_count"`
+	Name        string  `json:"name"`
+	Enabled     bool    `json:"enabled"`
+	IntervalSec int     `json:"interval_sec,omitempty"`
+	LastSample  *Sample `json:"last_sample,omitempty"`
+	LastError   string  `json:"last_error,omitempty"`
+	CheckCount  int64   `json:"check_count"`
+	ErrorCount  int64   `json:"error_count"`
 }
 
 // Snapshot captures the complete thread-safe state of the monitoring subsystem.
 // @brief Represent point-in-time monitoring status exposed via REST API and Web UI.
 // @details Contains zero credentials and deep-copied module records.
-// @satisfies DES-121 DES-126 REQ-088
+// @satisfies DES-121 DES-126 DES-138 REQ-088 REQ-110
 type Snapshot struct {
-	PollIntervalSec int            `json:"poll_interval_sec"`
-	ActiveModules   int            `json:"active_modules"`
-	DroppedSamples  int64          `json:"dropped_samples"`
-	UpdatedAt       string         `json:"updated_at,omitempty"`
-	Modules         []ModuleStatus `json:"modules"`
+	PollIntervalSec      int            `json:"poll_interval_sec"`
+	ResourcesIntervalSec int            `json:"resources_interval_sec,omitempty"`
+	ActiveModules        int            `json:"active_modules"`
+	DroppedSamples       int64          `json:"dropped_samples"`
+	UpdatedAt            string         `json:"updated_at,omitempty"`
+	Modules              []ModuleStatus `json:"modules"`
 }
 
 // Module defines the pluggable interface implemented by every monitoring probe.
@@ -137,6 +156,14 @@ type Module interface {
 	Name() string
 	Enabled(cfg Config) bool
 	Probe(ctx context.Context) Sample
+}
+
+// ScheduledModule is an optional interface implemented by modules with an independent polling cadence.
+// @brief Supply a per-module sampling interval to Runner.
+// @details Modules not implementing ScheduledModule inherit Config.PollInterval.
+// @satisfies DES-138 REQ-107
+type ScheduledModule interface {
+	Interval(cfg Config) time.Duration
 }
 
 // Registry maintains an ordered collection of pluggable monitoring modules.
@@ -194,24 +221,26 @@ func (r *Registry) Modules() []Module {
 }
 
 // RunnerOptions configures a monitoring Runner instance.
-// @brief Configure monitoring runner registry, initial settings, output channel, and optional test hooks.
+// @brief Configure monitoring runner registry, initial settings, output channel, history store, and optional test hooks.
 // @details Optional Now callback and Logger enable deterministic testing without global state.
-// @satisfies DES-120 DES-121 DES-125
+// @satisfies DES-120 DES-121 DES-125 DES-137 REQ-110
 type RunnerOptions struct {
 	Registry *Registry
 	Config   Config
 	Output   chan<- Sample
+	History  HistoryStore
 	Now      func() time.Time
 	Logger   LogSink
 }
 
-// Runner executes registered monitoring modules on a schedule with timeout, panic isolation, and snapshot storage.
+// Runner executes registered monitoring modules on independent schedules with timeout, panic isolation, history queries, and snapshot storage.
 // @brief Orchestrate periodic monitoring probes inside THR:main#monitoring.
-// @details Maintains mutex-protected snapshots, supports live SIGHUP config updates, and emits samples non-blockingly over a bounded channel.
-// @satisfies PRJ-014 CTN-018 CTN-019 DES-120 DES-121 DES-125 REQ-074 REQ-087
+// @details Maintains mutex-protected snapshots, schedules modules independently via one timer without extra threads, supports live SIGHUP config updates, and emits non-telemetry samples non-blockingly over a bounded channel.
+// @satisfies PRJ-014 PRJ-017 CTN-018 CTN-019 DES-120 DES-121 DES-125 DES-138 REQ-074 REQ-087 REQ-107 REQ-110 REQ-111
 type Runner struct {
 	registry *Registry
 	out      chan<- Sample
+	history  HistoryStore
 	now      func() time.Time
 	reloadCh chan struct{}
 
@@ -226,9 +255,9 @@ type Runner struct {
 // NewRunner creates a Runner for executing registered monitoring modules.
 // @brief Construct a new monitoring Runner.
 // @details Initializes status entries for all currently registered modules.
-// @param opts RunnerOptions specifying registry, config, channel, and optional clock/logger.
+// @param opts RunnerOptions specifying registry, config, channel, history store, and optional clock/logger.
 // @return Initialized Runner pointer.
-// @satisfies DES-120 DES-121
+// @satisfies DES-120 DES-121 DES-138
 func NewRunner(opts RunnerOptions) *Runner {
 	reg := opts.Registry
 	if reg == nil {
@@ -242,19 +271,40 @@ func NewRunner(opts RunnerOptions) *Runner {
 	statuses := make(map[string]*ModuleStatus)
 	for _, m := range reg.Modules() {
 		statuses[m.Name()] = &ModuleStatus{
-			Name:    m.Name(),
-			Enabled: m.Enabled(cfg),
+			Name:        m.Name(),
+			Enabled:     m.Enabled(cfg),
+			IntervalSec: durationToSeconds(moduleInterval(m, cfg)),
 		}
 	}
 	return &Runner{
 		registry: reg,
 		out:      opts.Output,
+		history:  opts.History,
 		now:      nowFn,
 		reloadCh: make(chan struct{}, 1),
 		cfg:      cfg,
 		logger:   opts.Logger,
 		statuses: statuses,
 	}
+}
+
+// History queries historical time-series samples recorded in the monitoring database.
+// @brief Provide thread-safe historical range-query access through the monitoring runner.
+// @details Returns an empty non-nil slice when no HistoryStore is configured. Complexity: O(log N + K) delegated to HistoryStore.Query.
+// @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent).
+// @param from Inclusive lower time bound (zero leaves lower bound open).
+// @param to Inclusive upper time bound (zero leaves upper bound open).
+// @return Cloned slice of matching MetricPoint entries.
+// @satisfies PRJ-017 DES-137 REQ-110
+func (r *Runner) History(series string, from, to time.Time) []MetricPoint {
+	if r.history == nil {
+		return []MetricPoint{}
+	}
+	pts := r.history.Query(series, from, to)
+	if pts == nil {
+		return []MetricPoint{}
+	}
+	return pts
 }
 
 // SetLogger updates the active log sink safely for live syslog reconfiguration.
@@ -269,10 +319,10 @@ func (r *Runner) SetLogger(logger LogSink) {
 }
 
 // UpdateConfig applies new monitoring configuration live and wakes the polling loop.
-// @brief Update polling interval and module enablement live without restarting the process.
-// @details Thread-safe; sends a non-blocking notification on reloadCh so Run resets its ticker immediately.
+// @brief Update polling intervals and module enablement live without restarting the process.
+// @details Thread-safe; sends a non-blocking notification on reloadCh so Run reschedules per-module timers immediately.
 // @param cfg Updated monitoring Config.
-// @satisfies DES-121 REQ-074 REQ-087
+// @satisfies DES-121 DES-138 REQ-074 REQ-087 REQ-107 REQ-111
 func (r *Runner) UpdateConfig(cfg Config) {
 	norm := cfg.normalized()
 	r.mu.Lock()
@@ -284,6 +334,7 @@ func (r *Runner) UpdateConfig(cfg Config) {
 			r.statuses[m.Name()] = st
 		}
 		st.Enabled = m.Enabled(norm)
+		st.IntervalSec = durationToSeconds(moduleInterval(m, norm))
 	}
 	r.mu.Unlock()
 
@@ -293,45 +344,122 @@ func (r *Runner) UpdateConfig(cfg Config) {
 	}
 }
 
-// Run executes an immediate probe cycle and continues polling until ctx is canceled.
-// @brief Run the supervised monitoring polling loop until context cancellation.
-// @details Responds dynamically to live UpdateConfig notifications by resetting the polling ticker.
+// Run executes an immediate probe cycle and continues polling each enabled module at its own cadence until ctx is canceled.
+// @brief Run the supervised per-module monitoring polling loop inside THR:main#monitoring until context cancellation.
+// @details Uses a single monotonic time.Timer across all enabled modules so independent ScheduledModule intervals tick accurately without spawning extra worker threads, and reschedules live on reloadCh notifications.
 // @param ctx Cancellation context owned by the supervisor.
-// @satisfies PRJ-014 DES-121 DES-125 REQ-074 REQ-087
+// @satisfies PRJ-014 PRJ-017 DES-121 DES-125 DES-138 REQ-074 REQ-087 REQ-107 REQ-111
 func (r *Runner) Run(ctx context.Context) {
 	r.RunOnce(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 
-	r.mu.RLock()
-	interval := r.cfg.PollInterval
-	r.mu.RUnlock()
+	nextDue := make(map[string]time.Time)
+	resetSchedule := func(now time.Time) {
+		r.mu.RLock()
+		cfg := r.cfg
+		r.mu.RUnlock()
+		clear(nextDue)
+		for _, mod := range r.registry.Modules() {
+			if !mod.Enabled(cfg) {
+				continue
+			}
+			nextDue[mod.Name()] = now.Add(moduleInterval(mod, cfg))
+		}
+	}
+	resetSchedule(time.Now())
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
 
 	for {
+		now := time.Now()
+		var (
+			hasNext  bool
+			earliest time.Time
+		)
+		for _, due := range nextDue {
+			if !hasNext || due.Before(earliest) {
+				earliest = due
+				hasNext = true
+			}
+		}
+
+		var timerCh <-chan time.Time
+		if hasNext {
+			wait := earliest.Sub(now)
+			if wait < 0 {
+				wait = 0
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
+			timerCh = timer.C
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timerCh = nil
+		}
+
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			r.RunOnce(ctx)
 		case <-r.reloadCh:
-			r.mu.RLock()
-			newInterval := r.cfg.PollInterval
-			r.mu.RUnlock()
-			if newInterval != interval {
-				ticker.Reset(newInterval)
-				interval = newInterval
-			}
 			r.RunOnce(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			resetSchedule(time.Now())
+		case <-timerCh:
+			r.mu.RLock()
+			cfg := r.cfg
+			logger := r.logger
+			r.mu.RUnlock()
+
+			fireNow := time.Now()
+			for _, mod := range r.registry.Modules() {
+				if ctx.Err() != nil {
+					return
+				}
+				name := mod.Name()
+				if !mod.Enabled(cfg) {
+					delete(nextDue, name)
+					continue
+				}
+				due, ok := nextDue[name]
+				if !ok {
+					nextDue[name] = fireNow.Add(moduleInterval(mod, cfg))
+					continue
+				}
+				if !fireNow.Before(due) {
+					r.runModule(ctx, mod, cfg, logger)
+					interval := moduleInterval(mod, cfg)
+					after := time.Now()
+					next := due.Add(interval)
+					if !next.After(after) {
+						next = after.Add(interval)
+					}
+					nextDue[name] = next
+				}
+			}
 		}
 	}
 }
 
 // RunOnce executes one isolated probe cycle across all enabled registered modules.
 // @brief Probe every enabled module once with bounded timeout, panic isolation, and non-blocking delivery.
-// @details Updates mutex-protected snapshots even when alerting channel is full or nil.
-// @param ctx Parent context bounded further by each module's ProbeTimeout.
-// @satisfies DES-120 DES-121 DES-125 REQ-078 REQ-079 REQ-080
+// @details Updates mutex-protected snapshots even when alerting channel is full or nil, and suppresses alerting handoff for telemetry-only samples.
+// @param ctx Parent context bounded further by each module's probe timeout.
+// @satisfies DES-120 DES-121 DES-125 DES-139 REQ-078 REQ-079 REQ-080 REQ-110
 func (r *Runner) RunOnce(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -341,51 +469,58 @@ func (r *Runner) RunOnce(ctx context.Context) {
 	logger := r.logger
 	r.mu.RUnlock()
 
-	modules := r.registry.Modules()
-	for _, mod := range modules {
+	for _, mod := range r.registry.Modules() {
 		if ctx.Err() != nil {
 			return
 		}
-		name := mod.Name()
-		enabled := mod.Enabled(cfg)
-		if !enabled {
-			r.mu.Lock()
-			st := r.ensureStatusLocked(name)
-			st.Enabled = false
-			r.updatedAt = r.now().UTC()
-			r.mu.Unlock()
-			continue
-		}
+		r.runModule(ctx, mod, cfg, logger)
+	}
+}
 
-		sample := r.probeModuleIsolated(ctx, mod, cfg.ProbeTimeout)
-		sampleCopy := cloneSample(sample)
-
+// @brief Execute one module probe, update its mutex-protected status snapshot, and publish alertable samples non-blockingly.
+// @satisfies DES-120 DES-121 DES-125 DES-138 DES-139 REQ-110
+func (r *Runner) runModule(ctx context.Context, mod Module, cfg Config, logger LogSink) {
+	name := mod.Name()
+	intervalSec := durationToSeconds(moduleInterval(mod, cfg))
+	if !mod.Enabled(cfg) {
 		r.mu.Lock()
 		st := r.ensureStatusLocked(name)
-		st.Enabled = true
-		st.CheckCount++
-		st.LastSample = &sampleCopy
-		st.LastError = sampleCopy.Error
-		if sampleCopy.Error != "" {
-			st.ErrorCount++
-		}
+		st.Enabled = false
+		st.IntervalSec = intervalSec
 		r.updatedAt = r.now().UTC()
 		r.mu.Unlock()
+		return
+	}
 
-		if sampleCopy.Error != "" && logger != nil {
-			logger.Warning("monitoring module=%s probe error: %s", name, sampleCopy.Error)
-		}
+	sample := r.probeModuleIsolated(ctx, mod, probeTimeoutForModule(mod, cfg))
+	sampleCopy := cloneSample(sample)
 
-		if r.out != nil {
-			select {
-			case r.out <- cloneSample(sampleCopy):
-			default:
-				r.mu.Lock()
-				r.dropped++
-				r.mu.Unlock()
-				if logger != nil {
-					logger.Warning("monitoring sample dropped: alerting channel full (module=%s key=%s)", sampleCopy.Module, sampleCopy.Key)
-				}
+	r.mu.Lock()
+	st := r.ensureStatusLocked(name)
+	st.Enabled = true
+	st.IntervalSec = intervalSec
+	st.CheckCount++
+	st.LastSample = &sampleCopy
+	st.LastError = sampleCopy.Error
+	if sampleCopy.Error != "" {
+		st.ErrorCount++
+	}
+	r.updatedAt = r.now().UTC()
+	r.mu.Unlock()
+
+	if sampleCopy.Error != "" && logger != nil {
+		logger.Warning("monitoring module=%s probe error: %s", name, sampleCopy.Error)
+	}
+
+	if r.out != nil && !sampleCopy.SkipAlerting {
+		select {
+		case r.out <- cloneSample(sampleCopy):
+		default:
+			r.mu.Lock()
+			r.dropped++
+			r.mu.Unlock()
+			if logger != nil {
+				logger.Warning("monitoring sample dropped: alerting channel full (module=%s key=%s)", sampleCopy.Module, sampleCopy.Key)
 			}
 		}
 	}
@@ -441,7 +576,7 @@ func (r *Runner) probeModuleIsolated(ctx context.Context, mod Module, timeout ti
 // @brief Return point-in-time monitoring status for REST API and Web UI consumers.
 // @details Complexity: O(M) over M registered modules. Side effects: none.
 // @return Copy of Snapshot with cloned module status entries.
-// @satisfies DES-121 DES-126 REQ-088
+// @satisfies DES-121 DES-126 DES-138 REQ-088 REQ-110
 func (r *Runner) Snapshot() Snapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -451,6 +586,7 @@ func (r *Runner) Snapshot() Snapshot {
 	active := 0
 	for _, m := range mods {
 		name := m.Name()
+		intervalSec := durationToSeconds(moduleInterval(m, r.cfg))
 		st, ok := r.statuses[name]
 		if !ok {
 			enabled := m.Enabled(r.cfg)
@@ -458,8 +594,9 @@ func (r *Runner) Snapshot() Snapshot {
 				active++
 			}
 			out = append(out, ModuleStatus{
-				Name:    name,
-				Enabled: enabled,
+				Name:        name,
+				Enabled:     enabled,
+				IntervalSec: intervalSec,
 			})
 			continue
 		}
@@ -467,11 +604,12 @@ func (r *Runner) Snapshot() Snapshot {
 			active++
 		}
 		cp := ModuleStatus{
-			Name:       st.Name,
-			Enabled:    st.Enabled,
-			LastError:  st.LastError,
-			CheckCount: st.CheckCount,
-			ErrorCount: st.ErrorCount,
+			Name:        st.Name,
+			Enabled:     st.Enabled,
+			IntervalSec: intervalSec,
+			LastError:   st.LastError,
+			CheckCount:  st.CheckCount,
+			ErrorCount:  st.ErrorCount,
 		}
 		if st.LastSample != nil {
 			sc := cloneSample(*st.LastSample)
@@ -484,18 +622,47 @@ func (r *Runner) Snapshot() Snapshot {
 	if !r.updatedAt.IsZero() {
 		updated = r.updatedAt.UTC().Format(time.RFC3339)
 	}
-	pollSec := int(r.cfg.PollInterval / time.Second)
-	if pollSec <= 0 && r.cfg.PollInterval > 0 {
-		pollSec = 1
-	}
 
 	return Snapshot{
-		PollIntervalSec: pollSec,
-		ActiveModules:   active,
-		DroppedSamples:  r.dropped,
-		UpdatedAt:       updated,
-		Modules:         out,
+		PollIntervalSec:      durationToSeconds(r.cfg.PollInterval),
+		ResourcesIntervalSec: durationToSeconds(r.cfg.ResourcesInterval),
+		ActiveModules:        active,
+		DroppedSamples:       r.dropped,
+		UpdatedAt:            updated,
+		Modules:              out,
 	}
+}
+
+// @brief Resolve the active polling interval for mod using ScheduledModule when implemented.
+// @satisfies DES-138 REQ-107
+func moduleInterval(mod Module, cfg Config) time.Duration {
+	if sm, ok := mod.(ScheduledModule); ok {
+		if d := sm.Interval(cfg); d > 0 {
+			return d
+		}
+	}
+	return cfg.PollInterval
+}
+
+// @brief Compute the bounded per-probe timeout for one module without exceeding its schedule interval.
+// @satisfies DES-121 DES-138
+func probeTimeoutForModule(mod Module, cfg Config) time.Duration {
+	timeout := cfg.ProbeTimeout
+	interval := moduleInterval(mod, cfg)
+	if timeout > interval && interval >= minProbeTimeout {
+		timeout = interval
+	}
+	return timeout
+}
+
+// @brief Convert a positive duration to whole seconds with a minimum of 1 for sub-second test intervals.
+// @satisfies DES-138 REQ-110
+func durationToSeconds(d time.Duration) int {
+	sec := int(d / time.Second)
+	if sec <= 0 && d > 0 {
+		sec = 1
+	}
+	return sec
 }
 
 // @brief Ensure a ModuleStatus entry exists in statuses map while holding write lock.

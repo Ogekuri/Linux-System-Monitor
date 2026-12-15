@@ -70,8 +70,8 @@ type ConfigLoader func() (Config, error)
 
 // Options configures a Supervisor instance.
 // @brief Configure supervisor version, initial config, hooks, monitoring/alerting test injectors, and signal injection.
-// @details Optional Signals, OnReady, WorkerHooks, CommandRunner, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, and MonitoringModules enable deterministic testing without global state.
-// @satisfies DES-105 DES-112 DES-124 CTN-021 REQ-060
+// @details Optional Signals, OnReady, WorkerHooks, CommandRunner, ResourceSampler, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, and MonitoringModules enable deterministic testing without global state.
+// @satisfies DES-105 DES-112 DES-124 DES-139 CTN-021 REQ-060
 type Options struct {
 	Program            string
 	Version            string
@@ -84,12 +84,67 @@ type Options struct {
 	OnReady            func(*Supervisor)
 	WorkerHooks        map[string]func(context.Context) error
 	CommandRunner      monitoring.CommandRunner
+	ResourceSampler    monitoring.ResourceSampler
 	PushoverEndpoint   string
 	PushoverHTTPClient *http.Client
 	WebPushHTTPClient  *http.Client
 	Now                func() time.Time
 	ProbeTimeout       time.Duration
 	MonitoringModules  []monitoring.Module
+}
+
+type storageHistoryAdapter struct {
+	store *storage.Store
+}
+
+// @brief Record a batch of timestamped monitoring metrics into storage.Store.
+// @satisfies DES-139 REQ-109
+func (a storageHistoryAdapter) RecordBatch(ts time.Time, metrics map[string]float64) {
+	if a.store == nil {
+		return
+	}
+	a.store.RecordBatch(ts, metrics)
+}
+
+// @brief Query historical points from storage.Store and map them to monitoring.MetricPoint values.
+// @satisfies DES-139 REQ-110
+func (a storageHistoryAdapter) Query(series string, from, to time.Time) []monitoring.MetricPoint {
+	if a.store == nil {
+		return []monitoring.MetricPoint{}
+	}
+	pts := a.store.Query(series, from, to)
+	out := make([]monitoring.MetricPoint, len(pts))
+	for i, pt := range pts {
+		out[i] = monitoring.MetricPoint{
+			Timestamp: pt.Timestamp,
+			Value:     pt.Value,
+		}
+	}
+	return out
+}
+
+// @brief Build a default ResourceSampler backed by a dedicated sysinfo.Collector isolated from REST polling.
+// @satisfies DES-139 REQ-108
+func newProcResourceSampler(procRoot string) monitoring.ResourceSampler {
+	resCollector := sysinfo.NewCollector(procRoot)
+	return func(ctx context.Context) (monitoring.ResourceReading, error) {
+		if err := ctx.Err(); err != nil {
+			return monitoring.ResourceReading{}, err
+		}
+		m, err := resCollector.Collect()
+		if err != nil {
+			return monitoring.ResourceReading{}, err
+		}
+		return monitoring.ResourceReading{
+			CPUUsagePercent:   m.CPU.UsagePercent,
+			CPUUserPercent:    m.CPU.UserPercent,
+			CPUSystemPercent:  m.CPU.SystemPercent,
+			CPUIdlePercent:    m.CPU.IdlePercent,
+			MemoryUsedPercent: m.Memory.UsedPercent,
+			MemoryUsedBytes:   m.Memory.UsedBytes,
+			MemoryTotalBytes:  m.Memory.TotalBytes,
+		}, nil
+	}
 }
 
 type responseTracker struct {
@@ -157,10 +212,10 @@ type Supervisor struct {
 
 // NewSupervisor creates a Supervisor initialized with the four canonical worker slots.
 // @brief Construct a new service Supervisor with active HTTP, REST, monitoring, and alerting workers.
-// @details Complexity: O(1). Side effects: none until Run is called.
+// @details Wires SystemctlModule and ResourcesModule (backed by a dedicated sysinfo.Collector and storage.Store history adapter) into monitoring.Runner. Complexity: O(1). Side effects: none until Run is called.
 // @param opts Supervisor configuration and optional test hooks.
 // @return Initialized Supervisor pointer.
-// @satisfies DES-105 DES-112 DES-124 DES-125 REQ-060 REQ-061
+// @satisfies PRJ-017 DES-105 DES-112 DES-124 DES-125 DES-139 REQ-060 REQ-061 REQ-108 REQ-109
 func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
@@ -209,9 +264,24 @@ func NewSupervisor(opts Options) *Supervisor {
 		},
 	}
 
+	dbStore := storage.NewStore(storage.StoreOptions{
+		Config: opts.Config.Database,
+		Now:    opts.Now,
+	})
+	historyAdapter := storageHistoryAdapter{store: dbStore}
+	resSampler := opts.ResourceSampler
+	if resSampler == nil {
+		resSampler = newProcResourceSampler(opts.ProcRoot)
+	}
+
 	sampleCh := make(chan monitoring.Sample, monitoringSampleQueueCapacity)
 	reg := monitoring.NewRegistry()
 	reg.Register(monitoring.NewSystemctlModule(opts.CommandRunner))
+	reg.Register(monitoring.NewResourcesModule(monitoring.ResourcesModuleOptions{
+		Sampler: resSampler,
+		History: historyAdapter,
+		Now:     opts.Now,
+	}))
 	for _, mod := range opts.MonitoringModules {
 		reg.Register(mod)
 	}
@@ -223,6 +293,7 @@ func NewSupervisor(opts Options) *Supervisor {
 		Registry: reg,
 		Config:   monCfg,
 		Output:   sampleCh,
+		History:  historyAdapter,
 		Now:      opts.Now,
 	})
 	pushClient := alerting.NewPushoverClient(opts.PushoverEndpoint, opts.PushoverHTTPClient)
@@ -232,10 +303,6 @@ func NewSupervisor(opts Options) *Supervisor {
 		Client:        pushClient,
 		WebPushClient: webPushClient,
 		Now:           opts.Now,
-	})
-	dbStore := storage.NewStore(storage.StoreOptions{
-		Config: opts.Config.Database,
-		Now:    opts.Now,
 	})
 
 	return &Supervisor{
@@ -505,6 +572,21 @@ func (s *Supervisor) HTTPAddress() string {
 // @satisfies PRJ-016 DES-133 DES-136
 func (s *Supervisor) Storage() *storage.Store {
 	return s.store
+}
+
+// MonitoringHistory returns historical time-series samples recorded by monitoring modules.
+// @brief Provide thread-safe range-query access to historical monitoring metrics.
+// @details Delegates to monitoring.Runner.History backed by storage.Store; returns an empty non-nil slice when unavailable.
+// @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent).
+// @param from Inclusive lower time bound (zero leaves lower bound open).
+// @param to Inclusive upper time bound (zero leaves upper bound open).
+// @return Cloned slice of monitoring.MetricPoint values.
+// @satisfies PRJ-017 DES-139 REQ-110
+func (s *Supervisor) MonitoringHistory(series string, from, to time.Time) []monitoring.MetricPoint {
+	if s.monitorRunner == nil {
+		return []monitoring.MetricPoint{}
+	}
+	return s.monitorRunner.History(series, from, to)
 }
 
 // RESTAddress returns the actual bound host:port serving REST API traffic (shared TCP/IP entry point).
@@ -919,7 +1001,7 @@ func (s *Supervisor) startDispatchWorker(id string, handler http.Handler, ctx co
 }
 
 // @brief Format a concise credential-free status detail string for the monitoring worker.
-// @satisfies DES-124 REQ-074
+// @satisfies DES-124 DES-139 REQ-074 REQ-107
 func monitoringWorkerDetail(cfg monitoring.Config) string {
 	pollSec := int(cfg.PollInterval / time.Second)
 	if pollSec <= 0 {
@@ -929,7 +1011,15 @@ func monitoringWorkerDetail(cfg monitoring.Config) string {
 	if cfg.SystemctlEnabled {
 		sysState = "enabled"
 	}
-	return fmt.Sprintf("polling every %ds (systemctl: %s)", pollSec, sysState)
+	resSec := int(cfg.ResourcesInterval / time.Second)
+	if resSec <= 0 {
+		resSec = 10
+	}
+	resState := "disabled"
+	if cfg.ResourcesEnabled {
+		resState = fmt.Sprintf("enabled/%ds", resSec)
+	}
+	return fmt.Sprintf("polling every %ds (systemctl: %s, resources: %s)", pollSec, sysState, resState)
 }
 
 // @brief Format a concise credential-free status detail string for the alerting worker.

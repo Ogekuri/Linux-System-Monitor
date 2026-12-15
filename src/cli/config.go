@@ -46,7 +46,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -151,6 +151,21 @@ var schema = []section{
 				kind:        kindSelection,
 				def:         "yes",
 				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "resources-enabled",
+				description: "Enable the CPU and memory load monitoring module storing historical metrics in the monitoring database.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "resources-interval-sec",
+				description: "Sampling interval in seconds for the CPU and memory load monitoring module.",
+				kind:        kindInteger,
+				def:         10,
+				min:         1,
+				max:         3600,
 			},
 		},
 	},
@@ -615,7 +630,7 @@ func checkDisabled(path string) bool {
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 // @return Validated service.Config or a descriptive error.
-// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100
+// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107
 func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
 	root := object{}
 	data, err := os.ReadFile(path)
@@ -661,8 +676,10 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 		HTTPPort:        httpPort,
 		CORSOrigin:      corsOrigin,
 		Monitoring: monitoring.Config{
-			PollInterval:     time.Duration(monVals["poll-interval-sec"].(int)) * time.Second,
-			SystemctlEnabled: monVals["systemctl-enabled"].(string) == "yes",
+			PollInterval:      time.Duration(monVals["poll-interval-sec"].(int)) * time.Second,
+			SystemctlEnabled:  monVals["systemctl-enabled"].(string) == "yes",
+			ResourcesEnabled:  monVals["resources-enabled"].(string) == "yes",
+			ResourcesInterval: time.Duration(monVals["resources-interval-sec"].(int)) * time.Second,
 		},
 		Alerting: alerting.Config{
 			Enabled:                 alertVals["enabled"].(string) == "yes",

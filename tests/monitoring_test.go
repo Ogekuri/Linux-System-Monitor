@@ -6,17 +6,19 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 )
 
-// @satisfies TST-056 CTN-018 CTN-019 CTN-021
+// @satisfies TST-056 TST-075 CTN-018 CTN-019 CTN-021 DES-137
 func TestArchitectureIsolationAndStdlibOnly(t *testing.T) {
 	// Verify go.mod introduces zero new third-party dependencies beyond github.com/rivo/uniseg.
 	goMod := read(t, filepath.Join("..", "go.mod"))
@@ -298,4 +300,384 @@ func TestMonitoringRunnerIsolationPanicAndNonBlockingDrop(t *testing.T) {
 	// Verify channel holds first sample without blocking.
 	s1 := <-outCh
 	equal(t, s1.Module, "panicker")
+}
+
+type fakeHistoryStore struct {
+	mu      sync.Mutex
+	batches int
+	series  map[string][]monitoring.MetricPoint
+}
+
+func newFakeHistoryStore() *fakeHistoryStore {
+	return &fakeHistoryStore{
+		series: make(map[string][]monitoring.MetricPoint),
+	}
+}
+
+func (f *fakeHistoryStore) RecordBatch(ts time.Time, metrics map[string]float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.batches++
+	sec := ts.UTC().Unix()
+	for k, v := range metrics {
+		f.series[k] = append(f.series[k], monitoring.MetricPoint{Timestamp: sec, Value: v})
+	}
+}
+
+func (f *fakeHistoryStore) Query(series string, from, to time.Time) []monitoring.MetricPoint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pts := f.series[series]
+	out := make([]monitoring.MetricPoint, 0, len(pts))
+	for _, pt := range pts {
+		if !from.IsZero() && pt.Timestamp < from.UTC().Unix() {
+			continue
+		}
+		if !to.IsZero() && pt.Timestamp > to.UTC().Unix() {
+			continue
+		}
+		out = append(out, pt)
+	}
+	return out
+}
+
+func (f *fakeHistoryStore) BatchCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.batches
+}
+
+// @satisfies TST-075 PRJ-017 DES-137 REQ-108 REQ-109 REQ-110 REQ-111
+func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("records valid batch with two-decimal rounding and single UTC timestamp", func(t *testing.T) {
+		hist := newFakeHistoryStore()
+		mod := monitoring.NewResourcesModule(monitoring.ResourcesModuleOptions{
+			Sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+				return monitoring.ResourceReading{
+					CPUUsagePercent:   42.346,
+					MemoryUsedPercent: 67.894,
+				}, nil
+			},
+			History: hist,
+			Now:     func() time.Time { return fixedNow },
+		})
+
+		equal(t, mod.Name(), monitoring.ResourcesModuleName)
+		if !mod.Enabled(monitoring.DefaultConfig()) {
+			t.Fatal("expected resources module enabled by default")
+		}
+		if mod.Interval(monitoring.DefaultConfig()) != 10*time.Second {
+			t.Fatalf("expected default 10s interval, got %v", mod.Interval(monitoring.DefaultConfig()))
+		}
+
+		sample := mod.Probe(context.Background())
+		equal(t, sample.Module, monitoring.ResourcesModuleName)
+		equal(t, sample.Key, monitoring.ResourcesSampleKey)
+		equal(t, sample.State, monitoring.StateRunning)
+		equal(t, sample.Error, "")
+		if !sample.Healthy {
+			t.Fatal("expected healthy resources sample")
+		}
+		if !sample.SkipAlerting {
+			t.Fatal("expected SkipAlerting=true for telemetry-only resources sample")
+		}
+		equal(t, sample.Detail, "cpu: 42.35%, memory: 67.89%")
+		if sample.Metrics[monitoring.SeriesCPUUsagePercent] != 42.35 {
+			t.Fatalf("cpu metric=%v, want 42.35", sample.Metrics[monitoring.SeriesCPUUsagePercent])
+		}
+		if sample.Metrics[monitoring.SeriesMemoryUsedPercent] != 67.89 {
+			t.Fatalf("memory metric=%v, want 67.89", sample.Metrics[monitoring.SeriesMemoryUsedPercent])
+		}
+
+		if hist.BatchCount() != 1 {
+			t.Fatalf("expected 1 RecordBatch call, got %d", hist.BatchCount())
+		}
+		cpuPts := hist.Query(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
+		memPts := hist.Query(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+		if len(cpuPts) != 1 || len(memPts) != 1 {
+			t.Fatalf("expected 1 point per series, got cpu=%v mem=%v", cpuPts, memPts)
+		}
+		if cpuPts[0].Timestamp != fixedNow.Unix() || memPts[0].Timestamp != fixedNow.Unix() {
+			t.Fatalf("expected shared UTC timestamp %d, got cpu=%d mem=%d", fixedNow.Unix(), cpuPts[0].Timestamp, memPts[0].Timestamp)
+		}
+		if cpuPts[0].Value != 42.35 || memPts[0].Value != 67.89 {
+			t.Fatalf("unexpected stored values cpu=%v mem=%v", cpuPts[0].Value, memPts[0].Value)
+		}
+	})
+
+	t.Run("clamps percentages to [0, 100]", func(t *testing.T) {
+		hist := newFakeHistoryStore()
+		mod := monitoring.NewResourcesModule(monitoring.ResourcesModuleOptions{
+			Sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+				return monitoring.ResourceReading{
+					CPUUsagePercent:   -12.5,
+					MemoryUsedPercent: 145.678,
+				}, nil
+			},
+			History: hist,
+			Now:     func() time.Time { return fixedNow },
+		})
+
+		sample := mod.Probe(context.Background())
+		if !sample.Healthy {
+			t.Fatalf("expected healthy sample after clamping, got error %q", sample.Error)
+		}
+		if sample.Metrics[monitoring.SeriesCPUUsagePercent] != 0 || sample.Metrics[monitoring.SeriesMemoryUsedPercent] != 100 {
+			t.Fatalf("expected clamped 0 and 100, got %+v", sample.Metrics)
+		}
+		if hist.BatchCount() != 1 {
+			t.Fatalf("expected 1 batch stored, got %d", hist.BatchCount())
+		}
+	})
+
+	t.Run("records probe error without writing history on failure, nil sampler, cancel, or non-finite values", func(t *testing.T) {
+		errorCases := []struct {
+			name    string
+			sampler monitoring.ResourceSampler
+			cancel  bool
+			wantErr string
+		}{
+			{
+				name:    "nil sampler",
+				sampler: nil,
+				wantErr: "sampler not configured",
+			},
+			{
+				name: "sampler error",
+				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+					return monitoring.ResourceReading{}, errors.New("procfs read failed")
+				},
+				wantErr: "procfs read failed",
+			},
+			{
+				name: "canceled context",
+				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+					return monitoring.ResourceReading{CPUUsagePercent: 10, MemoryUsedPercent: 20}, nil
+				},
+				cancel:  true,
+				wantErr: "canceled",
+			},
+			{
+				name: "NaN cpu",
+				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+					return monitoring.ResourceReading{CPUUsagePercent: math.NaN(), MemoryUsedPercent: 20}, nil
+				},
+				wantErr: "non-finite",
+			},
+			{
+				name: "Inf memory",
+				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+					return monitoring.ResourceReading{CPUUsagePercent: 20, MemoryUsedPercent: math.Inf(1)}, nil
+				},
+				wantErr: "non-finite",
+			},
+		}
+
+		for _, tc := range errorCases {
+			t.Run(tc.name, func(t *testing.T) {
+				hist := newFakeHistoryStore()
+				mod := monitoring.NewResourcesModule(monitoring.ResourcesModuleOptions{
+					Sampler: tc.sampler,
+					History: hist,
+					Now:     func() time.Time { return fixedNow },
+				})
+				ctx := context.Background()
+				if tc.cancel {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					cancel()
+				}
+				sample := mod.Probe(ctx)
+				if sample.Healthy {
+					t.Fatal("expected unhealthy error sample")
+				}
+				if !sample.SkipAlerting {
+					t.Fatal("expected SkipAlerting=true on resources error sample")
+				}
+				equal(t, sample.State, monitoring.StateUnknown)
+				contains(t, sample.Error, tc.wantErr)
+				if hist.BatchCount() != 0 {
+					t.Fatalf("expected 0 history writes on error, got %d", hist.BatchCount())
+				}
+			})
+		}
+	})
+}
+
+// @satisfies TST-075 PRJ-017 DES-137 DES-138 DES-139 REQ-107 REQ-108 REQ-109 REQ-110 REQ-111
+func TestMonitoringRunnerAlertingSuppressionAndIndependentScheduling(t *testing.T) {
+	hist := newFakeHistoryStore()
+	var slowCount atomic.Int32
+	var fastCount atomic.Int32
+	var tickSec atomic.Int64
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	nowFn := func() time.Time {
+		return baseTime.Add(time.Duration(tickSec.Add(1)) * time.Second)
+	}
+
+	reg := monitoring.NewRegistry()
+	reg.Register(stubModule{
+		name:    "slow_alertable",
+		enabled: true,
+		probeFn: func(ctx context.Context) monitoring.Sample {
+			slowCount.Add(1)
+			return monitoring.Sample{
+				Module:  "slow_alertable",
+				Key:     "slow:key",
+				Healthy: true,
+				State:   monitoring.StateRunning,
+				Detail:  "ok",
+			}
+		},
+	})
+	reg.Register(monitoring.NewResourcesModule(monitoring.ResourcesModuleOptions{
+		Sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+			n := fastCount.Add(1)
+			return monitoring.ResourceReading{
+				CPUUsagePercent:   float64(10 + n),
+				MemoryUsedPercent: float64(50 + n),
+			}, nil
+		},
+		History: hist,
+		Now:     nowFn,
+	}))
+
+	outCh := make(chan monitoring.Sample, 32)
+	runner := monitoring.NewRunner(monitoring.RunnerOptions{
+		Registry: reg,
+		Config: monitoring.Config{
+			PollInterval:      500 * time.Millisecond,
+			SystemctlEnabled:  true,
+			ResourcesEnabled:  true,
+			ResourcesInterval: 40 * time.Millisecond,
+			ProbeTimeout:      200 * time.Millisecond,
+		},
+		Output:  outCh,
+		History: hist,
+		Now:     nowFn,
+	})
+
+	// Nil-history runner returns empty non-nil slice.
+	nilHistRunner := monitoring.NewRunner(monitoring.RunnerOptions{})
+	if pts := nilHistRunner.History(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{}); pts == nil || len(pts) != 0 {
+		t.Fatalf("expected non-nil empty slice when history is nil, got %#v", pts)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+
+	// Wait until fast resources module has executed at least 4 times while slow module ran only once.
+	deadline := time.Now().Add(2 * time.Second)
+	for fastCount.Load() < 4 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if fastCount.Load() < 4 {
+		cancel()
+		<-done
+		t.Fatalf("expected resources module to tick independently >=4 times, got %d", fastCount.Load())
+	}
+	if slowCount.Load() != 1 {
+		cancel()
+		<-done
+		t.Fatalf("expected slow module (500ms) to run only once during fast ticks, got %d", slowCount.Load())
+	}
+
+	// Verify alerting channel NEVER received any resources sample.
+	closeCheck:
+	for {
+		select {
+		case s := <-outCh:
+			if s.Module == monitoring.ResourcesModuleName {
+				cancel()
+				<-done
+				t.Fatalf("telemetry-only resources sample leaked into alerting channel: %+v", s)
+			}
+		default:
+			break closeCheck
+		}
+	}
+
+	// Verify Snapshot and Runner.History expose latest metrics and stored series.
+	snap := runner.Snapshot()
+	if snap.ResourcesIntervalSec != 1 {
+		t.Fatalf("expected ResourcesIntervalSec=1 for sub-second test interval, got %d", snap.ResourcesIntervalSec)
+	}
+	var foundRes bool
+	for _, m := range snap.Modules {
+		if m.Name == monitoring.ResourcesModuleName {
+			foundRes = true
+			if !m.Enabled || m.LastSample == nil || m.LastSample.Metrics == nil {
+				t.Fatalf("expected populated resources status snapshot, got %+v", m)
+			}
+			if _, ok := m.LastSample.Metrics[monitoring.SeriesCPUUsagePercent]; !ok {
+				t.Fatalf("missing cpu metric in snapshot: %+v", m.LastSample.Metrics)
+			}
+			if _, ok := m.LastSample.Metrics[monitoring.SeriesMemoryUsedPercent]; !ok {
+				t.Fatalf("missing memory metric in snapshot: %+v", m.LastSample.Metrics)
+			}
+		}
+	}
+	if !foundRes {
+		t.Fatalf("resources module missing from snapshot: %+v", snap.Modules)
+	}
+	if cpuHist := runner.History(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{}); len(cpuHist) < 4 {
+		t.Fatalf("expected >=4 cpu history points, got %d", len(cpuHist))
+	}
+
+	// Live UpdateConfig disables resources module and stops further ticks.
+	runner.UpdateConfig(monitoring.Config{
+		PollInterval:      500 * time.Millisecond,
+		SystemctlEnabled:  true,
+		ResourcesEnabled:  false,
+		ResourcesInterval: 40 * time.Millisecond,
+		ProbeTimeout:      200 * time.Millisecond,
+	})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var disabled bool
+		for _, m := range runner.Snapshot().Modules {
+			if m.Name == monitoring.ResourcesModuleName && !m.Enabled {
+				disabled = true
+			}
+		}
+		if disabled {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	countAfterDisable := fastCount.Load()
+	time.Sleep(110 * time.Millisecond)
+	if fastCount.Load() != countAfterDisable {
+		cancel()
+		<-done
+		t.Fatalf("expected resources ticks to stop when disabled; before=%d after=%d", countAfterDisable, fastCount.Load())
+	}
+
+	// Re-enable live with updated interval and verify probes resume immediately.
+	runner.UpdateConfig(monitoring.Config{
+		PollInterval:      500 * time.Millisecond,
+		SystemctlEnabled:  true,
+		ResourcesEnabled:  true,
+		ResourcesInterval: 30 * time.Millisecond,
+		ProbeTimeout:      200 * time.Millisecond,
+	})
+	deadline = time.Now().Add(2 * time.Second)
+	for fastCount.Load() < countAfterDisable+2 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if fastCount.Load() < countAfterDisable+2 {
+		cancel()
+		<-done
+		t.Fatalf("expected resources module to resume ticking after live re-enable; before=%d after=%d", countAfterDisable, fastCount.Load())
+	}
+
+	cancel()
+	<-done
 }

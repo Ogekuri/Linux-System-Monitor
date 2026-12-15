@@ -1266,3 +1266,263 @@ func TestSupervisorDatabaseLifecycleReloadAndCorruptBoot(t *testing.T) {
 		t.Fatalf("expected SIGTERM final flush to persist 66.0, got %+v", finalPts)
 	}
 }
+
+// @satisfies TST-076 PRJ-017 DES-139 REQ-108 REQ-109 REQ-110 REQ-111
+func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
+	// Part A: Real procfs differential sampling via dedicated sysinfo.Collector isolated from REST polling,
+	// historical range queries, alerting suppression, live SIGHUP reload, and persistence across SIGTERM.
+	workDir := t.TempDir()
+	procDir := syntheticProc(t)
+	dbPath := filepath.Join(workDir, "state", "monitoring.db.gz")
+
+	var pushoverCalls atomic.Int32
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushoverCalls.Add(1)
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushSrv.Close()
+
+	// Advancing deterministic clock: every Now() call moves forward by 10s so each probe writes a distinct UTC timestamp.
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		curTime = curTime.Add(10 * time.Second)
+		return curTime
+	}
+
+	baseCfg := service.Config{
+		PIDFile:         filepath.Join(workDir, "resources-e2e.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 5 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:      10 * time.Second,
+			SystemctlEnabled:  false,
+			ResourcesEnabled:  true,
+			ResourcesInterval: 50 * time.Millisecond,
+			ProbeTimeout:      time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			Cooldown:                0,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			PushoverToken:           "tok-res-test",
+			PushoverUser:            "usr-res-test",
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          dbPath,
+			SaveInterval:  time.Hour,
+			RetentionDays: 30,
+		},
+	}
+
+	var cfgMu sync.Mutex
+	reloadCfg := baseCfg
+	sigCh := make(chan os.Signal, 8)
+	ready := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Version:            "0.2.0",
+		Config:             baseCfg,
+		ProcRoot:           procDir,
+		Stdout:             &outBuf,
+		Stderr:             &logBuf,
+		Signals:            sigCh,
+		Now:                nowFn,
+		PushoverEndpoint:   pushSrv.URL,
+		PushoverHTTPClient: pushSrv.Client(),
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return reloadCfg, nil
+		},
+		OnReady: func(s *service.Supervisor) { ready <- s },
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	s := <-ready
+
+	// Wait for initial resources sample (syntheticProc starts at CPU 35.0% and RAM 75.0%).
+	waitUntil(t, 2*time.Second, func() bool {
+		return len(s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})) >= 1
+	}, "initial resources sample recorded in storage.Store")
+
+	// Update /proc/stat (+60 user, +20 system, +20 idle => 80% differential CPU) and /proc/meminfo (50% RAM).
+	// Interleave REST s.SystemMetrics() calls to verify the dedicated monitoring collector is completely isolated.
+	write(t, filepath.Join(procDir, "stat"), "cpu  160 0 70 870 0 0 0 0 0 0\n")
+	write(t, filepath.Join(procDir, "meminfo"), "MemTotal:       1000000 kB\nMemFree:         200000 kB\nMemAvailable:    500000 kB\nSwapTotal:       500000 kB\nSwapFree:        400000 kB\n")
+	if _, err := s.SystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for resources module to capture the differential 80% CPU / 50% RAM sample.
+	waitUntil(t, 2*time.Second, func() bool {
+		cpuPts := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
+		memPts := s.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+		for i := range cpuPts {
+			if i < len(memPts) && cpuPts[i].Value == 80 && memPts[i].Value == 50 {
+				return true
+			}
+		}
+		return false
+	}, "differential 80% CPU and 50% memory sample captured independently of REST polling")
+
+	// Verify MonitoringHistory range query and shared timestamps across both series.
+	allCPU := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
+	allMEM := s.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+	if len(allCPU) < 2 || len(allCPU) != len(allMEM) {
+		t.Fatalf("expected matching >=2 points in cpu and memory series, got cpu=%d mem=%d", len(allCPU), len(allMEM))
+	}
+	for i := range allCPU {
+		if allCPU[i].Timestamp != allMEM[i].Timestamp {
+			t.Fatalf("timestamp mismatch at index %d: cpu=%d mem=%d", i, allCPU[i].Timestamp, allMEM[i].Timestamp)
+		}
+	}
+	lastTS := time.Unix(allCPU[len(allCPU)-1].Timestamp, 0).UTC()
+	ranged := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, lastTS, lastTS)
+	if len(ranged) != 1 || ranged[0].Timestamp != allCPU[len(allCPU)-1].Timestamp {
+		t.Fatalf("expected exact 1-point range query at %v, got %+v", lastTS, ranged)
+	}
+
+	// Verify MonitoringStatus exposes resources module and AlertingStatus has zero resources alerts.
+	monSnap := s.MonitoringStatus()
+	var resStatus *monitoring.ModuleStatus
+	for i := range monSnap.Modules {
+		if monSnap.Modules[i].Name == monitoring.ResourcesModuleName {
+			resStatus = &monSnap.Modules[i]
+			break
+		}
+	}
+	if resStatus == nil || !resStatus.Enabled || resStatus.LastSample == nil {
+		t.Fatalf("expected enabled resources status with LastSample, got %+v", monSnap.Modules)
+	}
+	if _, ok := resStatus.LastSample.Metrics[monitoring.SeriesCPUUsagePercent]; !ok {
+		t.Fatalf("missing cpu metric in MonitoringStatus: %+v", resStatus.LastSample.Metrics)
+	}
+	if pushoverCalls.Load() != 0 {
+		t.Fatalf("expected 0 alerting dispatches for telemetry-only resources module, got %d", pushoverCalls.Load())
+	}
+	if len(s.AlertingStatus().Alerts) != 0 {
+		t.Fatalf("expected 0 alerting keys from resources telemetry, got %+v", s.AlertingStatus().Alerts)
+	}
+
+	// Verify live SIGHUP toggles resources-enabled=false and updates resources-interval-sec.
+	cfgMu.Lock()
+	reloadCfg = baseCfg
+	reloadCfg.Monitoring.ResourcesEnabled = false
+	reloadCfg.Monitoring.ResourcesInterval = 120 * time.Second
+	cfgMu.Unlock()
+
+	sigCh <- syscall.SIGHUP
+	waitUntil(t, 3*time.Second, func() bool {
+		if s.AppStatus().ReloadCount != 1 {
+			return false
+		}
+		snap := s.MonitoringStatus()
+		for _, m := range snap.Modules {
+			if m.Name == monitoring.ResourcesModuleName {
+				return !m.Enabled && snap.ResourcesIntervalSec == 120 && m.IntervalSec == 120
+			}
+		}
+		return false
+	}, "SIGHUP disable and interval update for resources module")
+
+	// Confirm 4 canonical workers remain intact in Threads().
+	if len(s.Threads()) != 4 {
+		t.Fatalf("expected exactly 4 canonical workers in Threads(), got %d", len(s.Threads()))
+	}
+
+	// Capture count before shutdown, then send SIGTERM and verify persisted database on disk matches.
+	preStopCPU := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
+	preStopMEM := s.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK on SIGTERM, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM shutdown")
+	}
+
+	diskStore := storage.NewStore(storage.StoreOptions{
+		Config: storage.Config{Path: dbPath, SaveInterval: time.Minute, RetentionDays: 30},
+		Now:    func() time.Time { return lastTS },
+	})
+	if err := diskStore.Load(); err != nil {
+		t.Fatalf("reload persisted database failed: %v", err)
+	}
+	diskCPU := diskStore.Query(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
+	diskMEM := diskStore.Query(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+	if len(diskCPU) != len(preStopCPU) || len(diskMEM) != len(preStopMEM) {
+		t.Fatalf("persisted point mismatch: disk=(%d,%d) memory=(%d,%d)", len(diskCPU), len(diskMEM), len(preStopCPU), len(preStopMEM))
+	}
+
+	// Part B: Failing ResourceSampler records probe error without crashing, without storing invalid points, and without alerting.
+	errDir := t.TempDir()
+	errCfg := baseCfg
+	errCfg.PIDFile = filepath.Join(errDir, "res-err.pid")
+	errCfg.Database.Path = filepath.Join(errDir, "err.db.gz")
+	errSigCh := make(chan os.Signal, 4)
+	errReady := make(chan *service.Supervisor, 1)
+	var errOut, errLog syncBuffer
+
+	errSup := service.NewSupervisor(service.Options{
+		Version:  "0.2.0",
+		Config:   errCfg,
+		ProcRoot: procDir,
+		Stdout:   &errOut,
+		Stderr:   &errLog,
+		Signals:  errSigCh,
+		ResourceSampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+			return monitoring.ResourceReading{}, errors.New("synthetic procfs failure")
+		},
+		PushoverEndpoint:   pushSrv.URL,
+		PushoverHTTPClient: pushSrv.Client(),
+		OnReady:            func(s *service.Supervisor) { errReady <- s },
+	})
+	errExit := make(chan int, 1)
+	go func() { errExit <- errSup.Run() }()
+	es := <-errReady
+
+	waitUntil(t, 2*time.Second, func() bool {
+		for _, m := range es.MonitoringStatus().Modules {
+			if m.Name == monitoring.ResourcesModuleName && m.ErrorCount >= 1 && strings.Contains(m.LastError, "synthetic procfs failure") {
+				return true
+			}
+		}
+		return false
+	}, "resources probe error recorded in MonitoringStatus")
+
+	if pts := es.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{}); len(pts) != 0 {
+		t.Fatalf("expected 0 stored cpu points on sampler failure, got %+v", pts)
+	}
+	if pushoverCalls.Load() != 0 {
+		t.Fatalf("expected 0 alerting dispatches on resources probe failure, got %d", pushoverCalls.Load())
+	}
+
+	errSigCh <- syscall.SIGTERM
+	select {
+	case code := <-errExit:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK after resources error test, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for errSup SIGTERM exit")
+	}
+}

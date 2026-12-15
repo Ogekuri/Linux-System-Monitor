@@ -120,14 +120,34 @@ Application_Configuration - Current configuration
 │   │   ├──────────┼─────────┤
 │   │   │ Default  │ 15      │
 │   │   ╰──────────┴─────────╯
-│   └── systemctl-enabled = "yes" (default)
-│       ╭─────┬───────╮
-│       │ Sel │ Value │
-│       ╞═════╪═══════╡
-│       │ [*] │ "yes" │
-│       ├─────┼───────┤
-│       │ [ ] │ "no"  │
-│       ╰─────┴───────╯
+│   ├── systemctl-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── resources-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   └── resources-interval-sec = 10 (default)
+│       ╭──────────┬─────────╮
+│       │ Property │ Value   │
+│       ╞══════════╪═════════╡
+│       │ Type     │ Integer │
+│       ├──────────┼─────────┤
+│       │ Range    │ 1..3600 │
+│       ├──────────┼─────────┤
+│       │ Current  │ 10      │
+│       ├──────────┼─────────┤
+│       │ Default  │ 10      │
+│       ╰──────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   ├── enabled = "yes" (default)
 │   │   ╭─────┬───────╮

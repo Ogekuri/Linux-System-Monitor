@@ -74,6 +74,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-014**: MUST provide a modular monitoring framework inside the supervised `monitoring` worker with a pluggable `systemctl` system-state monitoring module.
 - **PRJ-015**: MUST provide an alerting engine inside the supervised `alerting` worker with hysteresis, anti-flood controls, and parallel Pushover and Web Push notification delivery.
 - **PRJ-016**: MUST provide an in-memory monitoring time-series database with periodic configurable disk persistence, boot reload, and automatic retention purging.
+- **PRJ-017**: MUST provide a pluggable CPU and memory load monitoring module inside `THR:main#monitoring` capturing periodic samples with configurable cadence and storing historical time-series values.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -275,6 +276,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-134**: MUST store named time-series samples in timestamp-sorted slices protected by `sync.RWMutex`, serving range queries via binary search and returning cloned slices.
 - **DES-135**: MUST persist database snapshots outside the in-memory lock via a versioned gzip-JSON envelope written atomically to a same-directory temporary file with `0600` permissions, `fsync`, and rename.
 - **DES-136**: MUST run the periodic database save and retention purge loop as a supervisor-managed background goroutine while keeping `Supervisor.Threads()` restricted to the four canonical supervised workers.
+- **DES-137**: MUST implement the pluggable `resources` CPU and memory monitoring module under `src/monitoring/` using Go standard library only via injectable sampler and history-store interfaces.
+- **DES-138**: MUST extend `monitoring.Runner` with optional per-module `ScheduledModule` cadence scheduling so modules with independent intervals tick accurately and reschedule live on `SIGHUP` without adding extra worker threads.
+- **DES-139**: MUST wire `ResourcesModule` in `src/service/supervisor.go` with a dedicated `sysinfo.Collector` isolated from REST polling and a `storage.Store` history adapter, suppressing alerting channel dispatch for telemetry-only samples.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -409,6 +413,11 @@ Options:
 - **REQ-104**: MUST periodically save dirty database changes to disk every `save-interval-sec` seconds, skipping disk writes when unmodified and logging errors without crashing the service.
 - **REQ-105**: MUST update `database:save-interval-sec` and `database:retention-days` live on `SIGHUP`, keeping the active `database:path` with a warning log until restart when the path changes.
 - **REQ-106**: MUST stop workers before halting the database sync loop and flush a final purged snapshot to disk on graceful shutdown (`SIGTERM`/`SIGINT`) and soft restart (`SIGUSR1`).
+- **REQ-107**: MUST define in section `monitoring` parameters `resources-enabled` (Selection `yes`/`no`, default `yes`) and `resources-interval-sec` (Integer `1..3600`, default `10`).
+- **REQ-108**: MUST sample aggregate CPU utilization percentage and RAM utilization percentage (`0..100`, two decimals) on each `resources` probe cycle using dedicated differential `/proc/stat` and `/proc/meminfo` readings.
+- **REQ-109**: MUST store each successful `resources` sample atomically in the monitoring database under canonical series `cpu.usage_percent` and `memory.used_percent` sharing one UTC timestamp.
+- **REQ-110**: MUST expose latest `resources` probe status and metric values in `monitoring.Runner.Snapshot()` and provide thread-safe historical range-query access through `monitoring.Runner.History(...)` and `Supervisor.MonitoringHistory(...)`.
+- **REQ-111**: MUST record a probe error without storing invalid metrics or crashing when resource sampling fails, and propagate `monitoring:resources-enabled` and `monitoring:resources-interval-sec` live on `SIGHUP`.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -482,3 +491,6 @@ Options:
 - **TST-071**: MUST verify `CTN-022`, `DES-133`, `DES-134`, `DES-135`, `REQ-101`, `REQ-103`, and `REQ-104` via unit tests covering recording, binary-search queries, gzip-JSON atomic round-trip, `0600` permissions, retention purging, dirty-skip, and `-race` concurrency.
 - **TST-072**: MUST verify `REQ-102` via unit and supervisor tests covering clean startup on missing database file and startup error without corrupt-file modification on malformed database files.
 - **TST-073**: MUST verify `DES-136`, `REQ-104`, `REQ-105`, and `REQ-106` via supervisor lifecycle tests covering boot reload, periodic flush, live `SIGHUP` database reload, `SIGTERM` final flush, `SIGUSR1` flush/restart, and four-worker `Threads()` preservation.
+- **TST-074**: MUST verify `REQ-107` via CLI tests checking `--get`, `--set`, `--unset`, `--print`, `--info`, bounds validation (`1..3600`, `yes`/`no`), `LoadServiceConfig`, and updated golden configuration trees.
+- **TST-075**: MUST verify `DES-137`, `DES-138`, `REQ-108`, `REQ-109`, and `REQ-111` via `tests/monitoring_test.go` covering stdlib-only isolation, clamping, batch storage, error handling, alerting suppression, and independent per-module scheduling.
+- **TST-076**: MUST verify `DES-139` and `REQ-108` through `REQ-111` via supervisor end-to-end tests covering dedicated differential CPU/memory capture into `storage.Store`, historical queries, live `SIGHUP` cadence/toggle reload, and disk persistence across shutdown.
