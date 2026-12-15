@@ -320,9 +320,9 @@ func NewSupervisor(opts Options) *Supervisor {
 
 // Run starts the service, reloads the monitoring database, supervises the single TCP entry point and all four workers, handles OS signals, and returns the exit code.
 // @brief Execute the supervised service lifecycle until terminated.
-// @details Acquires the PID lock, reloads the persisted database, binds one shared TCP listener, launches all four workers plus background database sync, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
+// @details Acquires the PID lock, reloads the persisted database, binds one shared TCP listener, launches all four workers plus background database sync, emits lifecycle notifications, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
 // @return ExitOK (0) on graceful shutdown, ExitHardRestart (75) on SIGUSR2, or ExitError (1) on startup failure or forced abort.
-// @satisfies PRJ-010 PRJ-016 DES-110 DES-111 DES-112 DES-119 DES-136 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067 REQ-102 REQ-104 REQ-105 REQ-106
+// @satisfies PRJ-010 PRJ-016 PRJ-019 DES-110 DES-111 DES-112 DES-119 DES-136 DES-144 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067 REQ-102 REQ-104 REQ-105 REQ-106 REQ-118
 func (s *Supervisor) Run() int {
 	s.mu.Lock()
 	cfg := s.cfg
@@ -370,6 +370,7 @@ func (s *Supervisor) Run() int {
 		return ExitError
 	}
 	s.printListeningURL(s.ListenAddress())
+	s.notifyLifecycleAsync(alerting.EventStartup, "started")
 
 	sigCh := s.opts.Signals
 	if sigCh == nil {
@@ -1297,7 +1298,7 @@ func (s *Supervisor) abortAll() {
 }
 
 // @brief Reload configuration on SIGHUP and rebind the single shared listener with rollback on bind failure.
-// @satisfies DES-119 REQ-063 REQ-064
+// @satisfies PRJ-019 DES-119 DES-144 REQ-063 REQ-064 REQ-119
 func (s *Supervisor) handleReload() {
 	logger := s.getLogger()
 	logger.Info("received SIGHUP: reloading configuration")
@@ -1373,6 +1374,7 @@ func (s *Supervisor) handleReload() {
 		s.updateDispatchWorkerDetails(actualAddr)
 		s.applyRuntimeSubconfigs(newCfg)
 		s.printListeningURL(actualAddr)
+		s.notifyLifecycleAsync(alerting.EventReload, "configuration reloaded")
 		logger.Info("configuration reload completed (listen=http://%s)", actualAddr)
 		return
 	}
@@ -1390,6 +1392,7 @@ func (s *Supervisor) handleReload() {
 	s.mu.Unlock()
 
 	s.applyRuntimeSubconfigs(newCfg)
+	s.notifyLifecycleAsync(alerting.EventReload, "configuration reloaded")
 	logger.Info("configuration reload completed (listen=%s)", s.ListenAddress())
 }
 
@@ -1453,10 +1456,98 @@ func (s *Supervisor) handleSoftRestart() {
 	logger.Info("soft restart complete (pid=%d listen=%s)", os.Getpid(), s.ListenAddress())
 }
 
-// @brief Perform graceful shutdown on SIGTERM/SIGINT, aborting immediately on a second SIGTERM.
-// @satisfies REQ-063 REQ-066
+// @brief Format non-secret runtime metadata for service lifecycle notifications.
+// @satisfies CTN-020 DES-144 REQ-118 REQ-119 REQ-120
+func (s *Supervisor) lifecycleDetail(action string) string {
+	status := s.AppStatus()
+	listen := status.ListenAddress
+	if listen == "" {
+		listen = "unbound"
+	}
+	return fmt.Sprintf("Service %s (program=%s, version=%s, pid=%d, listen=http://%s)",
+		action, status.Program, status.Version, status.PID, listen)
+}
+
+// @brief Return the alerting worker completion channel and whether THR:main#alerting is currently running.
+// @satisfies DES-144 REQ-120
+func (s *Supervisor) alertingWorkerRunningDone() (<-chan struct{}, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	slot := s.workers[WorkerAlerting]
+	if slot == nil || slot.snapshot.State != StateRunning || slot.done == nil || s.alertEngine == nil {
+		return nil, false
+	}
+	return slot.done, true
+}
+
+// @brief Queue a non-blocking lifecycle notification when THR:main#alerting is running.
+// @satisfies PRJ-019 DES-144 REQ-118 REQ-119
+func (s *Supervisor) notifyLifecycleAsync(eventType, action string) {
+	if _, ok := s.alertingWorkerRunningDone(); !ok {
+		return
+	}
+	s.alertEngine.EnqueueLifecycle(eventType, s.lifecycleDetail(action))
+}
+
+// @brief Compute the bounded timeout for synchronous shutdown notification delivery.
+// @satisfies DES-144 REQ-120
+func shutdownNotifyTimeout(shutdownTimeout time.Duration) time.Duration {
+	half := shutdownTimeout / 2
+	if half < 500*time.Millisecond {
+		half = 500 * time.Millisecond
+	}
+	if half > 5*time.Second {
+		half = 5 * time.Second
+	}
+	return half
+}
+
+// @brief Perform graceful shutdown on SIGTERM/SIGINT, emitting a bounded shutdown notification before stopping workers and aborting immediately on a second signal.
+// @satisfies PRJ-019 DES-144 REQ-063 REQ-066 REQ-120
 func (s *Supervisor) handleGracefulShutdown(sigCh chan os.Signal) int {
 	timeout := s.currentConfig().ShutdownTimeout
+
+	if workerDone, ok := s.alertingWorkerRunningDone(); ok {
+		notifyTimeout := shutdownNotifyTimeout(timeout)
+		notifyCtx, cancelNotify := context.WithTimeout(context.Background(), notifyTimeout)
+		notifyDone := make(chan struct{})
+		detail := s.lifecycleDetail("shutting down")
+		go func() {
+			defer close(notifyDone)
+			_ = s.alertEngine.EnqueueLifecycleWait(notifyCtx, alerting.EventShutdown, detail)
+		}()
+
+		aborted := false
+	notifyWait:
+		for {
+			select {
+			case <-notifyDone:
+				break notifyWait
+			case <-workerDone:
+				cancelNotify()
+				<-notifyDone
+				break notifyWait
+			case sig, ok := <-sigCh:
+				if !ok {
+					<-notifyDone
+					break notifyWait
+				}
+				if sig == syscall.SIGTERM || sig == syscall.SIGINT {
+					s.getLogger().Warning("received second %v during shutdown: forcing immediate abort", sig)
+					cancelNotify()
+					s.abortAll()
+					<-notifyDone
+					aborted = true
+					break notifyWait
+				}
+			}
+		}
+		cancelNotify()
+		if aborted {
+			return ExitError
+		}
+	}
+
 	done := make(chan struct{})
 	go func() {
 		s.stopAll(timeout, StateStopping)

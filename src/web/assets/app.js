@@ -439,6 +439,10 @@
     }
   }
 
+  /**
+   * @brief Emit deduplicated browser foreground fallback notifications for alert and service lifecycle events.
+   * @satisfies REQ-098 REQ-122
+   */
   function maybeEmitForegroundFallback(events) {
     if (!Array.isArray(events) || events.length === 0) {
       initialEventsSeeded = true;
@@ -466,11 +470,21 @@
         const first = seenEventKeys.values().next().value;
         seenEventKeys.delete(first);
       }
-      if (canNotify && (ev.type === "firing" || ev.type === "resolved" || ev.type === "repeat")) {
+      const isLifecycle =
+        ev.type === "startup" || ev.type === "reload" || ev.type === "shutdown";
+      const isNotifiableType =
+        ev.type === "firing" ||
+        ev.type === "resolved" ||
+        ev.type === "repeat" ||
+        isLifecycle;
+      if (canNotify && isNotifiableType) {
+        const tag = isLifecycle
+          ? "systemmonitor:" + (ev.key || "service:lifecycle") + ":" + ev.type
+          : "systemmonitor:" + (ev.key || "alert");
         try {
           new Notification("Linux System Monitor: " + String(ev.type || "alert").toUpperCase(), {
             body: (ev.key || "system") + " — " + (ev.detail || ev.sample_state || "state changed"),
-            tag: "systemmonitor:" + (ev.key || "alert"),
+            tag: tag,
             icon: "/icons/icon-192x192.png",
           });
         } catch {

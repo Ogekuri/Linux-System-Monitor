@@ -76,6 +76,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-016**: MUST provide an in-memory monitoring time-series database with periodic configurable disk persistence, boot reload, and automatic retention purging.
 - **PRJ-017**: MUST provide a pluggable CPU and memory load monitoring module inside `THR:main#monitoring` capturing periodic samples with configurable cadence and storing historical time-series values.
 - **PRJ-018**: MUST expose historical CPU and memory utilization over REST with time-bucket aggregation and render an interactive, hover-inspectable, zoomable histogram with selectable time windows in the embedded Web UI.
+- **PRJ-019**: MUST send service lifecycle notifications on startup, configuration reload, and graceful shutdown through the configured Pushover and Web Push alerting channels.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -283,6 +284,8 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-140**: MUST extend `web.StatusProvider` in `src/web/rest_server.go` with `MonitoringHistory` and isolate bucketed time-series aggregation and query validation in `src/web/history.go` using Go standard library packages only (`CTN-014`).
 - **DES-141**: MUST render the CPU and memory history histogram inside embedded `src/web/assets/` using pure vanilla JavaScript and inline SVG with zero external URLs or libraries (`CTN-016`).
 - **DES-142**: MUST style the history histogram card, controls, tooltip, and selection brush using theme-aware CSS custom properties, responsive breakpoints, zero overflow, and 44px tap targets while preserving existing DOM IDs (`DES-126`).
+- **DES-143**: MUST extend `src/alerting/` with lifecycle event constants, `Engine.NotifyLifecycle`, and an internal buffered lifecycle queue processed inside `THR:main#alerting` reusing parallel Pushover and Web Push dispatch, fault isolation, pruning, and secret redaction.
+- **DES-144**: MUST wire supervisor lifecycle hooks in `src/service/supervisor.go` for non-blocking startup and `SIGHUP` reload notifications and a bounded, second-signal-abortable synchronous `SIGTERM`/`SIGINT` shutdown notification before `stopAll`, skipping failed paths, `SIGUSR1`, and `SIGUSR2`.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -428,6 +431,11 @@ Options:
 - **REQ-115**: MUST provide selectable time-window controls (`1h`, `2h`, `6h`, `24h`, `3d`, `7d`) that reset active zoom, update `aria-pressed`, fetch `/api/v1/monitoring/history?window=<selected>` immediately, and throttle background refreshes when unzoomed.
 - **REQ-116**: MUST support mouse-hover and tap inspection over the histogram highlighting the active bucket and crosshair while showing a bounded tooltip with timestamp range, CPU/memory `avg`, `min–max`, and sample count.
 - **REQ-117**: MUST support zooming via drag-brush selection, pointer-centered mouse-wheel zoom, and `+`/`−`/reset controls (including double-click reset), re-querying `/api/v1/monitoring/history?from=...&to=...&buckets=...` and pausing automatic window overwrites while zoomed.
+- **REQ-118**: MUST emit a `startup` lifecycle notification after `Supervisor.Run` binds the shared listener and starts all four workers, containing only non-secret runtime metadata (program, version, PID, and listen address).
+- **REQ-119**: MUST emit a `reload` lifecycle notification on `SIGHUP` only after configuration validation, optional listener rebind, and `applyRuntimeSubconfigs` succeed, dispatching with the newly reloaded alerting settings.
+- **REQ-120**: MUST emit a `shutdown` lifecycle notification on `SIGTERM` or `SIGINT` before stopping workers, bounded by `min(5s, max(500ms, shutdownTimeout/2))` and canceled immediately on a second termination signal without blocking graceful exit.
+- **REQ-121**: MUST honor `alerting:enabled`, bypass hysteresis, cooldown, hourly caps, and `Alerts` entries, clamp Pushover priority `<=0`, use `normal` Web Push urgency with distinct tags, record `recent_events`, and redact secrets (`CTN-020`).
+- **REQ-122**: MUST extend embedded Web UI foreground fallback notifications in `src/web/assets/app.js` additively to emit deduplicated browser notifications for `startup`, `reload`, and `shutdown` events alongside `firing`, `resolved`, and `repeat`.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -507,3 +515,5 @@ Options:
 - **TST-077**: MUST verify `DES-140`, `REQ-112`, `REQ-113`, and `CTN-020` in `tests/web_test.go` covering all preset windows, Unix/RFC3339 bounds, bucket aggregation accuracy, empty buckets, 400 validation errors, CORS/`no-store` headers, and zero secret exposure.
 - **TST-078**: MUST verify end-to-end `Supervisor` through `THR:main#tcp-entrypoint` and `THR:main#rest-server` `GET /api/v1/monitoring/history` queries (preset and zoomed `from`/`to`) against real `storage.Store` data in `tests/service_test.go`.
 - **TST-079**: MUST verify `DES-141`, `DES-142`, `REQ-114` through `REQ-117`, `CTN-016`, and `CTN-020` via `node tests/web_ui_test.js` covering SVG histogram, empty state, window buttons, hover tooltip, zoom/reset flows, zoom-safe polling, CSS, and legacy DOM IDs.
+- **TST-080**: MUST verify `DES-143` and `REQ-121` in `tests/alerting_test.go` covering `startup`/`reload`/`shutdown` parallel dispatch, priority clamping, `normal` Web Push urgency and tags, cap/hysteresis bypass, disabled/unconfigured handling, fault isolation, and redaction.
+- **TST-081**: MUST verify `DES-144`, `REQ-118` through `REQ-120`, and `REQ-122` in `tests/service_test.go` and `tests/web_ui_test.js` covering startup, valid/failed `SIGHUP`, bounded/aborted `SIGTERM` shutdown, `SIGUSR2` exit `75`, and UI fallback deduplication.

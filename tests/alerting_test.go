@@ -827,3 +827,266 @@ func TestAlertingParallelPushoverAndWebPushFaultIsolationAndPruning(t *testing.T
 		t.Fatalf("expected 410 subscription to be pruned automatically, remaining=%d", store.SubscriberCount())
 	}
 }
+
+// @satisfies TST-080 PRJ-019 CTN-020 DES-143 REQ-118 REQ-119 REQ-120 REQ-121
+func TestAlertingNotifyLifecycle(t *testing.T) {
+	const (
+		tok = "tok-lifecycle-secret-123"
+		usr = "usr-lifecycle-secret-456"
+	)
+
+	type wpRecord struct {
+		urgency string
+		payload alerting.WebPushPayload
+	}
+
+	var (
+		mu             sync.Mutex
+		pushoverForms  []url.Values
+		wpRecords      []wpRecord
+		pushoverStatus = http.StatusOK
+		webPushStatus  = http.StatusCreated
+	)
+
+	pushoverSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(body))
+		mu.Lock()
+		code := pushoverStatus
+		pushoverForms = append(pushoverForms, vals)
+		mu.Unlock()
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			_, _ = fmt.Fprintf(w, `{"status":0,"errors":["pushover fail %s %s"]}`, tok, usr)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushoverSrv.Close()
+
+	store, err := alerting.NewWebPushStore(filepath.Join(t.TempDir(), "webpush-lifecycle.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var uaPriv *ecdh.PrivateKey
+	var uaAuth []byte
+	webPushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		urgency := r.Header.Get("Urgency")
+		mu.Lock()
+		code := webPushStatus
+		mu.Unlock()
+		if code >= 200 && code < 300 {
+			decrypted := decryptAES128GCM(t, uaPriv, uaAuth, body)
+			var p alerting.WebPushPayload
+			if uErr := json.Unmarshal(decrypted, &p); uErr != nil {
+				t.Errorf("unmarshal decrypted lifecycle payload: %v", uErr)
+			}
+			mu.Lock()
+			wpRecords = append(wpRecords, wpRecord{urgency: urgency, payload: p})
+			mu.Unlock()
+		}
+		w.WriteHeader(code)
+	}))
+	defer webPushSrv.Close()
+
+	var sub alerting.WebPushSubscription
+	uaPriv, uaAuth, sub = makeTestSubscriber(t, webPushSrv.URL+"/lifecycle-sub")
+	if _, err := store.Subscribe(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := newFakeClock(time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC))
+	logs := &alertingLogCapture{}
+	baseCfg := alerting.Config{
+		Enabled:                 true,
+		FailThreshold:           1,
+		RecoveryThreshold:       1,
+		Cooldown:                5 * time.Minute,
+		RepeatInterval:          0,
+		MaxNotificationsPerHour: 1,
+		PushoverToken:           tok,
+		PushoverUser:            usr,
+		PushoverPriority:        2, // Must be clamped to 0 for lifecycle notifications.
+		WebPushEnabled:          true,
+		WebPushSubject:          alerting.DefaultWebPushSubject,
+	}
+
+	engine := alerting.NewEngine(alerting.EngineOptions{
+		Config:        baseCfg,
+		Client:        alerting.NewPushoverClient(pushoverSrv.URL, pushoverSrv.Client()),
+		WebPushClient: alerting.NewWebPushClient(webPushSrv.Client()),
+		WebPushStore:  store,
+		Hostname:      "node-life",
+		Now:           clk.Now,
+		Logger:        logs,
+	})
+
+	// 1) Startup notification via NotifyLifecycle with priority 2 clamped to 0, zero Alerts entries, and normal Web Push urgency.
+	engine.NotifyLifecycle(context.Background(), alerting.EventStartup, "Service started (program=systemmonitor, version=0.2.0, pid=42, listen=http://127.0.0.1:8080)")
+
+	mu.Lock()
+	if len(pushoverForms) != 1 {
+		t.Fatalf("expected 1 pushover startup form, got %d", len(pushoverForms))
+	}
+	startForm := pushoverForms[0]
+	if len(wpRecords) != 1 {
+		t.Fatalf("expected 1 webpush startup record, got %d", len(wpRecords))
+	}
+	startWP := wpRecords[0]
+	mu.Unlock()
+
+	equal(t, startForm.Get("token"), tok)
+	equal(t, startForm.Get("user"), usr)
+	equal(t, startForm.Get("priority"), "0")
+	equal(t, startForm.Get("retry"), "")
+	equal(t, startForm.Get("expire"), "")
+	contains(t, startForm.Get("title"), "[STARTUP]", "node-life", alerting.LifecycleKey)
+	contains(t, startForm.Get("message"), "Event: startup", "pid=42")
+
+	equal(t, startWP.urgency, "normal")
+	equal(t, startWP.payload.EventType, alerting.EventStartup)
+	equal(t, startWP.payload.Key, alerting.LifecycleKey)
+	equal(t, startWP.payload.Tag, "systemmonitor:service:lifecycle:startup")
+
+	snap := engine.Snapshot()
+	if len(snap.Alerts) != 0 {
+		t.Fatalf("lifecycle notification must not create Alerts entries, got %+v", snap.Alerts)
+	}
+	if snap.NotificationsLastHour != 0 {
+		t.Fatalf("expected 0 NotificationsLastHour after lifecycle startup, got %d", snap.NotificationsLastHour)
+	}
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	if len(snap.RecentEvents) != 1 {
+		t.Fatalf("expected 1 recent event, got %d", len(snap.RecentEvents))
+	}
+	equal(t, snap.RecentEvents[0].Key, alerting.LifecycleKey)
+	equal(t, snap.RecentEvents[0].Module, alerting.LifecycleModule)
+	equal(t, snap.RecentEvents[0].Type, alerting.EventStartup)
+	equal(t, snap.RecentEvents[0].Channels, "pushover,webpush")
+
+	// 2) Saturate hourly alert budget (max=1) with a real monitoring alert, then verify reload and shutdown bypass cap & hysteresis.
+	clk.Advance(time.Second)
+	engine.ProcessSample(context.Background(), sampleDegraded())
+	snap = engine.Snapshot()
+	if snap.NotificationsLastHour != 1 || len(snap.Alerts) != 1 {
+		t.Fatalf("expected 1 hourly notification and 1 alert key, got hourly=%d alerts=%d", snap.NotificationsLastHour, len(snap.Alerts))
+	}
+
+	// Set negative Pushover priority (-2) and confirm it is preserved without upward clamping.
+	negCfg := baseCfg
+	negCfg.PushoverPriority = -2
+	engine.UpdateConfig(negCfg)
+
+	// Exercise Engine.Run loop with EnqueueLifecycle (reload) and EnqueueLifecycleWait (shutdown).
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		engine.Run(runCtx, nil)
+	}()
+
+	clk.Advance(time.Second)
+	if !engine.EnqueueLifecycle(alerting.EventReload, "Service configuration reloaded") {
+		t.Fatal("EnqueueLifecycle(reload) returned false")
+	}
+	clk.Advance(time.Second)
+	if !engine.EnqueueLifecycleWait(context.Background(), alerting.EventShutdown, "Service shutting down") {
+		t.Fatal("EnqueueLifecycleWait(shutdown) returned false")
+	}
+	cancelRun()
+	<-runDone
+
+	mu.Lock()
+	// 1 startup + 1 firing alert + 1 reload + 1 shutdown = 4 Pushover deliveries.
+	if len(pushoverForms) != 4 {
+		t.Fatalf("expected 4 pushover forms, got %d", len(pushoverForms))
+	}
+	reloadForm := pushoverForms[2]
+	shutdownForm := pushoverForms[3]
+	if len(wpRecords) != 4 {
+		t.Fatalf("expected 4 webpush records, got %d", len(wpRecords))
+	}
+	reloadWP := wpRecords[2]
+	shutdownWP := wpRecords[3]
+	mu.Unlock()
+
+	equal(t, reloadForm.Get("priority"), "-2")
+	contains(t, reloadForm.Get("title"), "[RELOAD]", alerting.LifecycleKey)
+	equal(t, shutdownForm.Get("priority"), "-2")
+	contains(t, shutdownForm.Get("title"), "[SHUTDOWN]", alerting.LifecycleKey)
+
+	equal(t, reloadWP.urgency, "normal")
+	equal(t, reloadWP.payload.Tag, "systemmonitor:service:lifecycle:reload")
+	equal(t, shutdownWP.urgency, "normal")
+	equal(t, shutdownWP.payload.Tag, "systemmonitor:service:lifecycle:shutdown")
+
+	snap = engine.Snapshot()
+	if snap.NotificationsLastHour != 1 {
+		t.Fatalf("lifecycle events must not consume hourly alert budget, got %d", snap.NotificationsLastHour)
+	}
+	if len(snap.Alerts) != 1 {
+		t.Fatalf("expected only 1 monitoring alert key, got %+v", snap.Alerts)
+	}
+
+	// 3) Alerting disabled suppresses lifecycle notifications completely (no HTTP calls, no new events).
+	disCfg := baseCfg
+	disCfg.Enabled = false
+	engine.UpdateConfig(disCfg)
+	eventsBefore := len(engine.Snapshot().RecentEvents)
+	engine.NotifyLifecycle(context.Background(), alerting.EventStartup, "should not send")
+	mu.Lock()
+	if len(pushoverForms) != 4 || len(wpRecords) != 4 {
+		t.Fatalf("disabled alerting must suppress lifecycle notifications, got pushover=%d webpush=%d", len(pushoverForms), len(wpRecords))
+	}
+	mu.Unlock()
+	if len(engine.Snapshot().RecentEvents) != eventsBefore {
+		t.Fatalf("disabled alerting must not record lifecycle events: before=%d after=%d", eventsBefore, len(engine.Snapshot().RecentEvents))
+	}
+
+	// 4) Unconfigured (enabled=true, no Pushover creds, webpush disabled) records DeliverySkipped.
+	unconfCfg := baseCfg
+	unconfCfg.PushoverToken = ""
+	unconfCfg.PushoverUser = ""
+	unconfCfg.WebPushEnabled = false
+	engine.UpdateConfig(unconfCfg)
+	clk.Advance(time.Second)
+	engine.NotifyLifecycle(context.Background(), alerting.EventReload, "no channels configured")
+	snap = engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySkipped)
+	equal(t, snap.RecentEvents[0].Key, alerting.LifecycleKey)
+	equal(t, snap.RecentEvents[0].Type, alerting.EventReload)
+	equal(t, snap.RecentEvents[0].DeliveryStatus, alerting.DeliverySkipped)
+
+	// 5) Fault isolation + secret redaction (Pushover 500 echoing secrets while Web Push succeeds; secret in detail scrubbed).
+	engine.UpdateConfig(baseCfg)
+	mu.Lock()
+	pushoverStatus = http.StatusInternalServerError
+	mu.Unlock()
+	clk.Advance(time.Second)
+	engine.NotifyLifecycle(context.Background(), alerting.EventReload, "detail with leaked "+tok)
+	snap = engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	equal(t, snap.RecentEvents[0].Channels, "webpush")
+	contains(t, snap.LastDeliveryError, "[REDACTED]")
+	contains(t, snap.RecentEvents[0].Detail, "[REDACTED]")
+	if strings.Contains(snap.LastDeliveryError, tok) || strings.Contains(snap.LastDeliveryError, usr) ||
+		strings.Contains(snap.RecentEvents[0].Detail, tok) || strings.Contains(logs.Joined(), tok) || strings.Contains(logs.Joined(), usr) {
+		t.Fatalf("secret leaked in lifecycle event or logs: err=%q detail=%q logs=%q", snap.LastDeliveryError, snap.RecentEvents[0].Detail, logs.Joined())
+	}
+
+	// 6) Web Push 410 Gone prunes subscription while Pushover succeeds.
+	mu.Lock()
+	pushoverStatus = http.StatusOK
+	webPushStatus = http.StatusGone
+	mu.Unlock()
+	clk.Advance(time.Second)
+	engine.NotifyLifecycle(context.Background(), alerting.EventShutdown, "pruning test")
+	snap = engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	equal(t, snap.RecentEvents[0].Channels, "pushover")
+	if snap.WebPushSubscribers != 0 || store.SubscriberCount() != 0 {
+		t.Fatalf("expected 410 subscription pruned, snap=%d store=%d", snap.WebPushSubscribers, store.SubscriberCount())
+	}
+}

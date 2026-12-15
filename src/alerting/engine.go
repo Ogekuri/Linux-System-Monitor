@@ -34,12 +34,23 @@ const (
 )
 
 // Alert event type constants recorded in the bounded recent-events ring buffer.
-// @brief Enumerate alert notification event types.
-// @satisfies DES-122 REQ-081 REQ-082 REQ-083
+// @brief Enumerate alert and service lifecycle notification event types.
+// @satisfies DES-122 DES-143 REQ-081 REQ-082 REQ-083 REQ-118 REQ-119 REQ-120 REQ-121
 const (
 	EventFiring   = "firing"
 	EventRepeat   = "repeat"
 	EventResolved = "resolved"
+	EventStartup  = "startup"
+	EventReload   = "reload"
+	EventShutdown = "shutdown"
+)
+
+// Lifecycle notification key and module identifiers.
+// @brief Identify service lifecycle notification events in recent_events and Web Push payloads.
+// @satisfies DES-143 REQ-118 REQ-119 REQ-120 REQ-121
+const (
+	LifecycleKey    = "service:lifecycle"
+	LifecycleModule = "service"
 )
 
 const (
@@ -49,6 +60,7 @@ const (
 	defaultRepeatInterval          = 3600 * time.Second
 	defaultMaxNotificationsPerHour = 20
 	defaultEventRingCapacity       = 50
+	defaultLifecycleQueueCapacity  = 16
 	deliveryTimeout                = 10 * time.Second
 )
 
@@ -231,16 +243,24 @@ type keyState struct {
 	lastNotifiedAt        time.Time
 }
 
+type lifecycleRequest struct {
+	eventType string
+	detail    string
+	ctx       context.Context
+	done      chan struct{}
+}
+
 // Engine evaluates monitoring samples with hysteresis and anti-flood rules and delivers Pushover and Web Push notifications in parallel.
-// @brief Execute alert state evaluation and parallel Pushover + Web Push delivery inside THR:main#alerting.
+// @brief Execute alert state evaluation, lifecycle notification dispatch, and parallel Pushover + Web Push delivery inside THR:main#alerting.
 // @details Thread-safe; supports live SIGHUP configuration updates and exposes credential-free snapshots and Web Push subscription management.
-// @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-122 DES-123 DES-127 DES-128 DES-129 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087 REQ-091 REQ-092 REQ-093 REQ-094
+// @satisfies PRJ-015 PRJ-019 CTN-018 CTN-020 CTN-021 DES-122 DES-123 DES-127 DES-128 DES-129 DES-143 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087 REQ-091 REQ-092 REQ-093 REQ-094 REQ-118 REQ-119 REQ-120 REQ-121
 type Engine struct {
 	client        *PushoverClient
 	webPushClient *WebPushClient
 	hostname      string
 	now           func() time.Time
 	eventCap      int
+	lifecycleCh   chan lifecycleRequest
 
 	mu                 sync.RWMutex
 	cfg                Config
@@ -307,6 +327,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		hostname:      host,
 		now:           nowFn,
 		eventCap:      capEvents,
+		lifecycleCh:   make(chan lifecycleRequest, defaultLifecycleQueueCapacity),
 		cfg:           normCfg,
 		webPushStore:  wpStore,
 		logger:        opts.Logger,
@@ -447,17 +468,19 @@ func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapsho
 	return removed, e.WebPushConfig(), err
 }
 
-// Run consumes monitoring samples from samples until ctx is canceled or the channel closes.
+// Run consumes monitoring samples from samples and queued lifecycle notifications until ctx is canceled or samples closes.
 // @brief Run the supervised alerting consumer loop inside THR:main#alerting.
-// @details Processes each sample sequentially with hysteresis, anti-flood controls, and Pushover delivery.
+// @details Processes monitoring samples with hysteresis/anti-flood controls and service lifecycle notifications sequentially via parallel Pushover and Web Push delivery.
 // @param ctx Cancellation context owned by the supervisor.
 // @param samples Read-only channel carrying monitoring.Sample values from THR:main#monitoring.
-// @satisfies PRJ-015 DES-122 DES-125 REQ-081 REQ-085 REQ-087
+// @satisfies PRJ-015 PRJ-019 DES-122 DES-125 DES-143 REQ-081 REQ-085 REQ-087 REQ-118 REQ-119 REQ-120 REQ-121
 func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case req := <-e.lifecycleCh:
+			e.handleLifecycleRequest(ctx, req)
 		case sample, ok := <-samples:
 			if !ok {
 				return
@@ -467,11 +490,174 @@ func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample) {
 	}
 }
 
+// EnqueueLifecycle queues a service lifecycle notification non-blockingly for dispatch inside THR:main#alerting.
+// @brief Enqueue an asynchronous startup, reload, or shutdown lifecycle notification.
+// @details Non-blocking send onto the internal buffered lifecycle queue; drops with a warning log if the queue is full.
+// @param eventType Lifecycle event type (EventStartup, EventReload, or EventShutdown).
+// @param detail Non-secret human-readable runtime metadata describing the lifecycle transition.
+// @return True when the request was enqueued; false when dropped or eventType is invalid.
+// @satisfies PRJ-019 DES-143 REQ-118 REQ-119
+func (e *Engine) EnqueueLifecycle(eventType, detail string) bool {
+	if !isLifecycleEvent(eventType) || e.lifecycleCh == nil {
+		return false
+	}
+	req := lifecycleRequest{
+		eventType: eventType,
+		detail:    detail,
+	}
+	select {
+	case e.lifecycleCh <- req:
+		return true
+	default:
+		e.mu.RLock()
+		logger := e.logger
+		e.mu.RUnlock()
+		emitLog(logger, "warning", "alerting lifecycle queue full; dropped %s notification", eventType)
+		return false
+	}
+}
+
+// EnqueueLifecycleWait queues a service lifecycle notification into THR:main#alerting and waits until dispatch finishes or ctx expires.
+// @brief Enqueue a bounded synchronous lifecycle notification processed inside THR:main#alerting.
+// @details Respects ctx cancellation both while enqueueing and while awaiting outbound Pushover and Web Push delivery.
+// @param ctx Context bounding queue wait and outbound notification delivery.
+// @param eventType Lifecycle event type (EventStartup, EventReload, or EventShutdown).
+// @param detail Non-secret human-readable runtime metadata describing the lifecycle transition.
+// @return True when delivery completed before ctx expired; false on cancellation, timeout, or invalid eventType.
+// @satisfies PRJ-019 DES-143 REQ-120
+func (e *Engine) EnqueueLifecycleWait(ctx context.Context, eventType, detail string) bool {
+	if !isLifecycleEvent(eventType) || e.lifecycleCh == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	done := make(chan struct{})
+	req := lifecycleRequest{
+		eventType: eventType,
+		detail:    detail,
+		ctx:       ctx,
+		done:      done,
+	}
+	select {
+	case e.lifecycleCh <- req:
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// @brief Execute one queued lifecycle notification inside THR:main#alerting while honoring both worker and caller cancellation.
+// @satisfies DES-143 REQ-118 REQ-119 REQ-120
+func (e *Engine) handleLifecycleRequest(workerCtx context.Context, req lifecycleRequest) {
+	if req.done != nil {
+		defer close(req.done)
+	}
+	if req.ctx != nil && req.ctx.Err() != nil {
+		return
+	}
+	dispatchCtx := workerCtx
+	if req.ctx != nil {
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithCancel(req.ctx)
+		stop := context.AfterFunc(workerCtx, cancel)
+		defer func() {
+			stop()
+			cancel()
+		}()
+	}
+	e.NotifyLifecycle(dispatchCtx, req.eventType, req.detail)
+}
+
+// NotifyLifecycle dispatches a service lifecycle notification (startup, reload, or shutdown) via configured Pushover and Web Push channels.
+// @brief Dispatch one service lifecycle notification bypassing hysteresis, cooldown, hourly rate caps, and AlertKeySnapshot state.
+// @details Honors alerting:enabled, clamps Pushover priority to <= 0, uses Web Push normal urgency with distinct per-event tags, records recent_events, and redacts all secrets.
+// @param ctx Context bounding outbound Pushover and Web Push HTTP calls.
+// @param eventType Lifecycle event type (EventStartup, EventReload, or EventShutdown).
+// @param detail Non-secret human-readable runtime metadata describing the lifecycle transition.
+// @satisfies PRJ-019 CTN-020 DES-143 REQ-118 REQ-119 REQ-120 REQ-121
+func (e *Engine) NotifyLifecycle(ctx context.Context, eventType, detail string) {
+	if !isLifecycleEvent(eventType) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ts := e.now().UTC()
+
+	e.mu.Lock()
+	cfg := e.cfg
+	logger := e.logger
+	if !cfg.Enabled {
+		e.mu.Unlock()
+		return
+	}
+
+	pushoverReady := cfg.PushoverConfigured()
+	var wpSubs []WebPushSubscription
+	if cfg.WebPushEnabled && e.webPushStore != nil {
+		wpSubs = e.webPushStore.Subscriptions()
+	}
+	webPushReady := cfg.WebPushEnabled && e.webPushStore != nil && len(wpSubs) > 0
+
+	secrets := collectAlertingSecrets(cfg, e.webPushStore, wpSubs)
+	cleanDetail := RedactSecretList(strings.TrimSpace(detail), secrets...)
+
+	if !pushoverReady && !webPushReady {
+		reason := "pushover credentials not configured and no web push subscribers"
+		e.recordEventLocked(Event{
+			Timestamp:      ts.Format(time.RFC3339),
+			Key:            LifecycleKey,
+			Module:         LifecycleModule,
+			Type:           eventType,
+			SampleState:    eventType,
+			DeliveryStatus: DeliverySkipped,
+			Reason:         reason,
+			Detail:         cleanDetail,
+		})
+		e.lastDeliveryStatus = DeliverySkipped
+		e.lastDeliveryAt = ts
+		e.mu.Unlock()
+		emitLog(logger, "warning", "alerting skipped lifecycle %s for key=%s: %s", eventType, LifecycleKey, reason)
+		return
+	}
+
+	priority := clampLifecyclePriority(cfg.PushoverPriority)
+	msg := e.formatLifecycleMessage(eventType, cleanDetail, priority, ts)
+	toSend := &pendingNotification{
+		key:           LifecycleKey,
+		module:        LifecycleModule,
+		eventType:     eventType,
+		sampleState:   eventType,
+		detail:        cleanDetail,
+		tag:           "systemmonitor:" + LifecycleKey + ":" + eventType,
+		lifecycle:     true,
+		cfg:           cfg,
+		ts:            ts,
+		msg:           msg,
+		pushoverReady: pushoverReady,
+		webPushReady:  webPushReady,
+		webPushStore:  e.webPushStore,
+		webPushSubs:   wpSubs,
+	}
+	e.mu.Unlock()
+
+	e.deliverNotification(ctx, toSend)
+}
+
 type pendingNotification struct {
 	key           string
 	module        string
 	eventType     string
-	sample        monitoring.Sample
+	sampleState   string
+	detail        string
+	tag           string
+	lifecycle     bool
 	cfg           Config
 	ts            time.Time
 	msg           PushoverMessage
@@ -645,7 +831,10 @@ func (e *Engine) planNotificationLocked(
 		key:           st.key,
 		module:        st.module,
 		eventType:     eventType,
-		sample:        sample,
+		sampleState:   sample.State,
+		detail:        sampleDetail(sample),
+		tag:           "systemmonitor:" + st.key,
+		lifecycle:     false,
 		cfg:           cfg,
 		ts:            ts,
 		msg:           msg,
@@ -657,7 +846,7 @@ func (e *Engine) planNotificationLocked(
 }
 
 // @brief Perform parallel outbound Pushover and Web Push delivery outside the mutex with fault isolation and secret redaction.
-// @satisfies CTN-020 DES-123 DES-128 DES-129 REQ-084 REQ-085 REQ-086 REQ-094
+// @satisfies CTN-020 DES-123 DES-128 DES-129 DES-143 REQ-084 REQ-085 REQ-086 REQ-094 REQ-121
 func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification) {
 	sendCtx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 	defer cancel()
@@ -685,10 +874,10 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 			payload := WebPushPayload{
 				Title:     p.msg.Title,
 				Body:      p.msg.Message,
-				Tag:       "systemmonitor:" + p.key,
+				Tag:       p.tag,
 				EventType: p.eventType,
 				Key:       p.key,
-				State:     p.sample.State,
+				State:     p.sampleState,
 				Timestamp: p.ts.UTC().Format(time.RFC3339),
 				URL:       "/",
 			}
@@ -718,13 +907,7 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 		}
 	}
 
-	secrets := []string{p.cfg.PushoverToken, p.cfg.PushoverUser}
-	if p.webPushStore != nil {
-		secrets = append(secrets, p.webPushStore.Secrets()...)
-	}
-	for _, sub := range p.webPushSubs {
-		secrets = append(secrets, sub.Keys.Auth, sub.Keys.P256DH)
-	}
+	secrets := collectAlertingSecrets(p.cfg, p.webPushStore, p.webPushSubs)
 
 	pushoverOK := p.pushoverReady && pushoverErr == nil
 	webPushOK := p.webPushReady && webPushSent > 0
@@ -755,18 +938,17 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 
 	e.mu.Lock()
 	logger := e.logger
-	st := e.ensureKeyLocked(p.key, p.module)
 	if !pushoverOK && !webPushOK {
 		e.recordEventLocked(Event{
 			Timestamp:      p.ts.Format(time.RFC3339),
 			Key:            p.key,
 			Module:         p.module,
 			Type:           p.eventType,
-			SampleState:    p.sample.State,
+			SampleState:    p.sampleState,
 			DeliveryStatus: DeliveryFailed,
 			Channels:       strings.Join(attemptedChannels, ","),
 			Reason:         sanitizedErr,
-			Detail:         sampleDetail(p.sample),
+			Detail:         p.detail,
 		})
 		e.lastDeliveryStatus = DeliveryFailed
 		e.lastDeliveryAt = p.ts
@@ -779,13 +961,16 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 		return
 	}
 
-	e.pruneSentLocked(p.ts)
-	e.sentTimestamps = append(e.sentTimestamps, p.ts)
-	st.lastNotifiedAt = p.ts
-	if p.eventType == EventFiring || p.eventType == EventRepeat {
-		st.notifiedFiring = true
-		if p.eventType == EventFiring {
-			st.lastFiringNotifiedAt = p.ts
+	if !p.lifecycle {
+		st := e.ensureKeyLocked(p.key, p.module)
+		e.pruneSentLocked(p.ts)
+		e.sentTimestamps = append(e.sentTimestamps, p.ts)
+		st.lastNotifiedAt = p.ts
+		if p.eventType == EventFiring || p.eventType == EventRepeat {
+			st.notifiedFiring = true
+			if p.eventType == EventFiring {
+				st.lastFiringNotifiedAt = p.ts
+			}
 		}
 	}
 	e.recordEventLocked(Event{
@@ -793,11 +978,11 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 		Key:            p.key,
 		Module:         p.module,
 		Type:           p.eventType,
-		SampleState:    p.sample.State,
+		SampleState:    p.sampleState,
 		DeliveryStatus: DeliverySent,
 		Channels:       strings.Join(succeededChannels, ","),
 		Reason:         sanitizedErr,
-		Detail:         sampleDetail(p.sample),
+		Detail:         p.detail,
 	})
 	e.lastDeliveryStatus = DeliverySent
 	e.lastDeliveryAt = p.ts
@@ -811,7 +996,7 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 		emitLog(logger, "warning", "alerting notification sent with partial channel errors for key=%s type=%s channels=%s: %s", p.key, p.eventType, strings.Join(succeededChannels, ","), sanitizedErr)
 		return
 	}
-	emitLog(logger, "info", "alerting notification sent for key=%s type=%s state=%s channels=%s", p.key, p.eventType, p.sample.State, strings.Join(succeededChannels, ","))
+	emitLog(logger, "info", "alerting notification sent for key=%s type=%s state=%s channels=%s", p.key, p.eventType, p.sampleState, strings.Join(succeededChannels, ","))
 }
 
 // Snapshot returns a thread-safe, credential-free copy of alerting state and recent events.
@@ -915,6 +1100,55 @@ func (e *Engine) formatMessage(key, eventType string, sample monitoring.Sample, 
 		Priority:  priority,
 		Timestamp: ts,
 	}
+}
+
+// @brief Build a structured lifecycle notification title and message body without credentials.
+// @satisfies CTN-020 DES-143 REQ-118 REQ-119 REQ-120 REQ-121
+func (e *Engine) formatLifecycleMessage(eventType, detail string, priority int, ts time.Time) PushoverMessage {
+	prefix := strings.ToUpper(eventType)
+	title := fmt.Sprintf("[%s] %s (%s)", prefix, e.hostname, LifecycleKey)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Host: %s\nEvent: %s", e.hostname, eventType)
+	if detail != "" {
+		fmt.Fprintf(&b, "\nDetail: %s", detail)
+	}
+	return PushoverMessage{
+		Title:     title,
+		Message:   b.String(),
+		Priority:  priority,
+		Timestamp: ts,
+	}
+}
+
+// @brief Report whether eventType is a recognized service lifecycle notification type.
+// @satisfies DES-143 REQ-121
+func isLifecycleEvent(eventType string) bool {
+	return eventType == EventStartup || eventType == EventReload || eventType == EventShutdown
+}
+
+// @brief Clamp Pushover priority for lifecycle notifications to <= 0 so emergency/high levels are never sent.
+// @satisfies REQ-121
+func clampLifecyclePriority(priority int) int {
+	if priority > 0 {
+		return 0
+	}
+	if priority < -2 {
+		return -2
+	}
+	return priority
+}
+
+// @brief Collect all active Pushover and Web Push secret strings for redaction.
+// @satisfies CTN-020 DES-143 REQ-121
+func collectAlertingSecrets(cfg Config, store *WebPushStore, subs []WebPushSubscription) []string {
+	secrets := []string{cfg.PushoverToken, cfg.PushoverUser}
+	if store != nil {
+		secrets = append(secrets, store.Secrets()...)
+	}
+	for _, sub := range subs {
+		secrets = append(secrets, sub.Keys.Auth, sub.Keys.P256DH)
+	}
+	return secrets
 }
 
 // @brief Ensure a keyState entry exists in deterministic order while holding write lock.

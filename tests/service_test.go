@@ -770,15 +770,26 @@ func TestSupervisorMonitoringAlertingEndToEndAndReload(t *testing.T) {
 	s := <-ready
 
 	// Wait for enter hysteresis (2 degraded samples) to fire one Pushover emergency notification.
-	waitUntil(t, 3*time.Second, func() bool {
+	findFormByTitle := func(substr string) (url.Values, bool) {
 		pushMu.Lock()
 		defer pushMu.Unlock()
-		return len(receivedForms) >= 1
+		for _, f := range receivedForms {
+			if strings.Contains(f.Get("title"), substr) {
+				return f, true
+			}
+		}
+		return nil, false
+	}
+
+	waitUntil(t, 3*time.Second, func() bool {
+		_, ok := findFormByTitle("[ALERT]")
+		return ok
 	}, "firing Pushover notification from THR:main#alerting")
 
-	pushMu.Lock()
-	firingForm := receivedForms[0]
-	pushMu.Unlock()
+	firingForm, ok := findFormByTitle("[ALERT]")
+	if !ok {
+		t.Fatal("missing [ALERT] Pushover form")
+	}
 	equal(t, firingForm.Get("token"), secretToken)
 	equal(t, firingForm.Get("user"), secretUser)
 	equal(t, firingForm.Get("priority"), "2")
@@ -816,14 +827,14 @@ func TestSupervisorMonitoringAlertingEndToEndAndReload(t *testing.T) {
 	// Switch systemctl back to running and wait for recovery notification.
 	degraded.Store(false)
 	waitUntil(t, 3*time.Second, func() bool {
-		pushMu.Lock()
-		defer pushMu.Unlock()
-		return len(receivedForms) >= 2
+		_, ok := findFormByTitle("[RESOLVED]")
+		return ok
 	}, "recovery Pushover notification")
 
-	pushMu.Lock()
-	resolvedForm := receivedForms[1]
-	pushMu.Unlock()
+	resolvedForm, ok := findFormByTitle("[RESOLVED]")
+	if !ok {
+		t.Fatal("missing [RESOLVED] Pushover form")
+	}
 	contains(t, resolvedForm.Get("title"), "[RESOLVED]", "systemctl:system")
 	contains(t, resolvedForm.Get("message"), "running")
 
@@ -1276,9 +1287,15 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 	procDir := syntheticProc(t)
 	dbPath := filepath.Join(workDir, "state", "monitoring.db.gz")
 
-	var pushoverCalls atomic.Int32
+	var nonLifecyclePushoverCalls atomic.Int32
 	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pushoverCalls.Add(1)
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(r.Body)
+		vals, _ := url.ParseQuery(body.String())
+		title := vals.Get("title")
+		if !strings.Contains(title, alerting.LifecycleKey) {
+			nonLifecyclePushoverCalls.Add(1)
+		}
 		_, _ = w.Write([]byte(`{"status":1}`))
 	}))
 	defer pushSrv.Close()
@@ -1414,8 +1431,8 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 	if _, ok := resStatus.LastSample.Metrics[monitoring.SeriesCPUUsagePercent]; !ok {
 		t.Fatalf("missing cpu metric in MonitoringStatus: %+v", resStatus.LastSample.Metrics)
 	}
-	if pushoverCalls.Load() != 0 {
-		t.Fatalf("expected 0 alerting dispatches for telemetry-only resources module, got %d", pushoverCalls.Load())
+	if nonLifecyclePushoverCalls.Load() != 0 {
+		t.Fatalf("expected 0 non-lifecycle alerting dispatches for telemetry-only resources module, got %d", nonLifecyclePushoverCalls.Load())
 	}
 	if len(s.AlertingStatus().Alerts) != 0 {
 		t.Fatalf("expected 0 alerting keys from resources telemetry, got %+v", s.AlertingStatus().Alerts)
@@ -1513,8 +1530,8 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 	if pts := es.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{}); len(pts) != 0 {
 		t.Fatalf("expected 0 stored cpu points on sampler failure, got %+v", pts)
 	}
-	if pushoverCalls.Load() != 0 {
-		t.Fatalf("expected 0 alerting dispatches on resources probe failure, got %d", pushoverCalls.Load())
+	if nonLifecyclePushoverCalls.Load() != 0 {
+		t.Fatalf("expected 0 non-lifecycle alerting dispatches on resources probe failure, got %d", nonLifecyclePushoverCalls.Load())
 	}
 
 	errSigCh <- syscall.SIGTERM
@@ -1691,5 +1708,381 @@ func TestSupervisorMonitoringHistoryEndpointEndToEnd(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for supervisor SIGTERM exit")
+	}
+}
+
+// @satisfies TST-081 PRJ-019 CTN-020 DES-144 REQ-118 REQ-119 REQ-120 REQ-121
+func TestSupervisorLifecycleNotificationsEndToEnd(t *testing.T) {
+	// Part A: Startup, valid SIGHUP reload (with newly reloaded credentials), failed SIGHUP (no notification),
+	// SIGUSR1 (no notification), and graceful SIGTERM shutdown notification.
+	dir := t.TempDir()
+	procDir := syntheticProc(t)
+
+	const (
+		tokV1 = "tok-lifecycle-v1-secret"
+		usrV1 = "usr-lifecycle-v1-secret"
+		tokV2 = "tok-lifecycle-v2-secret"
+		usrV2 = "usr-lifecycle-v2-secret"
+	)
+
+	var (
+		pushMu sync.Mutex
+		forms  []url.Values
+	)
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(r.Body)
+		vals, _ := url.ParseQuery(body.String())
+		pushMu.Lock()
+		forms = append(forms, vals)
+		pushMu.Unlock()
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushSrv.Close()
+
+	baseCfg := service.Config{
+		PIDFile:         filepath.Join(dir, "lifecycle.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 4 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:      time.Hour,
+			SystemctlEnabled:  false,
+			ResourcesEnabled:  false,
+			ResourcesInterval: time.Hour,
+			ProbeTimeout:      time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			Cooldown:                0,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			PushoverToken:           tokV1,
+			PushoverUser:            usrV1,
+			PushoverPriority:        2, // Must be clamped to 0 for lifecycle notifications.
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          filepath.Join(dir, "lifecycle.db.gz"),
+			SaveInterval:  time.Hour,
+			RetentionDays: 30,
+		},
+	}
+
+	var (
+		cfgMu      sync.Mutex
+		reloadCfg  = baseCfg
+		reloadFail bool
+	)
+	sigCh := make(chan os.Signal, 8)
+	readyCh := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Program:            "systemmonitor",
+		Version:            "0.2.0",
+		Config:             baseCfg,
+		ProcRoot:           procDir,
+		Stdout:             &outBuf,
+		Stderr:             &logBuf,
+		Signals:            sigCh,
+		PushoverEndpoint:   pushSrv.URL,
+		PushoverHTTPClient: pushSrv.Client(),
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			if reloadFail {
+				return service.Config{}, errors.New("synthetic config reload error")
+			}
+			return reloadCfg, nil
+		},
+		OnReady: func(s *service.Supervisor) { readyCh <- s },
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	s := <-readyCh
+
+	// 1) Startup notification emitted after startAll succeeds with non-secret metadata and clamped priority.
+	waitUntil(t, 3*time.Second, func() bool {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		return len(forms) >= 1
+	}, "startup lifecycle notification")
+
+	pushMu.Lock()
+	startupForm := forms[0]
+	pushMu.Unlock()
+	equal(t, startupForm.Get("token"), tokV1)
+	equal(t, startupForm.Get("user"), usrV1)
+	equal(t, startupForm.Get("priority"), "0")
+	equal(t, startupForm.Get("retry"), "")
+	contains(t, startupForm.Get("title"), "[STARTUP]", alerting.LifecycleKey)
+	contains(t, startupForm.Get("message"), "program=systemmonitor", "version=0.2.0", "pid=", "listen=http://"+s.ListenAddress())
+	if len(s.AlertingStatus().Alerts) != 0 {
+		t.Fatalf("expected 0 Alerts entries after startup lifecycle notification, got %+v", s.AlertingStatus().Alerts)
+	}
+
+	// 2) Failed SIGHUP reload emits NO notification.
+	cfgMu.Lock()
+	reloadFail = true
+	cfgMu.Unlock()
+	sigCh <- syscall.SIGHUP
+	waitUntil(t, 3*time.Second, func() bool {
+		return strings.Contains(s.AppStatus().LastReloadError, "synthetic config reload error")
+	}, "failed SIGHUP error recorded")
+	time.Sleep(100 * time.Millisecond)
+	pushMu.Lock()
+	countAfterFailedReload := len(forms)
+	pushMu.Unlock()
+	if countAfterFailedReload != 1 {
+		t.Fatalf("expected 1 notification after failed SIGHUP, got %d", countAfterFailedReload)
+	}
+
+	// 3) Valid SIGHUP reload updates credentials and emits reload notification using NEW credentials (tokV2/usrV2).
+	cfgMu.Lock()
+	reloadFail = false
+	reloadCfg = baseCfg
+	reloadCfg.Alerting.PushoverToken = tokV2
+	reloadCfg.Alerting.PushoverUser = usrV2
+	reloadCfg.Alerting.PushoverPriority = -1
+	cfgMu.Unlock()
+	sigCh <- syscall.SIGHUP
+
+	waitUntil(t, 3*time.Second, func() bool {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		return len(forms) >= 2
+	}, "valid SIGHUP reload lifecycle notification")
+
+	pushMu.Lock()
+	reloadForm := forms[1]
+	pushMu.Unlock()
+	equal(t, reloadForm.Get("token"), tokV2)
+	equal(t, reloadForm.Get("user"), usrV2)
+	equal(t, reloadForm.Get("priority"), "-1")
+	contains(t, reloadForm.Get("title"), "[RELOAD]", alerting.LifecycleKey)
+	contains(t, reloadForm.Get("message"), "configuration reloaded")
+
+	// 4) SIGUSR1 soft restart does NOT emit lifecycle notifications.
+	sigCh <- syscall.SIGUSR1
+	waitUntil(t, 3*time.Second, func() bool {
+		if s.AppStatus().SoftRestartCount != 1 {
+			return false
+		}
+		for _, th := range s.Threads() {
+			if th.Restarts < 1 || th.State != service.StateRunning {
+				return false
+			}
+		}
+		return true
+	}, "SIGUSR1 soft restart completion")
+	time.Sleep(100 * time.Millisecond)
+	pushMu.Lock()
+	countAfterSoftRestart := len(forms)
+	pushMu.Unlock()
+	if countAfterSoftRestart != 2 {
+		t.Fatalf("expected 2 notifications after SIGUSR1 soft restart, got %d", countAfterSoftRestart)
+	}
+
+	// 5) Graceful SIGTERM shutdown emits shutdown notification before stopping workers and exits ExitOK (0).
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK on SIGTERM, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for graceful SIGTERM shutdown")
+	}
+
+	pushMu.Lock()
+	if len(forms) != 3 {
+		t.Fatalf("expected 3 notifications after graceful SIGTERM, got %d", len(forms))
+	}
+	shutdownForm := forms[2]
+	pushMu.Unlock()
+	equal(t, shutdownForm.Get("token"), tokV2)
+	equal(t, shutdownForm.Get("user"), usrV2)
+	equal(t, shutdownForm.Get("priority"), "-1")
+	contains(t, shutdownForm.Get("title"), "[SHUTDOWN]", alerting.LifecycleKey)
+	contains(t, shutdownForm.Get("message"), "shutting down")
+
+	// Verify zero secret leakage in logs.
+	logsText := logBuf.String()
+	for _, secret := range []string{tokV1, usrV1, tokV2, usrV2} {
+		if strings.Contains(logsText, secret) {
+			t.Fatalf("secret %q leaked in supervisor logs", secret)
+		}
+	}
+
+	// Part B: Slow/hanging Pushover endpoint on SIGTERM is bounded by min(5s, max(500ms, shutdownTimeout/2)) -> 500ms and exits ExitOK cleanly.
+	blockShutdown := make(chan struct{})
+	shutdownHit := make(chan struct{}, 2)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(r.Body)
+		vals, _ := url.ParseQuery(body.String())
+		if strings.Contains(vals.Get("title"), "[SHUTDOWN]") {
+			select {
+			case shutdownHit <- struct{}{}:
+			default:
+			}
+			select {
+			case <-blockShutdown:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer func() {
+		close(blockShutdown)
+		slowSrv.Close()
+	}()
+
+	slowCfg := baseCfg
+	slowCfg.PIDFile = filepath.Join(dir, "slow-shutdown.pid")
+	slowCfg.Database.Path = filepath.Join(dir, "slow-shutdown.db.gz")
+	slowCfg.ShutdownTimeout = 1 * time.Second // notifyTimeout = 500ms
+	slowSig := make(chan os.Signal, 4)
+	slowReady := make(chan *service.Supervisor, 1)
+	var slowOut, slowLog syncBuffer
+
+	slowSup := service.NewSupervisor(service.Options{
+		Program:            "systemmonitor",
+		Version:            "0.2.0",
+		Config:             slowCfg,
+		ProcRoot:           procDir,
+		Stdout:             &slowOut,
+		Stderr:             &slowLog,
+		Signals:            slowSig,
+		PushoverEndpoint:   slowSrv.URL,
+		PushoverHTTPClient: slowSrv.Client(),
+		OnReady:            func(s *service.Supervisor) { slowReady <- s },
+	})
+	slowExit := make(chan int, 1)
+	go func() { slowExit <- slowSup.Run() }()
+	<-slowReady
+	time.Sleep(50 * time.Millisecond)
+
+	startTerm := time.Now()
+	slowSig <- syscall.SIGTERM
+	select {
+	case code := <-slowExit:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK on slow shutdown, got %d", code)
+		}
+		elapsed := time.Since(startTerm)
+		if elapsed > 2500*time.Millisecond {
+			t.Fatalf("slow shutdown notification was not bounded: took %v", elapsed)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("slow shutdown hung past bounded notification timeout")
+	}
+
+	// Part C: Second SIGTERM during hanging shutdown notification aborts immediately with ExitError (1).
+	abortCfg := baseCfg
+	abortCfg.PIDFile = filepath.Join(dir, "abort-shutdown.pid")
+	abortCfg.Database.Path = filepath.Join(dir, "abort-shutdown.db.gz")
+	abortCfg.ShutdownTimeout = 10 * time.Second // notifyTimeout = 5s if not aborted
+	abortSig := make(chan os.Signal, 4)
+	abortReady := make(chan *service.Supervisor, 1)
+	var abortOut, abortLog syncBuffer
+
+	abortSup := service.NewSupervisor(service.Options{
+		Program:            "systemmonitor",
+		Version:            "0.2.0",
+		Config:             abortCfg,
+		ProcRoot:           procDir,
+		Stdout:             &abortOut,
+		Stderr:             &abortLog,
+		Signals:            abortSig,
+		PushoverEndpoint:   slowSrv.URL,
+		PushoverHTTPClient: slowSrv.Client(),
+		OnReady:            func(s *service.Supervisor) { abortReady <- s },
+	})
+	abortExit := make(chan int, 1)
+	go func() { abortExit <- abortSup.Run() }()
+	<-abortReady
+	time.Sleep(50 * time.Millisecond)
+
+	// Drain any previous shutdownHit token before starting Part C.
+	for len(shutdownHit) > 0 {
+		<-shutdownHit
+	}
+
+	abortSig <- syscall.SIGTERM
+	select {
+	case <-shutdownHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown notification never reached slow server before second SIGTERM")
+	}
+	abortStart := time.Now()
+	abortSig <- syscall.SIGTERM
+	select {
+	case code := <-abortExit:
+		if code != service.ExitError {
+			t.Fatalf("expected ExitError on second SIGTERM abort, got %d", code)
+		}
+		if elapsed := time.Since(abortStart); elapsed > 1500*time.Millisecond {
+			t.Fatalf("second SIGTERM did not abort immediately: took %v", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second-SIGTERM immediate abort")
+	}
+
+	// Part D: SIGUSR2 exits immediately with ExitHardRestart (75) without emitting a shutdown notification.
+	var usr2ShutdownCalls atomic.Int32
+	usr2Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(r.Body)
+		vals, _ := url.ParseQuery(body.String())
+		if strings.Contains(vals.Get("title"), "[SHUTDOWN]") {
+			usr2ShutdownCalls.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer usr2Srv.Close()
+
+	usr2Cfg := baseCfg
+	usr2Cfg.PIDFile = filepath.Join(dir, "usr2.pid")
+	usr2Cfg.Database.Path = filepath.Join(dir, "usr2.db.gz")
+	usr2Sig := make(chan os.Signal, 4)
+	usr2Ready := make(chan *service.Supervisor, 1)
+	var usr2Out, usr2Log syncBuffer
+
+	usr2Sup := service.NewSupervisor(service.Options{
+		Program:            "systemmonitor",
+		Version:            "0.2.0",
+		Config:             usr2Cfg,
+		ProcRoot:           procDir,
+		Stdout:             &usr2Out,
+		Stderr:             &usr2Log,
+		Signals:            usr2Sig,
+		PushoverEndpoint:   usr2Srv.URL,
+		PushoverHTTPClient: usr2Srv.Client(),
+		OnReady:            func(s *service.Supervisor) { usr2Ready <- s },
+	})
+	usr2Exit := make(chan int, 1)
+	go func() { usr2Exit <- usr2Sup.Run() }()
+	<-usr2Ready
+
+	usr2Sig <- syscall.SIGUSR2
+	select {
+	case code := <-usr2Exit:
+		if code != service.ExitHardRestart {
+			t.Fatalf("expected ExitHardRestart (75) on SIGUSR2, got %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SIGUSR2 hard restart exit 75")
+	}
+	if usr2ShutdownCalls.Load() != 0 {
+		t.Fatalf("expected 0 shutdown notifications on SIGUSR2, got %d", usr2ShutdownCalls.Load())
 	}
 }

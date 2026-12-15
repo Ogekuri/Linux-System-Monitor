@@ -11,7 +11,7 @@
 | `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded PWA (`index.html`, `app.js`, `style.css`, `sw.js`, `manifest.webmanifest`, icons) and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
 | `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) including monitoring, bucketed CPU/memory history, alerting, and Web Push subscription management | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/web/history.go`, `src/sysinfo/metrics.go`, `src/monitoring/monitoring.go`, `src/storage/database.go`, `src/alerting/engine.go`, `src/alerting/webpush.go` |
 | `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Execute modular periodic monitoring probes (`systemctl`, `resources`) at independent per-module cadences, record CPU/memory history into `storage.Store`, maintain mutex-protected snapshots, and publish alertable samples non-blockingly to alerting | `startMonitoringWorker`, `monitoring.Runner.Run` | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/monitoring/systemctl.go`, `src/monitoring/resources.go` |
-| `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute parallel Pushover and Web Push HTTPS delivery | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go`, `src/alerting/webpush.go` |
+| `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples and service lifecycle requests, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute parallel Pushover and Web Push HTTPS delivery | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go`, `src/alerting/webpush.go` |
 | `THR:main#storage-sync` | Thread (goroutine) | `PROC:main` | Periodically purge expired records and flush dirty in-memory monitoring database snapshots atomically to disk on `database:save-interval-sec` ticks | `startStorageSync`, `storage.Store.Run` | `src/service/supervisor.go`, `src/storage/database.go` |
 
 ## Execution Units
@@ -95,7 +95,11 @@
           - `startStorageSync(...)`: `Spawn THR:main#storage-sync for periodic database purge and dirty flush` [`src/service/supervisor.go`]
           - `startEntryPointWithListener(...)`: `Spawn THR:main#tcp-entrypoint serving the single TCP listener` [`src/service/supervisor.go`]
         - `printListeningURL(...)`: `Print the bound HTTP application URL to stdout once the shared listener is ready` [`src/service/supervisor.go`]
-        - `handleReload(...)`: `Reload config on SIGHUP, update syslog if changed, propagate monitoring and alerting settings live, and rebind the single shared listener with rollback on bind failure` [`src/service/supervisor.go`]
+        - `notifyLifecycleAsync(...)`: `Enqueue a non-blocking startup notification into THR:main#alerting when running` [`src/service/supervisor.go`]
+          - `alertingWorkerRunningDone(...)`: `Check whether THR:main#alerting is currently running and retrieve its completion channel` [`src/service/supervisor.go`]
+          - `lifecycleDetail(...)`: `Format non-secret program, version, PID, and listening address metadata` [`src/service/supervisor.go`]
+          - `EnqueueLifecycle(...)`: `Push a non-blocking lifecycle request onto Engine.lifecycleCh` [`src/alerting/engine.go`]
+        - `handleReload(...)`: `Reload config on SIGHUP, update syslog if changed, propagate monitoring and alerting settings live, rebind the single shared listener with rollback on bind failure, and enqueue a reload notification` [`src/service/supervisor.go`]
           - `LoadServiceConfig(...)`: `Reload and validate configuration via injected loader` [`src/cli/config.go`]
           - `ListenAddr(...)`: `Compare previous and updated shared bind endpoints` [`src/service/config.go`]
           - `stopEntryPoint(...)`: `Stop the previous entry-point listener when same-port host change requires release before rebind` [`src/service/supervisor.go`]
@@ -107,6 +111,7 @@
             - `UpdateConfig(...)`: `Apply reloaded alerting thresholds, anti-flood limits, and Pushover settings live` [`src/alerting/engine.go`]
             - `UpdateConfig(...)`: `Apply reloaded database save interval and retention period live and immediately enforce retention` [`src/storage/database.go`]
           - `printListeningURL(...)`: `Print the rebound HTTP application URL to stdout after SIGHUP listener rebind` [`src/service/supervisor.go`]
+          - `notifyLifecycleAsync(...)`: `Enqueue a non-blocking reload notification using newly applied alerting settings` [`src/service/supervisor.go`]
         - `handleSoftRestart(...)`: `Drain the entry point, stop all four workers, halt storage sync and flush database, reload config, and relaunch entry point, workers, and storage sync in-process on SIGUSR1` [`src/service/supervisor.go`]
           - `stopAll(...)`: `Drain the shared entry point, concurrently stop all four workers, halt THR:main#storage-sync, and flush a final purged database snapshot` [`src/service/supervisor.go`]
             - `stopEntryPoint(...)`: `Gracefully shut down the single shared entry-point HTTP server` [`src/service/supervisor.go`]
@@ -117,7 +122,11 @@
             - `Save(...)`: `Persist the final gzip-JSON database snapshot atomically to disk` [`src/storage/database.go`]
           - `LoadServiceConfig(...)`: `Reload and validate configuration before worker relaunch` [`src/cli/config.go`]
           - `startAll(...)`: `Rebind shared listener and relaunch all four workers with incremented restart counters (with rollback on failure)` [`src/service/supervisor.go`]
-        - `handleGracefulShutdown(...)`: `Wait for graceful entry-point drain and worker stop on SIGTERM/SIGINT or force immediate abort on second signal` [`src/service/supervisor.go`]
+        - `handleGracefulShutdown(...)`: `Emit a bounded second-signal-abortable shutdown notification before draining the entry point and stopping workers on SIGTERM/SIGINT` [`src/service/supervisor.go`]
+          - `alertingWorkerRunningDone(...)`: `Guard shutdown notification against an inactive alerting worker` [`src/service/supervisor.go`]
+          - `shutdownNotifyTimeout(...)`: `Compute bounded shutdown notification timeout min(5s, max(500ms, shutdownTimeout/2))` [`src/service/supervisor.go`]
+          - `lifecycleDetail(...)`: `Format non-secret shutdown runtime metadata` [`src/service/supervisor.go`]
+          - `EnqueueLifecycleWait(...)`: `Enqueue shutdown notification into THR:main#alerting and wait until completion or context cancellation` [`src/alerting/engine.go`]
           - `stopAll(...)`: `Drain the shared entry point and stop all four workers` [`src/service/supervisor.go`]
           - `abortAll(...)`: `Close the shared listener and cancel all workers immediately without waiting for drain` [`src/service/supervisor.go`]
         - `abortAll(...)`: `Abort the shared listener and all workers immediately on startup failure or SIGUSR2 hard restart` [`src/service/supervisor.go`]
@@ -332,7 +341,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **Entrypoint** — Worker goroutine spawned by `Supervisor.startAlertingWorker` executing `alerting.Engine.Run`.
 
-**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps, and parallel Pushover v1 + RFC 8291/8292 Web Push notification delivery with fault isolation, automatic HTTP `404`/`410` subscription pruning, and full secret redaction. Reloads settings (including Web Push state) live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
+**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh` and service lifecycle requests (`startup`, `reload`, `shutdown`) from `Engine.lifecycleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps (bypassed for lifecycle notifications with Pushover priority clamped `<= 0` and Web Push `normal` urgency), and parallel Pushover v1 + RFC 8291/8292 Web Push notification delivery with fault isolation, automatic HTTP `404`/`410` subscription pruning, and full secret redaction. Reloads settings (including Web Push state) live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
 
 **Internal Call-Trace Tree**
 
@@ -340,7 +349,18 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
   - `alertingWorkerDetail(...)`: `Build credential-free alerting worker detail text` [`src/service/supervisor.go`]
   - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
-  - `Run(...)`: `Consume monitoring samples from sampleCh until context cancellation` [`src/alerting/engine.go`]
+  - `Run(...)`: `Consume monitoring samples from sampleCh and lifecycle requests from lifecycleCh until context cancellation` [`src/alerting/engine.go`]
+    - `handleLifecycleRequest(...)`: `Honor both worker and caller cancellation and dispatch one queued lifecycle request` [`src/alerting/engine.go`]
+      - `NotifyLifecycle(...)`: `Validate alerting enablement and channels, clamp Pushover priority <= 0, build distinct per-event Web Push tags, bypass hysteresis/caps, and dispatch in parallel` [`src/alerting/engine.go`]
+        - `isLifecycleEvent(...)`: `Validate startup, reload, or shutdown lifecycle event type` [`src/alerting/engine.go`]
+        - `PushoverConfigured(...)`: `Check whether both Pushover credentials are non-empty` [`src/alerting/engine.go`]
+        - `Subscriptions(...)`: `Copy active Web Push subscriptions under store read lock` [`src/alerting/webpush.go`]
+        - `collectAlertingSecrets(...)`: `Gather Pushover, VAPID, and subscription secrets for redaction` [`src/alerting/engine.go`]
+        - `RedactSecretList(...)`: `Scrub configured secrets from lifecycle detail strings` [`src/alerting/pushover.go`]
+        - `clampLifecyclePriority(...)`: `Clamp lifecycle Pushover priority to <= 0` [`src/alerting/engine.go`]
+        - `formatLifecycleMessage(...)`: `Build credential-free lifecycle title and message body` [`src/alerting/engine.go`]
+        - `recordEventLocked(...)`: `Record skipped lifecycle event when no channel is configured` [`src/alerting/engine.go`]
+        - `deliverNotification(...)`: `Execute shared parallel Pushover and Web Push delivery without mutating AlertKeySnapshot states or hourly alert budget` [`src/alerting/engine.go`]
     - `ProcessSample(...)`: `Evaluate hysteresis and anti-flood transitions and plan notification dispatch` [`src/alerting/engine.go`]
       - `ensureKeyLocked(...)`: `Locate or initialize per-key alert state` [`src/alerting/engine.go`]
       - `planNotificationLocked(...)`: `Enforce cooldown, Pushover/Web Push channel readiness, and hourly rate cap` [`src/alerting/engine.go`]
@@ -410,6 +430,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | THR:main#monitoring -> Linux procfs | Read-only file I/O via dedicated `sysinfo.Collector` | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Differential CPU utilization percentage and RAM utilization percentage isolated from REST polling | `src/monitoring/resources.go`, `src/service/supervisor.go`, `src/sysinfo/metrics.go` |
 | THR:main#monitoring -> storage.Store | In-process thread-safe `HistoryStore.RecordBatch` via `storageHistoryAdapter` | In-memory time-series database (`Supervisor.store`) | Canonical `cpu.usage_percent` and `memory.used_percent` metrics sharing one UTC timestamp | `src/monitoring/resources.go`, `src/service/supervisor.go`, `src/storage/database.go` |
 | THR:main#monitoring -> THR:main#alerting | Bounded non-blocking in-process Go channel | `Supervisor.sampleCh` (capacity 64) | Cloned alertable `monitoring.Sample` observations (`SkipAlerting == false`: `module`, `key`, `healthy`, `state`, `failed_units`, `error`, `checked_at`) | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
+| PROC:main -> THR:main#alerting | Bounded in-process Go channel (non-blocking async or bounded wait) | `Engine.lifecycleCh` (capacity 16) | `lifecycleRequest` (`eventType`: `startup`/`reload`/`shutdown`, non-secret runtime metadata `detail`, optional cancellation `ctx`, completion `done` channel) | `src/service/supervisor.go`, `src/alerting/engine.go` |
 | PROC:main / THR:main#rest-server / THR:main#alerting -> filesystem | Atomic read/write (`0700` dir, `0600` file, fsync, rename) | Configured `alerting:web-push-state-file` or `$HOME/.local/state/systemmonitor/webpush.json` | JSON storing P-256 VAPID keypair and deduplicated browser Web Push subscriptions | `src/alerting/webpush.go`, `src/alerting/engine.go`, `src/service/config.go` |
 | THR:main#alerting -> Pushover API | Parallel HTTPS POST (`application/x-www-form-urlencoded`) | `https://api.pushover.net/1/messages.json` (injectable in Go tests only) | `token`, `user`, `title`, `message`, `priority`, `timestamp` (plus `retry=60`, `expire=1800` when `priority == 2`) | `src/alerting/pushover.go`, `src/alerting/engine.go` |
 | THR:main#alerting -> Browser Push Services | Parallel HTTPS POST (`Content-Encoding: aes128gcm`, RFC 8292 `vapid` Authorization) | Registered browser subscription endpoints | RFC 8291/8188 encrypted JSON notification payload (`title`, `body`, `tag`, `event_type`, `key`, `state`, `timestamp`, `url`) | `src/alerting/webpush.go`, `src/alerting/engine.go` |
