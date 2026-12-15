@@ -38,6 +38,7 @@ type AppStatusSnapshot struct {
 	SoftRestartCount int     `json:"soft_restart_count"`
 	LastReloadAt     string  `json:"last_reload_at,omitempty"`
 	LastReloadError  string  `json:"last_reload_error,omitempty"`
+	ListenAddress    string  `json:"listen_address"`
 	HTTPAddress      string  `json:"http_address"`
 	RESTAddress      string  `json:"rest_address"`
 }

@@ -73,7 +73,7 @@ Application_Configuration - Current configuration
 │       ├──────────┼─────────┤
 │       │ Default  │ 15      │
 │       ╰──────────┴─────────╯
-├── http_server - [Path: http_server] Embedded HTTP server serving the local web application.
+├── http_server - [Path: http_server] Shared TCP/IP entry point for the embedded HTTP web interface and REST API.
 │   ├── host = "127.0.0.1" (default)
 │   │   ╭──────────┬─────────────╮
 │   │   │ Property │ Value       │
@@ -96,29 +96,7 @@ Application_Configuration - Current configuration
 │       ├──────────┼─────────────┤
 │       │ Default  │ 8080        │
 │       ╰──────────┴─────────────╯
-└── rest_server - [Path: rest_server] REST API server exposing service status, threads, and Linux metrics.
-    ├── host = "127.0.0.1" (default)
-    │   ╭──────────┬─────────────╮
-    │   │ Property │ Value       │
-    │   ╞══════════╪═════════════╡
-    │   │ Type     │ String      │
-    │   ├──────────┼─────────────┤
-    │   │ Current  │ "127.0.0.1" │
-    │   ├──────────┼─────────────┤
-    │   │ Default  │ "127.0.0.1" │
-    │   ╰──────────┴─────────────╯
-    ├── port = 8081 (default)
-    │   ╭──────────┬─────────────╮
-    │   │ Property │ Value       │
-    │   ╞══════════╪═════════════╡
-    │   │ Type     │ Integer     │
-    │   ├──────────┼─────────────┤
-    │   │ Range    │ 1024..65535 │
-    │   ├──────────┼─────────────┤
-    │   │ Current  │ 8081        │
-    │   ├──────────┼─────────────┤
-    │   │ Default  │ 8081        │
-    │   ╰──────────┴─────────────╯
+└── rest_server - [Path: rest_server] REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.
     └── cors-origin = "" (default)
         ╭──────────┬────────╮
         │ Property │ Value  │

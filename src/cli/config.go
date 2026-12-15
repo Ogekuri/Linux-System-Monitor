@@ -100,17 +100,17 @@ var schema = []section{
 	},
 	{
 		name:        "http_server",
-		description: "Embedded HTTP server serving the local web application.",
+		description: "Shared TCP/IP entry point for the embedded HTTP web interface and REST API.",
 		params: []parameter{
 			{
 				name:        "host",
-				description: "Bind address for the embedded HTTP web server.",
+				description: "Bind address for the shared HTTP and REST TCP/IP entry point.",
 				kind:        kindString,
 				def:         "127.0.0.1",
 			},
 			{
 				name:        "port",
-				description: "TCP port for the embedded HTTP web server.",
+				description: "TCP port for the shared HTTP and REST TCP/IP entry point.",
 				kind:        kindInteger,
 				def:         8080,
 				min:         1024,
@@ -120,25 +120,11 @@ var schema = []section{
 	},
 	{
 		name:        "rest_server",
-		description: "REST API server exposing service status, threads, and Linux metrics.",
+		description: "REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.",
 		params: []parameter{
 			{
-				name:        "host",
-				description: "Bind address for the REST API server.",
-				kind:        kindString,
-				def:         "127.0.0.1",
-			},
-			{
-				name:        "port",
-				description: "TCP port for the REST API server.",
-				kind:        kindInteger,
-				def:         8081,
-				min:         1024,
-				max:         65535,
-			},
-			{
 				name:        "cors-origin",
-				description: "Allowed CORS origin for REST API responses; empty resolves to http://<http_host>:<http_port>.",
+				description: "Allowed CORS origin for REST API responses; empty resolves to http://<bound-addr>.",
 				kind:        kindString,
 				def:         "",
 			},
@@ -480,7 +466,7 @@ func checkDisabled(path string) bool {
 
 // LoadServiceConfig reads, validates, and resolves the canonical service configuration.
 // @brief Load and validate service runtime settings from the canonical JSON file.
-// @details Treats a missing configuration file as an empty object with schema defaults; rejects invalid JSON, unknown keys, or conflicting HTTP/REST bind addresses.
+// @details Treats a missing configuration file as an empty object with schema defaults; rejects invalid JSON, unknown keys, or invalid runtime settings.
 // @param path Path to $HOME/.config/systemmonitor/config.json.
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
@@ -523,8 +509,6 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 		ShutdownTimeout: time.Duration(svcVals["shutdown-timeout-sec"].(int)) * time.Second,
 		HTTPHost:        httpHost,
 		HTTPPort:        httpPort,
-		RESTHost:        restVals["host"].(string),
-		RESTPort:        restVals["port"].(int),
 		CORSOrigin:      corsOrigin,
 	}
 	if err := cfg.Validate(); err != nil {

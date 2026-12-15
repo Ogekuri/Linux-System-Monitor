@@ -4,10 +4,11 @@
 
 | ID | Type | Parent process | Role | Entrypoint(s) | Defining file(s) |
 | --- | --- | --- | --- | --- | --- |
-| `PROC:main` | Process | Shell or systemd user manager | Check versions, dispatch CLI commands, or supervise the four-thread daemon (`--serve`) | `main`, `cli.Run`, `Supervisor.Run` | `cmd/systemmonitor/main.go`, `cmd/sysmon/main.go`, `src/cli/core.go`, `src/service/supervisor.go` |
+| `PROC:main` | Process | Shell or systemd user manager | Check versions, dispatch CLI commands, or supervise the shared TCP/IP entry point and four-thread daemon (`--serve`) | `main`, `cli.Run`, `Supervisor.Run` | `cmd/systemmonitor/main.go`, `cmd/sysmon/main.go`, `src/cli/core.go`, `src/service/supervisor.go` |
 | `PROC:go-manage` | Process | `PROC:main` | Install both programs or locate installed executables on Linux | External Go toolchain | `src/cli/management.go` |
-| `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Serve the embedded web interface and runtime `/config.json` over HTTP | `startServerWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
-| `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Serve versioned REST API endpoints (`/api/v1/*`) with CORS and live Linux metrics | `startServerWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go` |
+| `THR:main#tcp-entrypoint` | Thread (goroutine) | `PROC:main` | Accept all incoming TCP/HTTP traffic on the single configured listener (`http_server:host:port`) and dispatch requests via internal channels to `http-server` or `rest-server` | `startEntryPointWithListener`, `dispatchRequest` | `src/service/supervisor.go` |
+| `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded web interface and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
+| `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) with CORS and live Linux metrics | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go` |
 | `THR:main#data-capture` | Thread (goroutine) | `PROC:main` | Structured standby worker slot reserved for future data-capture and monitoring module | `startStandbyWorker` | `src/service/supervisor.go` |
 | `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Structured standby worker slot reserved for future alerting module | `startStandbyWorker` | `src/service/supervisor.go` |
 
@@ -37,20 +38,18 @@
       - `notify(...)`: `Write a colored status message` [`src/cli/version_check.go`]
       - `saveCache(...)`: `Persist four timestamps based on the proxy result` [`src/cli/version_check.go`]
     - `serve(...)`: `Load validated service configuration and execute the supervised daemon runtime` [`src/cli/core.go`]
-      - `LoadServiceConfig(...)`: `Read, validate, and resolve service, HTTP, and REST settings from config.json` [`src/cli/config.go`]
+      - `LoadServiceConfig(...)`: `Read, validate, and resolve service, shared entry-point, and REST CORS settings from config.json` [`src/cli/config.go`]
         - `load(...)`: `Decode the JSON object when config.json exists` [`src/cli/config.go`]
         - `validate(...)`: `Verify schema sections, parameter names, and typed constraints` [`src/cli/config.go`]
         - `resolve(...)`: `Look up canonical schema sections for service, http_server, and rest_server` [`src/cli/config.go`]
         - `effective(...)`: `Resolve stored overrides against schema defaults` [`src/cli/config.go`]
-        - `ResolveCORSOrigin(...)`: `Derive default CORS origin from HTTP bind host and port when unset` [`src/service/config.go`]
+        - `ResolveCORSOrigin(...)`: `Derive default CORS origin from shared bind host and port when unset` [`src/service/config.go`]
         - `ResolvePIDFile(...)`: `Derive default PID path from XDG_RUNTIME_DIR or home fallback when unset` [`src/service/config.go`]
-        - `Validate(...)`: `Verify runtime invariants including non-conflicting HTTP and REST bind addresses` [`src/service/config.go`]
-          - `HTTPAddr(...)`: `Format HTTP bind host and port` [`src/service/config.go`]
-          - `RESTAddr(...)`: `Format REST bind host and port` [`src/service/config.go`]
+        - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, and syslog facility` [`src/service/config.go`]
           - `ParseFacility(...)`: `Validate canonical syslog facility name` [`src/service/syslog.go`]
       - `NewSupervisor(...)`: `Construct the supervisor with four canonical worker slots and a procfs collector` [`src/service/supervisor.go`]
         - `NewCollector(...)`: `Initialize the Linux procfs metrics collector` [`src/sysinfo/metrics.go`]
-      - `Run(...)`: `Validate config, open syslog, acquire PID lock, start workers, and dispatch OS signals` [`src/service/supervisor.go`]
+      - `Run(...)`: `Validate config, open syslog, acquire PID lock, start shared listener and workers, and dispatch OS signals` [`src/service/supervisor.go`]
         - `Validate(...)`: `Re-verify runtime service configuration invariants` [`src/service/config.go`]
         - `NewLogger(...)`: `Open Linux syslog writer or fall back to structured stderr logging` [`src/service/syslog.go`]
           - `ParseFacility(...)`: `Map facility name to syslog priority` [`src/service/syslog.go`]
@@ -61,27 +60,34 @@
         - `AcquirePIDFile(...)`: `Create parent directories, acquire non-blocking flock, write PID, and fsync` [`src/service/pidfile.go`]
         - `Info(...)`: `Emit informational lifecycle log records` [`src/service/syslog.go`]
           - `log(...)`: `Dispatch formatted message to syslog or fallback writer` [`src/service/syslog.go`]
-        - `startAll(...)`: `Launch REST, HTTP, data-capture, and alerting workers in canonical order` [`src/service/supervisor.go`]
-          - `startWorker(...)`: `Prepare worker state and launch the matching server or standby goroutine` [`src/service/supervisor.go`]
-            - `currentConfig(...)`: `Read the active configuration copy under read lock` [`src/service/supervisor.go`]
+        - `startAll(...)`: `Bind one shared TCP listener, launch all four workers, and start the entry-point HTTP server` [`src/service/supervisor.go`]
+          - `currentConfig(...)`: `Read the active configuration copy under read lock` [`src/service/supervisor.go`]
+          - `ListenAddr(...)`: `Format the single shared TCP/IP bind host and port` [`src/service/config.go`]
+          - `startWorker(...)`: `Prepare worker state and launch the matching channel-dispatched or standby goroutine` [`src/service/supervisor.go`]
             - `setWorkerState(...)`: `Update worker snapshot and log state transition` [`src/service/supervisor.go`]
-            - `startServerWorker(...)`: `Bind TCP listener and spawn THR:main#http-server or THR:main#rest-server` [`src/service/supervisor.go`]
+            - `startDispatchWorker(...)`: `Create internal job channel and spawn THR:main#http-server or THR:main#rest-server` [`src/service/supervisor.go`]
               - `NewHTTPHandler(...)`: `Construct the HTTP ServeMux for /config.json and embedded assets` [`src/web/http_server.go`]
               - `NewRESTHandler(...)`: `Construct the REST ServeMux with CORS middleware` [`src/web/rest_server.go`]
             - `startStandbyWorker(...)`: `Spawn THR:main#data-capture or THR:main#alerting in standby mode` [`src/service/supervisor.go`]
-        - `handleReload(...)`: `Reload config on SIGHUP, update syslog if changed, and rebind changed HTTP/REST listeners` [`src/service/supervisor.go`]
+          - `startEntryPointWithListener(...)`: `Spawn THR:main#tcp-entrypoint serving the single TCP listener` [`src/service/supervisor.go`]
+        - `handleReload(...)`: `Reload config on SIGHUP, update syslog if changed, and rebind the single shared listener with rollback on bind failure` [`src/service/supervisor.go`]
           - `LoadServiceConfig(...)`: `Reload and validate configuration via injected loader` [`src/cli/config.go`]
-          - `stopWorker(...)`: `Gracefully shut down a single worker before rebinding` [`src/service/supervisor.go`]
-          - `startWorker(...)`: `Relaunch a rebound server worker or restore previous bind on failure` [`src/service/supervisor.go`]
-        - `handleSoftRestart(...)`: `Stop all four workers, reload config, and relaunch all workers in-process on SIGUSR1` [`src/service/supervisor.go`]
-          - `stopAll(...)`: `Concurrently shut down all four workers within ShutdownTimeout` [`src/service/supervisor.go`]
-            - `stopWorker(...)`: `Shut down one server or cancel one standby worker` [`src/service/supervisor.go`]
+          - `ListenAddr(...)`: `Compare previous and updated shared bind endpoints` [`src/service/config.go`]
+          - `stopEntryPoint(...)`: `Stop the previous entry-point listener when same-port host change requires release before rebind` [`src/service/supervisor.go`]
+          - `startEntryPointWithListener(...)`: `Swap in the newly bound shared entry-point server or restore previous listener on rollback` [`src/service/supervisor.go`]
+          - `shutdownEntryServer(...)`: `Gracefully drain the replaced entry-point HTTP server` [`src/service/supervisor.go`]
+          - `updateDispatchWorkerDetails(...)`: `Update running HTTP and REST worker details with the rebound address` [`src/service/supervisor.go`]
+        - `handleSoftRestart(...)`: `Drain the entry point, stop all four workers, reload config, and relaunch entry point plus all workers in-process on SIGUSR1` [`src/service/supervisor.go`]
+          - `stopAll(...)`: `Drain the shared entry point and concurrently stop all four workers within ShutdownTimeout` [`src/service/supervisor.go`]
+            - `stopEntryPoint(...)`: `Gracefully shut down the single shared entry-point HTTP server` [`src/service/supervisor.go`]
+              - `shutdownEntryServer(...)`: `Drain in-flight connections or close on timeout` [`src/service/supervisor.go`]
+            - `stopWorker(...)`: `Cancel one dispatch or standby worker goroutine and wait for exit` [`src/service/supervisor.go`]
           - `LoadServiceConfig(...)`: `Reload and validate configuration before worker relaunch` [`src/cli/config.go`]
-          - `startAll(...)`: `Relaunch all four workers with incremented restart counters` [`src/service/supervisor.go`]
-        - `handleGracefulShutdown(...)`: `Wait for graceful worker stop on SIGTERM/SIGINT or force immediate abort on second signal` [`src/service/supervisor.go`]
-          - `stopAll(...)`: `Drain HTTP/REST servers and cancel standby workers` [`src/service/supervisor.go`]
-          - `abortAll(...)`: `Close listeners and cancel workers immediately without waiting for drain` [`src/service/supervisor.go`]
-        - `abortAll(...)`: `Abort all workers immediately on startup failure or SIGUSR2 hard restart` [`src/service/supervisor.go`]
+          - `startAll(...)`: `Rebind shared listener and relaunch all four workers with incremented restart counters (with rollback on failure)` [`src/service/supervisor.go`]
+        - `handleGracefulShutdown(...)`: `Wait for graceful entry-point drain and worker stop on SIGTERM/SIGINT or force immediate abort on second signal` [`src/service/supervisor.go`]
+          - `stopAll(...)`: `Drain the shared entry point and stop all four workers` [`src/service/supervisor.go`]
+          - `abortAll(...)`: `Close the shared listener and cancel all workers immediately without waiting for drain` [`src/service/supervisor.go`]
+        - `abortAll(...)`: `Abort the shared listener and all workers immediately on startup failure or SIGUSR2 hard restart` [`src/service/supervisor.go`]
         - `Release(...)`: `Verify PID inode via os.SameFile, unlink PID file, unlock flock, and close descriptor` [`src/service/pidfile.go`]
     - `upgrade(...)`: `Choose proxy or direct installation and optionally create a private module cache` [`src/cli/management.go`]
       - `manual(...)`: `Print non-Linux installation instructions` [`src/cli/management.go`]
@@ -143,58 +149,75 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **External boundaries** — Go module proxy, checksum database, GitHub repository, and local toolchain directories.
 
-### THR:main#http-server
+### THR:main#tcp-entrypoint
 
-**Entrypoint** — Worker goroutine spawned by `Supervisor.startServerWorker` serving `http.Server` backed by `web.NewHTTPHandler`.
+**Entrypoint** — Shared TCP/IP entry-point goroutine spawned by `Supervisor.startEntryPointWithListener` serving a single `http.Server` bound to `http_server:host:port` with handler `Supervisor.dispatchRequest`.
 
-**Lifecycle** — Started during `Supervisor.startAll`, reloaded if `http_server:host` or `http_server:port` changes on `SIGHUP`, restarted in-process on `SIGUSR1`, and drained via `http.Server.Shutdown` on `SIGTERM`/`SIGINT` (or closed immediately on `SIGUSR2` / second termination signal). Recovers worker panics into `error` state.
+**Lifecycle** — Bound and started during `Supervisor.startAll` after the four workers are initialized, rebound with rollback on `SIGHUP` when `http_server:host` or `http_server:port` changes, drained and restarted on `SIGUSR1`, drained via `http.Server.Shutdown` before worker cancellation on `SIGTERM`/`SIGINT`, and closed immediately without draining on `SIGUSR2` or a second termination signal.
 
 **Internal Call-Trace Tree**
 
-- `startServerWorker(...)` (goroutine closure): `Serve HTTP requests on the bound TCP listener until shutdown or error` [`src/service/supervisor.go`]
+- `startEntryPointWithListener(...)` (goroutine closure): `Accept incoming HTTP/REST requests on the single TCP listener until shutdown or close` [`src/service/supervisor.go`]
+  - `dispatchRequest(...)`: `Route /api and /api/* to THR:main#rest-server and all other paths to THR:main#http-server over internal channels, returning HTTP 503 if unavailable` [`src/service/supervisor.go`]
+    - `isRESTPath(...)`: `Classify whether request path targets /api or /api/*` [`src/service/supervisor.go`]
+    - `writeServiceUnavailable(...)`: `Write HTTP 503 no-store JSON error when the target worker is stopped, errored, or panicked` [`src/service/supervisor.go`]
+
+**External boundaries** — Go `net/http` server, single TCP listener socket, and external web browsers or API HTTP clients.
+
+### THR:main#http-server
+
+**Entrypoint** — Worker goroutine spawned by `Supervisor.startDispatchWorker` reading `dispatchJob` items from its internal Go channel and executing `web.NewHTTPHandler`.
+
+**Lifecycle** — Started during `Supervisor.startAll`, stays running across `SIGHUP` listener rebinds with updated detail metadata, restarted in-process on `SIGUSR1`, and stopped via `context.Context` cancellation after entry-point drain on `SIGTERM`/`SIGINT` (or immediately on `SIGUSR2` / second termination signal). Recovers worker panics into `error` state while closing `job.done` so callers receive HTTP 503 without hanging.
+
+**Internal Call-Trace Tree**
+
+- `startDispatchWorker(...)` (goroutine closure): `Consume HTTP UI dispatch jobs from internal channel until context cancellation` [`src/service/supervisor.go`]
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
-  - `NewHTTPHandler(...)` (`GET /config.json` handler): `Return dynamic runtime UI configuration without caching` [`src/web/http_server.go`]
-    - `httpRuntimeConfig(...)`: `Read the live bound REST base URL and polling interval` [`src/service/supervisor.go`]
-    - `writeJSON(...)`: `Serialize JSON response with UTF-8 content type and Cache-Control: no-store` [`src/web/http_server.go`]
-  - `setWorkerState(...)`: `Record error state if listener serve exits unexpectedly` [`src/service/supervisor.go`]
+  - `executeDispatchJob(...)`: `Execute HTTP handler for one job and close job.done in defer even on panic` [`src/service/supervisor.go`]
+    - `NewHTTPHandler(...)` (`GET /config.json` handler): `Return dynamic runtime UI configuration without caching` [`src/web/http_server.go`]
+      - `httpRuntimeConfig(...)`: `Read the live single shared listening base URL and polling interval` [`src/service/supervisor.go`]
+      - `writeJSON(...)`: `Serialize JSON response with UTF-8 content type and Cache-Control: no-store` [`src/web/http_server.go`]
+  - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on normal shutdown` [`src/service/supervisor.go`]
   - `recoverWorkerPanic(...)`: `Catch panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Go `net/http` server and `http.FileServer`, embedded static assets (`src/web/assets/index.html`, `src/web/assets/app.js`, `src/web/assets/style.css` compiled via `embed.FS`), TCP listener socket, and external web browsers or HTTP clients.
+**External boundaries** — Go `net/http` `http.FileServer`, embedded static assets (`src/web/assets/index.html`, `src/web/assets/app.js`, `src/web/assets/style.css` compiled via `embed.FS`), and Go runtime channel scheduler.
 
 ### THR:main#rest-server
 
-**Entrypoint** — Worker goroutine spawned by `Supervisor.startServerWorker` serving `http.Server` backed by `web.NewRESTHandler`.
+**Entrypoint** — Worker goroutine spawned by `Supervisor.startDispatchWorker` reading `dispatchJob` items from its internal Go channel and executing `web.NewRESTHandler`.
 
-**Lifecycle** — Started first during `Supervisor.startAll` so `THR:main#http-server` `/config.json` immediately observes the live REST address; rebound on `SIGHUP` if `rest_server:host` or `rest_server:port` changes, restarted in-process on `SIGUSR1`, and drained via `http.Server.Shutdown` on `SIGTERM`/`SIGINT` (or closed immediately on `SIGUSR2` / second termination signal). Recovers worker panics into `error` state.
+**Lifecycle** — Started during `Supervisor.startAll`, stays running across `SIGHUP` listener rebinds with updated detail metadata, restarted in-process on `SIGUSR1`, and stopped via `context.Context` cancellation after entry-point drain on `SIGTERM`/`SIGINT` (or immediately on `SIGUSR2` / second termination signal). Recovers worker panics into `error` state while closing `job.done` so callers receive HTTP 503 without affecting `THR:main#http-server`.
 
 **Internal Call-Trace Tree**
 
-- `startServerWorker(...)` (goroutine closure): `Serve REST API requests on the bound TCP listener until shutdown or error` [`src/service/supervisor.go`]
+- `startDispatchWorker(...)` (goroutine closure): `Consume REST API dispatch jobs from internal channel until context cancellation` [`src/service/supervisor.go`]
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
-  - `corsMiddleware(...)`: `Attach CORS and no-store headers and short-circuit OPTIONS preflight requests` [`src/web/rest_server.go`]
-    - `CORSOrigin(...)`: `Resolve active Access-Control-Allow-Origin from config or bound HTTP address` [`src/service/supervisor.go`]
-      - `ResolveCORSOrigin(...)`: `Derive fallback HTTP origin when explicit origin is empty` [`src/service/config.go`]
-    - `NewRESTHandler(...)` (`GET /api/v1/health`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/status` handlers): `Build JSON payloads from StatusProvider snapshots` [`src/web/rest_server.go`]
-      - `AppStatus(...)`: `Return process metadata, PID, uptime, reload/restart counters, and bound addresses` [`src/service/supervisor.go`]
-        - `PID(...)`: `Read locked PID value` [`src/service/pidfile.go`]
-        - `Path(...)`: `Read locked PID file path` [`src/service/pidfile.go`]
-      - `Threads(...)`: `Return ordered status snapshots for all four supervised workers` [`src/service/supervisor.go`]
-      - `SystemMetrics(...)`: `Collect live Linux host metrics from procfs` [`src/service/supervisor.go`]
-        - `Collect(...)`: `Read loadavg, stat, meminfo, and uptime and compute differential CPU usage` [`src/sysinfo/metrics.go`]
-          - `readLoadAvg(...)`: `Parse 1m, 5m, and 15m load averages from /proc/loadavg` [`src/sysinfo/metrics.go`]
-          - `readCPUSample(...)`: `Parse aggregate CPU counters from /proc/stat` [`src/sysinfo/metrics.go`]
-          - `readMemInfo(...)`: `Parse RAM and swap counters from /proc/meminfo` [`src/sysinfo/metrics.go`]
-          - `readUptime(...)`: `Parse host uptime seconds from /proc/uptime` [`src/sysinfo/metrics.go`]
-          - `computeCPU(...)`: `Compute differential user, system, idle, and total CPU percentages` [`src/sysinfo/metrics.go`]
-          - `round2(...)`: `Round floating-point metrics to two decimal places` [`src/sysinfo/metrics.go`]
-      - `Now(...)`: `Return current UTC timestamp` [`src/service/supervisor.go`]
-      - `writeJSON(...)`: `Serialize JSON response with UTF-8 content type and Cache-Control: no-store` [`src/web/http_server.go`]
-  - `setWorkerState(...)`: `Record error state if listener serve exits unexpectedly` [`src/service/supervisor.go`]
+  - `executeDispatchJob(...)`: `Execute REST handler for one job and close job.done in defer even on panic` [`src/service/supervisor.go`]
+    - `corsMiddleware(...)`: `Attach CORS and no-store headers and short-circuit OPTIONS preflight requests` [`src/web/rest_server.go`]
+      - `CORSOrigin(...)`: `Resolve active Access-Control-Allow-Origin from config or bound shared address` [`src/service/supervisor.go`]
+        - `ResolveCORSOrigin(...)`: `Derive fallback HTTP origin when explicit origin is empty` [`src/service/config.go`]
+      - `NewRESTHandler(...)` (`GET /api/v1/health`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/status` handlers): `Build JSON payloads from StatusProvider snapshots` [`src/web/rest_server.go`]
+        - `AppStatus(...)`: `Return process metadata, PID, uptime, reload/restart counters, and shared listening address` [`src/service/supervisor.go`]
+          - `PID(...)`: `Read locked PID value` [`src/service/pidfile.go`]
+          - `Path(...)`: `Read locked PID file path` [`src/service/pidfile.go`]
+        - `Threads(...)`: `Return ordered status snapshots for all four supervised workers` [`src/service/supervisor.go`]
+        - `SystemMetrics(...)`: `Collect live Linux host metrics from procfs` [`src/service/supervisor.go`]
+          - `Collect(...)`: `Read loadavg, stat, meminfo, and uptime and compute differential CPU usage` [`src/sysinfo/metrics.go`]
+            - `readLoadAvg(...)`: `Parse 1m, 5m, and 15m load averages from /proc/loadavg` [`src/sysinfo/metrics.go`]
+            - `readCPUSample(...)`: `Parse aggregate CPU counters from /proc/stat` [`src/sysinfo/metrics.go`]
+            - `readMemInfo(...)`: `Parse RAM and swap counters from /proc/meminfo` [`src/sysinfo/metrics.go`]
+            - `readUptime(...)`: `Parse host uptime seconds from /proc/uptime` [`src/sysinfo/metrics.go`]
+            - `computeCPU(...)`: `Compute differential user, system, idle, and total CPU percentages` [`src/sysinfo/metrics.go`]
+            - `round2(...)`: `Round floating-point metrics to two decimal places` [`src/sysinfo/metrics.go`]
+        - `Now(...)`: `Return current UTC timestamp` [`src/service/supervisor.go`]
+        - `writeJSON(...)`: `Serialize JSON response with UTF-8 content type and Cache-Control: no-store` [`src/web/http_server.go`]
+  - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on normal shutdown` [`src/service/supervisor.go`]
   - `recoverWorkerPanic(...)`: `Catch panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Go `net/http` server, TCP listener socket, Linux procfs (`/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime`), OS hostname lookup, and browser/API HTTP clients.
+**External boundaries** — Linux procfs (`/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime`), OS hostname lookup, and Go runtime channel scheduler.
 
 ### THR:main#data-capture
 
@@ -244,7 +267,8 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | PROC:main -> PROC:go-manage | Child process | `go install` | Both packages at `@latest` through the Go proxy or `@develop` directly, optional fresh cache | `src/cli/management.go` |
 | PROC:go-manage -> PROC:main | Captured stdout and exit status | `go env` | JSON with GOBIN and GOPATH | `src/cli/management.go` |
 | PROC:main -> filesystem | Build metadata read and removal | GOBIN or first GOPATH bin directory | Verified installed binaries | `src/cli/management.go` |
-| PROC:main <-> THR:main#http-server, THR:main#rest-server, THR:main#data-capture, THR:main#alerting | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup` | Worker lifecycle control, runtime config snapshots, and thread state updates | `src/service/supervisor.go` |
-| Browser / HTTP client <-> THR:main#http-server | HTTP GET over TCP | Configured `http_server:host:port` (default `127.0.0.1:8080`) routes `/` and `/config.json` | Embedded HTML/CSS/JS dashboard assets (`src/web/assets/*`) and `no-store` JSON `{restBaseUrl, refreshIntervalMs}` | `src/web/http_server.go`, `src/service/supervisor.go` |
-| Browser / REST client <-> THR:main#rest-server | HTTP GET / OPTIONS over TCP with CORS | Configured `rest_server:host:port` (default `127.0.0.1:8081`) routes `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system` | `no-store` JSON payloads with `Access-Control-Allow-Origin` and `Vary: Origin` | `src/web/rest_server.go`, `src/web/http_server.go`, `src/service/supervisor.go` |
+| PROC:main <-> THR:main#tcp-entrypoint, THR:main#http-server, THR:main#rest-server, THR:main#data-capture, THR:main#alerting | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup` | Entry-point listener lifecycle, worker lifecycle control, runtime config snapshots, and thread state updates | `src/service/supervisor.go` |
+| Browser / HTTP / REST client <-> THR:main#tcp-entrypoint | HTTP GET / OPTIONS over single TCP listener | Configured `http_server:host:port` (default `127.0.0.1:8080`) serving UI (`/`, `/config.json`, static assets) and REST (`/api`, `/api/v1/*`) | Embedded HTML/CSS/JS assets, `no-store` JSON payloads with CORS headers, or HTTP 503 on worker unavailability | `src/service/supervisor.go`, `src/web/http_server.go`, `src/web/rest_server.go` |
+| THR:main#tcp-entrypoint <-> THR:main#http-server | In-process Go channels (`slot.jobs`, `job.done`) | Non-`/api` HTTP routes (`/`, `/config.json`, `/app.js`, `/style.css`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/http_server.go` |
+| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go` |
 | THR:main#rest-server -> Linux procfs | Read-only file I/O | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Host load averages, differential CPU percentages, RAM/swap bytes, and uptime seconds | `src/sysinfo/metrics.go`, `src/service/supervisor.go` |

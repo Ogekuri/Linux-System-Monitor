@@ -143,21 +143,27 @@ func TestSyslogLoggerAndFallback(t *testing.T) {
 	contains(t, buf2.String(), "falling back", "fallback alive")
 }
 
-// @satisfies TST-048 TST-049 TST-050 TST-051 DES-112 DES-119 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067
+// @satisfies TST-048 TST-049 TST-050 TST-051 TST-052 DES-112 DES-119 REQ-056 REQ-059 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-068 REQ-069
 func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
-	// Verify bind conflict rejection before startup.
+	// Verify invalid single-listener configuration rejection before startup.
 	badCfg := service.DefaultConfig(t.TempDir(), "")
-	badCfg.HTTPHost = "127.0.0.1"
-	badCfg.HTTPPort = 9090
-	badCfg.RESTHost = "127.0.0.1"
-	badCfg.RESTPort = 9090
+	badCfg.HTTPHost = ""
 	var badErr bytes.Buffer
 	if code := service.NewSupervisor(service.Options{Config: badCfg, Stderr: &badErr}).Run(); code != service.ExitError {
-		t.Fatalf("expected ExitError for bind conflict, got %d", code)
+		t.Fatalf("expected ExitError for empty listen host, got %d", code)
 	}
-	contains(t, badErr.String(), "same address")
+	contains(t, badErr.String(), "http_server:host must not be empty")
 
-	// Full lifecycle test: startup -> HTTP/REST check -> SIGHUP invalid -> SIGHUP valid -> SIGUSR1 soft restart -> SIGTERM graceful stop.
+	badPortCfg := service.DefaultConfig(t.TempDir(), "")
+	badPortCfg.HTTPPort = 70000
+	var badPortErr bytes.Buffer
+	if code := service.NewSupervisor(service.Options{Config: badPortCfg, Stderr: &badPortErr}).Run(); code != service.ExitError {
+		t.Fatalf("expected ExitError for out-of-range port, got %d", code)
+	}
+	contains(t, badPortErr.String(), "http_server:port out of range")
+
+	// Full lifecycle test on ONE ephemeral loopback port:
+	// startup -> HTTP+REST on single port -> SIGHUP invalid -> SIGHUP valid rebind -> SIGHUP bind-failure rollback -> SIGUSR1 soft restart -> SIGTERM graceful stop.
 	proc := syntheticProc(t)
 	pidPath := filepath.Join(t.TempDir(), "systemmonitor.pid")
 	baseCfg := service.Config{
@@ -168,8 +174,6 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		ShutdownTimeout: 5 * time.Second,
 		HTTPHost:        "127.0.0.1",
 		HTTPPort:        0,
-		RESTHost:        "127.0.0.1",
-		RESTPort:        0,
 		CORSOrigin:      "",
 	}
 
@@ -207,6 +211,14 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 	// Verify PID file exists and holds current PID.
 	equal(t, strings.TrimSpace(read(t, pidPath)), strconv.Itoa(os.Getpid()))
 
+	// Verify single bound address is shared across ListenAddress, HTTPAddress, and RESTAddress.
+	initialAddr := s.ListenAddress()
+	if initialAddr == "" {
+		t.Fatal("expected non-empty ListenAddress")
+	}
+	equal(t, s.HTTPAddress(), initialAddr)
+	equal(t, s.RESTAddress(), initialAddr)
+
 	// Verify all 4 workers are in expected states.
 	threads := s.Threads()
 	if len(threads) != 4 {
@@ -222,10 +234,15 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		equal(t, th.State, wantStates[th.ID])
 	}
 
-	// Verify live HTTP /config.json and REST /api/v1/status endpoints.
-	httpResp, err := http.Get("http://" + s.HTTPAddress() + "/config.json")
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	// Verify BOTH embedded HTTP UI and REST API respond through the SAME single TCP port.
+	httpResp, err := client.Get("http://" + initialAddr + "/config.json")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /config.json returned %d", httpResp.StatusCode)
 	}
 	var uiCfg struct {
 		RestBaseURL string `json:"restBaseUrl"`
@@ -234,14 +251,30 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = httpResp.Body.Close()
-	equal(t, uiCfg.RestBaseURL, "http://"+s.RESTAddress())
+	equal(t, uiCfg.RestBaseURL, "http://"+initialAddr)
 
-	restResp, err := http.Get(uiCfg.RestBaseURL + "/api/v1/status")
+	restResp, err := client.Get(uiCfg.RestBaseURL + "/api/v1/status")
 	if err != nil {
 		t.Fatal(err)
 	}
-	equal(t, restResp.Header.Get("Access-Control-Allow-Origin"), "http://"+s.HTTPAddress())
+	if restResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/status returned %d", restResp.StatusCode)
+	}
+	equal(t, restResp.Header.Get("Access-Control-Allow-Origin"), "http://"+initialAddr)
+	var statusPayload struct {
+		Application struct {
+			ListenAddress string `json:"listen_address"`
+			HTTPAddress   string `json:"http_address"`
+			RESTAddress   string `json:"rest_address"`
+		} `json:"application"`
+	}
+	if err := json.NewDecoder(restResp.Body).Decode(&statusPayload); err != nil {
+		t.Fatal(err)
+	}
 	_ = restResp.Body.Close()
+	equal(t, statusPayload.Application.ListenAddress, initialAddr)
+	equal(t, statusPayload.Application.HTTPAddress, initialAddr)
+	equal(t, statusPayload.Application.RESTAddress, initialAddr)
 
 	// SIGHUP with invalid config keeps active config intact and records error.
 	cfgMu.Lock()
@@ -254,23 +287,92 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 	if s.AppStatus().ReloadCount != 0 {
 		t.Fatalf("expected ReloadCount 0 after failed SIGHUP, got %d", s.AppStatus().ReloadCount)
 	}
+	equal(t, s.ListenAddress(), initialAddr)
 
-	// SIGHUP with valid config updates CORS origin and HTTP bind port, restarting http-server cleanly.
-	newHTTPPort := freePort(t)
+	// SIGHUP with valid config updates CORS origin and rebinds the single shared listener to a new port.
+	newPort := freePort(t)
 	cfgMu.Lock()
 	reloadErr = nil
 	reloadCfg = baseCfg
-	reloadCfg.HTTPPort = newHTTPPort
+	reloadCfg.HTTPPort = newPort
 	reloadCfg.CORSOrigin = "http://reloaded.local:8080"
 	cfgMu.Unlock()
 	sigCh <- syscall.SIGHUP
-	wantHTTPAddr := "127.0.0.1:" + strconv.Itoa(newHTTPPort)
+	wantAddr := "127.0.0.1:" + strconv.Itoa(newPort)
 	waitUntil(t, 3*time.Second, func() bool {
-		return s.AppStatus().ReloadCount == 1 && s.CORSOrigin() == "http://reloaded.local:8080" && s.HTTPAddress() == wantHTTPAddr
-	}, "valid SIGHUP reload and HTTP rebind")
+		return s.AppStatus().ReloadCount == 1 && s.CORSOrigin() == "http://reloaded.local:8080" && s.ListenAddress() == wantAddr
+	}, "valid SIGHUP reload and single-listener rebind")
 	equal(t, s.AppStatus().LastReloadError, "")
+	equal(t, s.HTTPAddress(), wantAddr)
+	equal(t, s.RESTAddress(), wantAddr)
 
-	// SIGUSR1 soft restart restarts all 4 workers under the same PID and increments counters.
+	// Verify both HTTP UI and REST API serve on the rebound single port.
+	reboundCfgResp, err := client.Get("http://" + wantAddr + "/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reboundUICfg struct {
+		RestBaseURL string `json:"restBaseUrl"`
+	}
+	if err := json.NewDecoder(reboundCfgResp.Body).Decode(&reboundUICfg); err != nil {
+		t.Fatal(err)
+	}
+	_ = reboundCfgResp.Body.Close()
+	equal(t, reboundUICfg.RestBaseURL, "http://"+wantAddr)
+
+	reboundRestResp, err := client.Get("http://" + wantAddr + "/api/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reboundRestResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/health on rebound port returned %d", reboundRestResp.StatusCode)
+	}
+	equal(t, reboundRestResp.Header.Get("Access-Control-Allow-Origin"), "http://reloaded.local:8080")
+	_ = reboundRestResp.Body.Close()
+
+	// SIGHUP bind-failure rollback: occupy a port and try to rebind to it; active listener must survive unchanged.
+	occupiedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = occupiedLn.Close() }()
+	occupiedPort := occupiedLn.Addr().(*net.TCPAddr).Port
+
+	cfgMu.Lock()
+	reloadErr = nil
+	reloadCfg = baseCfg
+	reloadCfg.HTTPPort = occupiedPort
+	reloadCfg.CORSOrigin = "http://should-rollback.local"
+	cfgMu.Unlock()
+	sigCh <- syscall.SIGHUP
+	waitUntil(t, 3*time.Second, func() bool {
+		return s.AppStatus().LastReloadError != ""
+	}, "SIGHUP bind-failure rollback error recording")
+	equal(t, s.ListenAddress(), wantAddr)
+	equal(t, s.CORSOrigin(), "http://reloaded.local:8080")
+	if s.AppStatus().ReloadCount != 1 {
+		t.Fatalf("expected ReloadCount 1 after bind-failure rollback, got %d", s.AppStatus().ReloadCount)
+	}
+
+	// Verify active listener kept serving both HTTP and REST after rollback.
+	stillAlive, err := client.Get("http://" + wantAddr + "/api/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillAlive.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on active listener after rollback, got %d", stillAlive.StatusCode)
+	}
+	_ = stillAlive.Body.Close()
+
+	// Restore valid reloadCfg for SIGUSR1 soft restart.
+	cfgMu.Lock()
+	reloadErr = nil
+	reloadCfg = baseCfg
+	reloadCfg.HTTPPort = newPort
+	reloadCfg.CORSOrigin = "http://reloaded.local:8080"
+	cfgMu.Unlock()
+
+	// SIGUSR1 soft restart restarts entry point and all 4 workers under the same PID and increments counters.
 	sigCh <- syscall.SIGUSR1
 	waitUntil(t, 3*time.Second, func() bool {
 		if s.AppStatus().SoftRestartCount != 1 {
@@ -284,6 +386,15 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		return true
 	}, "SIGUSR1 soft restart completion")
 	equal(t, strings.TrimSpace(read(t, pidPath)), strconv.Itoa(os.Getpid()))
+
+	afterRestartResp, err := client.Get("http://" + s.ListenAddress() + "/api/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRestartResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after SIGUSR1 soft restart, got %d", afterRestartResp.StatusCode)
+	}
+	_ = afterRestartResp.Body.Close()
 
 	// SIGTERM graceful stop exits 0 and removes PID file.
 	sigCh <- syscall.SIGTERM
@@ -300,6 +411,153 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 	}
 }
 
+// @satisfies TST-048 DES-112 DES-119 REQ-061 REQ-068 REQ-069
+func TestSupervisorWorkerIsolation503AndPanicRecovery(t *testing.T) {
+	t.Run("rest-server panic yields 503 for /api while http-server keeps serving UI", func(t *testing.T) {
+		proc := syntheticProc(t)
+		pidPath := filepath.Join(t.TempDir(), "iso-rest.pid")
+		cfg := service.Config{
+			PIDFile:         pidPath,
+			SyslogEnabled:   false,
+			SyslogTag:       "systemmonitor",
+			SyslogFacility:  "daemon",
+			ShutdownTimeout: 5 * time.Second,
+			HTTPHost:        "127.0.0.1",
+			HTTPPort:        0,
+		}
+		sigCh := make(chan os.Signal, 4)
+		ready := make(chan *service.Supervisor, 1)
+		var logBuf syncBuffer
+
+		sup := service.NewSupervisor(service.Options{
+			Version:  "0.2.0",
+			Config:   cfg,
+			ProcRoot: proc,
+			Stderr:   &logBuf,
+			Signals:  sigCh,
+			WorkerHooks: map[string]func(context.Context) error{
+				service.WorkerREST: func(ctx context.Context) error {
+					panic("simulated rest worker crash")
+				},
+			},
+			OnReady: func(s *service.Supervisor) { ready <- s },
+		})
+
+		exitCh := make(chan int, 1)
+		go func() { exitCh <- sup.Run() }()
+		s := <-ready
+
+		waitUntil(t, 2*time.Second, func() bool {
+			for _, th := range s.Threads() {
+				if th.ID == service.WorkerREST {
+					return th.State == service.StateError && strings.Contains(th.LastError, "simulated rest worker crash")
+				}
+			}
+			return false
+		}, "rest-server panic recovery")
+
+		client := &http.Client{Timeout: 3 * time.Second}
+		base := "http://" + s.ListenAddress()
+
+		// UI routes dispatched to http-server MUST remain operational (200 OK).
+		uiResp, err := client.Get(base + "/config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uiResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected HTTP 200 for /config.json while rest-server errored, got %d", uiResp.StatusCode)
+		}
+		_ = uiResp.Body.Close()
+
+		// REST routes dispatched to rest-server MUST return HTTP 503 Service Unavailable.
+		apiResp, err := client.Get(base + "/api/v1/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if apiResp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("expected HTTP 503 for /api/v1/status when rest-server unavailable, got %d", apiResp.StatusCode)
+		}
+		_ = apiResp.Body.Close()
+
+		sigCh <- syscall.SIGTERM
+		if code := <-exitCh; code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	})
+
+	t.Run("http-server panic yields 503 for UI while rest-server keeps serving /api", func(t *testing.T) {
+		proc := syntheticProc(t)
+		pidPath := filepath.Join(t.TempDir(), "iso-http.pid")
+		cfg := service.Config{
+			PIDFile:         pidPath,
+			SyslogEnabled:   false,
+			SyslogTag:       "systemmonitor",
+			SyslogFacility:  "daemon",
+			ShutdownTimeout: 5 * time.Second,
+			HTTPHost:        "127.0.0.1",
+			HTTPPort:        0,
+		}
+		sigCh := make(chan os.Signal, 4)
+		ready := make(chan *service.Supervisor, 1)
+		var logBuf syncBuffer
+
+		sup := service.NewSupervisor(service.Options{
+			Version:  "0.2.0",
+			Config:   cfg,
+			ProcRoot: proc,
+			Stderr:   &logBuf,
+			Signals:  sigCh,
+			WorkerHooks: map[string]func(context.Context) error{
+				service.WorkerHTTP: func(ctx context.Context) error {
+					panic("simulated http worker crash")
+				},
+			},
+			OnReady: func(s *service.Supervisor) { ready <- s },
+		})
+
+		exitCh := make(chan int, 1)
+		go func() { exitCh <- sup.Run() }()
+		s := <-ready
+
+		waitUntil(t, 2*time.Second, func() bool {
+			for _, th := range s.Threads() {
+				if th.ID == service.WorkerHTTP {
+					return th.State == service.StateError && strings.Contains(th.LastError, "simulated http worker crash")
+				}
+			}
+			return false
+		}, "http-server panic recovery")
+
+		client := &http.Client{Timeout: 3 * time.Second}
+		base := "http://" + s.ListenAddress()
+
+		// UI routes dispatched to http-server MUST return HTTP 503 Service Unavailable.
+		uiResp, err := client.Get(base + "/config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uiResp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("expected HTTP 503 for /config.json when http-server unavailable, got %d", uiResp.StatusCode)
+		}
+		_ = uiResp.Body.Close()
+
+		// REST routes dispatched to rest-server MUST remain operational (200 OK).
+		apiResp, err := client.Get(base + "/api/v1/threads")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if apiResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected HTTP 200 for /api/v1/threads while http-server errored, got %d", apiResp.StatusCode)
+		}
+		_ = apiResp.Body.Close()
+
+		sigCh <- syscall.SIGTERM
+		if code := <-exitCh; code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	})
+}
+
 // @satisfies TST-048 TST-051 DES-112 REQ-060 REQ-067
 func TestSupervisorHardRestartAndWorkerPanicRecovery(t *testing.T) {
 	proc := syntheticProc(t)
@@ -312,8 +570,6 @@ func TestSupervisorHardRestartAndWorkerPanicRecovery(t *testing.T) {
 		ShutdownTimeout: 5 * time.Second,
 		HTTPHost:        "127.0.0.1",
 		HTTPPort:        0,
-		RESTHost:        "127.0.0.1",
-		RESTPort:        0,
 	}
 
 	sigCh := make(chan os.Signal, 4)

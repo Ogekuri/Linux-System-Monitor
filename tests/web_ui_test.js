@@ -13,5 +13,7 @@ const styleCss = fs.readFileSync(path.join(assetsDir, "style.css"), "utf8");
 
 assert.ok(!/https?:\/\//i.test(indexHtml), "index.html must not reference external URLs");
 assert.ok(!/https?:\/\//i.test(styleCss), "style.css must not reference external URLs");
+assert.ok(indexHtml.includes("app-listen-addr"), "index.html must display unified listen endpoint");
+assert.ok(appJs.includes("app-listen-addr"), "app.js must populate unified listen endpoint");
 assert.ok(appJs.includes("/config.json"), "app.js must load /config.json");
 assert.ok(appJs.includes("/api/v1/status"), "app.js must poll /api/v1/status");

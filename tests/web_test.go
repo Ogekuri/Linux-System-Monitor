@@ -17,13 +17,14 @@ type fakeProvider struct {
 
 func (f fakeProvider) AppStatus() web.AppStatusSnapshot {
 	return web.AppStatusSnapshot{
-		Program:     "systemmonitor",
-		Version:     "0.2.0",
-		PID:         1234,
-		PIDFile:     "/tmp/systemmonitor.pid",
-		StartedAt:   "2026-12-15T00:00:00Z",
-		HTTPAddress: "127.0.0.1:8080",
-		RESTAddress: "127.0.0.1:8081",
+		Program:       "systemmonitor",
+		Version:       "0.2.0",
+		PID:           1234,
+		PIDFile:       "/tmp/systemmonitor.pid",
+		StartedAt:     "2026-12-15T00:00:00Z",
+		ListenAddress: "127.0.0.1:8080",
+		HTTPAddress:   "127.0.0.1:8080",
+		RESTAddress:   "127.0.0.1:8080",
 	}
 }
 
@@ -53,7 +54,7 @@ func (f fakeProvider) Now() time.Time     { return time.Date(2026, 12, 15, 12, 0
 // @satisfies TST-052 PRJ-012 PRJ-013 CTN-016 DES-107 DES-113 DES-114 REQ-068 REQ-069 REQ-071
 func TestHTTPAndRESTHandlers(t *testing.T) {
 	httpHandler := web.NewHTTPHandler(func() web.HTTPConfig {
-		return web.HTTPConfig{RestBaseURL: "http://127.0.0.1:8081", RefreshIntervalMs: 1500}
+		return web.HTTPConfig{RestBaseURL: "http://127.0.0.1:8080", RefreshIntervalMs: 1500}
 	})
 
 	// Verify embedded static assets (zero external CDN URLs).
@@ -89,7 +90,7 @@ func TestHTTPAndRESTHandlers(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &uiCfg); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, uiCfg.RestBaseURL, "http://127.0.0.1:8081")
+	equal(t, uiCfg.RestBaseURL, "http://127.0.0.1:8080")
 	if uiCfg.RefreshIntervalMs != 1500 {
 		t.Fatalf("unexpected refreshIntervalMs: %d", uiCfg.RefreshIntervalMs)
 	}

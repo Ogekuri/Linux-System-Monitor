@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -52,6 +54,8 @@ const (
 	StateError      = "error"
 )
 
+const dispatchQueueCapacity = 64
+
 // ConfigLoader reloads and validates the runtime Config on SIGHUP and SIGUSR1.
 // @brief Supply live configuration reloading to the supervisor.
 // @details Injected by the CLI package to avoid circular imports.
@@ -74,18 +78,41 @@ type Options struct {
 	WorkerHooks map[string]func(context.Context) error
 }
 
+type responseTracker struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+// @brief Record that HTTP response headers have been committed.
+func (rt *responseTracker) WriteHeader(code int) {
+	rt.wroteHeader = true
+	rt.ResponseWriter.WriteHeader(code)
+}
+
+// @brief Record implicit header commit on first body write.
+func (rt *responseTracker) Write(p []byte) (int, error) {
+	rt.wroteHeader = true
+	return rt.ResponseWriter.Write(p)
+}
+
+type dispatchJob struct {
+	w        *responseTracker
+	r        *http.Request
+	done     chan struct{}
+	panicked bool
+}
+
 type workerSlot struct {
 	snapshot web.ThreadSnapshot
 	cancel   context.CancelFunc
-	server   *http.Server
-	listener net.Listener
+	jobs     chan *dispatchJob
 	done     chan struct{}
 }
 
-// Supervisor orchestrates the four service workers, PID file, syslog logger, and OS signals.
-// @brief Coordinate four supervised goroutines and signal-driven lifecycle transitions.
-// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry and WaitGroup tracking.
-// @satisfies PRJ-010 CTN-005 CTN-014 DES-105 DES-112 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067
+// Supervisor orchestrates the single TCP/IP entry point, four service workers, PID file, syslog logger, and OS signals.
+// @brief Coordinate one shared TCP/IP listener, four supervised goroutines, and signal-driven lifecycle transitions.
+// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, and WaitGroup tracking.
+// @satisfies PRJ-010 CTN-005 CTN-014 DES-105 DES-112 DES-119 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067
 type Supervisor struct {
 	opts      Options
 	collector *sysinfo.Collector
@@ -99,8 +126,10 @@ type Supervisor struct {
 	softRestartCount int
 	lastReloadAt     time.Time
 	lastReloadError  string
-	httpAddr         string
-	restAddr         string
+	listenAddr       string
+	entryServer      *http.Server
+	entryListener    net.Listener
+	entryDone        chan struct{}
 	workerOrder      []string
 	workers          map[string]*workerSlot
 	wg               sync.WaitGroup
@@ -165,9 +194,9 @@ func NewSupervisor(opts Options) *Supervisor {
 	}
 }
 
-// Run starts the service, supervises all four workers, handles OS signals, and returns the exit code.
+// Run starts the service, supervises the single TCP entry point and all four workers, handles OS signals, and returns the exit code.
 // @brief Execute the supervised service lifecycle until terminated.
-// @details Acquires the PID lock, launches all four workers, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
+// @details Acquires the PID lock, binds one shared TCP listener, launches all four workers, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
 // @return ExitOK (0) on graceful shutdown, ExitHardRestart (75) on SIGUSR2, or ExitError (1) on startup failure or forced abort.
 // @satisfies PRJ-010 DES-110 DES-111 DES-112 DES-119 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067
 func (s *Supervisor) Run() int {
@@ -250,9 +279,9 @@ func (s *Supervisor) Run() int {
 
 // AppStatus implements web.StatusProvider returning current service metadata.
 // @brief Return a thread-safe snapshot of application status.
-// @details Complexity: O(1). Side effects: none.
-// @return web.AppStatusSnapshot reflecting live counters and bound addresses.
-// @satisfies PRJ-012 REQ-069 REQ-071
+// @details Complexity: O(1). Side effects: none. Reports the single shared TCP/IP listening address consistently across ListenAddress, HTTPAddress, and RESTAddress.
+// @return web.AppStatusSnapshot reflecting live counters and bound listening endpoint.
+// @satisfies PRJ-012 DES-119 REQ-069 REQ-071
 func (s *Supervisor) AppStatus() web.AppStatusSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -277,8 +306,9 @@ func (s *Supervisor) AppStatus() web.AppStatusSnapshot {
 		SoftRestartCount: s.softRestartCount,
 		LastReloadAt:     lastReload,
 		LastReloadError:  s.lastReloadError,
-		HTTPAddress:      s.httpAddr,
-		RESTAddress:      s.restAddr,
+		ListenAddress:    s.listenAddr,
+		HTTPAddress:      s.listenAddr,
+		RESTAddress:      s.listenAddr,
 	}
 }
 
@@ -307,8 +337,8 @@ func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetrics, error) {
 }
 
 // CORSOrigin implements web.StatusProvider returning the active CORS origin.
-// @brief Resolve the active CORS origin from current config and bound HTTP address.
-// @details Automatically derives http://<bound-http-addr> when rest_server:cors-origin is empty.
+// @brief Resolve the active CORS origin from current config and the single bound listening address.
+// @details Automatically derives http://<bound-addr> when rest_server:cors-origin is empty.
 // @return Configured or auto-derived CORS origin string.
 // @satisfies REQ-059 REQ-069
 func (s *Supervisor) CORSOrigin() string {
@@ -317,8 +347,8 @@ func (s *Supervisor) CORSOrigin() string {
 	if s.cfg.CORSOrigin != "" {
 		return s.cfg.CORSOrigin
 	}
-	if s.httpAddr != "" {
-		return "http://" + s.httpAddr
+	if s.listenAddr != "" {
+		return "http://" + s.listenAddr
 	}
 	return ResolveCORSOrigin("", s.cfg.HTTPHost, s.cfg.HTTPPort)
 }
@@ -332,26 +362,33 @@ func (s *Supervisor) Now() time.Time {
 	return time.Now().UTC()
 }
 
-// HTTPAddress returns the actual bound host:port of the HTTP server.
-// @brief Return the live bound HTTP address.
-// @details Useful when binding port 0 in tests or inspecting runtime endpoints.
+// ListenAddress returns the actual bound host:port of the single shared TCP/IP entry point.
+// @brief Return the live bound shared TCP/IP entry-point address.
+// @details Useful when binding port 0 in tests or inspecting the single runtime endpoint.
 // @return Bound host:port string.
-// @satisfies REQ-068
-func (s *Supervisor) HTTPAddress() string {
+// @satisfies DES-119 REQ-056 REQ-068 REQ-069
+func (s *Supervisor) ListenAddress() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.httpAddr
+	return s.listenAddr
 }
 
-// RESTAddress returns the actual bound host:port of the REST server.
-// @brief Return the live bound REST address.
-// @details Useful when binding port 0 in tests or inspecting runtime endpoints.
+// HTTPAddress returns the actual bound host:port serving HTTP UI traffic (shared TCP/IP entry point).
+// @brief Return the live bound HTTP address on the shared listener.
+// @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
 // @return Bound host:port string.
-// @satisfies REQ-069
+// @satisfies DES-119 REQ-068
+func (s *Supervisor) HTTPAddress() string {
+	return s.ListenAddress()
+}
+
+// RESTAddress returns the actual bound host:port serving REST API traffic (shared TCP/IP entry point).
+// @brief Return the live bound REST address on the shared listener.
+// @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
+// @return Bound host:port string.
+// @satisfies DES-119 REQ-069
 func (s *Supervisor) RESTAddress() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.restAddr
+	return s.ListenAddress()
 }
 
 // @brief Return a copy of the active Config under read lock.
@@ -404,23 +441,207 @@ func (s *Supervisor) setWorkerState(id, state, detail, errMsg string) {
 	}
 }
 
-// @brief Launch all four supervised workers in canonical order.
-// @satisfies DES-112 REQ-061
+// @brief Classify whether a request path belongs to the REST API worker (/api or /api/*).
+// @satisfies DES-119 REQ-068 REQ-069
+func isRESTPath(path string) bool {
+	return path == "/api" || strings.HasPrefix(path, "/api/")
+}
+
+// @brief Write an HTTP 503 Service Unavailable JSON response when a target worker is unavailable.
+// @satisfies DES-119
+func writeServiceUnavailable(w http.ResponseWriter, workerID string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]string{
+		"error": fmt.Sprintf("worker %s unavailable", workerID),
+	})
+}
+
+// @brief Dispatch an incoming HTTP request from the single TCP entry point to the matching worker channel.
+// @details Routes /api and /api/* to THR:main#rest-server and all other paths to THR:main#http-server; returns HTTP 503 if the target worker is unavailable or panics.
+// @satisfies DES-119 REQ-068 REQ-069
+func (s *Supervisor) dispatchRequest(w http.ResponseWriter, r *http.Request) {
+	targetID := WorkerHTTP
+	if isRESTPath(r.URL.Path) {
+		targetID = WorkerREST
+	}
+
+	s.mu.RLock()
+	slot := s.workers[targetID]
+	state := slot.snapshot.State
+	jobs := slot.jobs
+	workerDone := slot.done
+	s.mu.RUnlock()
+
+	if state != StateRunning || jobs == nil || workerDone == nil {
+		writeServiceUnavailable(w, targetID)
+		return
+	}
+
+	tracker := &responseTracker{ResponseWriter: w}
+	job := &dispatchJob{
+		w:    tracker,
+		r:    r,
+		done: make(chan struct{}),
+	}
+
+	select {
+	case jobs <- job:
+	case <-workerDone:
+		writeServiceUnavailable(w, targetID)
+		return
+	case <-r.Context().Done():
+		return
+	}
+
+	select {
+	case <-job.done:
+		if job.panicked && !tracker.wroteHeader {
+			writeServiceUnavailable(w, targetID)
+		}
+	case <-workerDone:
+		select {
+		case <-job.done:
+			if job.panicked && !tracker.wroteHeader {
+				writeServiceUnavailable(w, targetID)
+			}
+		default:
+			if !tracker.wroteHeader {
+				writeServiceUnavailable(w, targetID)
+			}
+		}
+	}
+}
+
+// @brief Execute one dispatched HTTP request on the owning worker goroutine, always closing job.done even on panic.
+// @satisfies DES-112 DES-119
+func (s *Supervisor) executeDispatchJob(handler http.Handler, job *dispatchJob) {
+	completed := false
+	defer func() {
+		if !completed {
+			job.panicked = true
+		}
+		close(job.done)
+	}()
+	handler.ServeHTTP(job.w, job.r)
+	completed = true
+}
+
+// @brief Launch the single shared TCP/IP entry-point HTTP server on a pre-bound listener.
+// @satisfies DES-119 REQ-056 REQ-068 REQ-069
+func (s *Supervisor) startEntryPointWithListener(ln net.Listener) (*http.Server, chan struct{}) {
+	srv := &http.Server{
+		Handler:           http.HandlerFunc(s.dispatchRequest),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	done := make(chan struct{})
+
+	s.mu.Lock()
+	oldSrv := s.entryServer
+	oldDone := s.entryDone
+	s.entryServer = srv
+	s.entryListener = ln
+	s.entryDone = done
+	s.listenAddr = ln.Addr().String()
+	s.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		err := srv.Serve(ln)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if l := s.getLogger(); l != nil {
+				l.Error("shared TCP entry point exited with error: %v", err)
+			}
+		}
+	}()
+
+	return oldSrv, oldDone
+}
+
+// @brief Gracefully drain and stop a specific entry-point http.Server instance within timeout.
+// @satisfies DES-119 REQ-064 REQ-065 REQ-066
+func (s *Supervisor) shutdownEntryServer(srv *http.Server, done chan struct{}, timeout time.Duration) {
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+		}
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// @brief Gracefully stop the active shared entry-point server within timeout.
+// @satisfies DES-119 REQ-065 REQ-066
+func (s *Supervisor) stopEntryPoint(timeout time.Duration) {
+	s.mu.RLock()
+	srv := s.entryServer
+	done := s.entryDone
+	s.mu.RUnlock()
+
+	s.shutdownEntryServer(srv, done, timeout)
+
+	s.mu.Lock()
+	if s.entryServer == srv {
+		s.entryServer = nil
+		s.entryListener = nil
+		s.entryDone = nil
+	}
+	s.mu.Unlock()
+}
+
+// @brief Update running dispatch worker detail strings after a shared listener rebind.
+// @satisfies DES-119 REQ-064
+func (s *Supervisor) updateDispatchWorkerDetails(addr string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	for _, id := range []string{WorkerHTTP, WorkerREST} {
+		slot := s.workers[id]
+		if slot.snapshot.State == StateRunning {
+			slot.snapshot.Detail = "dispatching via shared listener " + addr
+			slot.snapshot.UpdatedAt = now
+		}
+	}
+	s.mu.Unlock()
+}
+
+// @brief Bind the single shared TCP listener, launch all four supervised workers, and start dispatching traffic.
+// @satisfies DES-112 DES-119 REQ-061
 func (s *Supervisor) startAll(isRestart bool) error {
-	// Start REST first so HTTP /config.json immediately sees the live REST bind address.
+	cfg := s.currentConfig()
+	ln, err := net.Listen("tcp", cfg.ListenAddr())
+	if err != nil {
+		return fmt.Errorf("bind shared listener on %s: %w", cfg.ListenAddr(), err)
+	}
+	actualAddr := ln.Addr().String()
+
+	s.mu.Lock()
+	s.listenAddr = actualAddr
+	s.mu.Unlock()
+
 	order := []string{WorkerREST, WorkerHTTP, WorkerDataCapture, WorkerAlerting}
 	for _, id := range order {
 		if err := s.startWorker(id, isRestart); err != nil {
+			_ = ln.Close()
 			return err
 		}
+	}
+
+	s.startEntryPointWithListener(ln)
+	if l := s.getLogger(); l != nil {
+		l.Info("shared TCP/IP entry point listening on %s", actualAddr)
 	}
 	return nil
 }
 
 // @brief Launch one named worker goroutine with panic recovery and state tracking.
-// @satisfies DES-112 REQ-061 REQ-068 REQ-069
+// @satisfies DES-112 DES-119 REQ-061 REQ-068 REQ-069
 func (s *Supervisor) startWorker(id string, isRestart bool) error {
-	cfg := s.currentConfig()
 	if isRestart {
 		s.mu.Lock()
 		s.workers[id].snapshot.Restarts++
@@ -433,9 +654,11 @@ func (s *Supervisor) startWorker(id string, isRestart bool) error {
 
 	switch id {
 	case WorkerHTTP:
-		return s.startServerWorker(id, cfg.HTTPAddr(), web.NewHTTPHandler(s.httpRuntimeConfig), ctx, cancel, done)
+		s.startDispatchWorker(id, web.NewHTTPHandler(s.httpRuntimeConfig), ctx, cancel, done)
+		return nil
 	case WorkerREST:
-		return s.startServerWorker(id, cfg.RESTAddr(), web.NewRESTHandler(s), ctx, cancel, done)
+		s.startDispatchWorker(id, web.NewRESTHandler(s), ctx, cancel, done)
+		return nil
 	case WorkerDataCapture, WorkerAlerting:
 		s.startStandbyWorker(id, ctx, cancel, done)
 		return nil
@@ -445,36 +668,20 @@ func (s *Supervisor) startWorker(id string, isRestart bool) error {
 	}
 }
 
-// @brief Bind a TCP listener and launch a supervised HTTP or REST server goroutine.
-// @satisfies DES-112 REQ-068 REQ-069
-func (s *Supervisor) startServerWorker(id, bindAddr string, handler http.Handler, ctx context.Context, cancel context.CancelFunc, done chan struct{}) error {
-	ln, err := net.Listen("tcp", bindAddr)
-	if err != nil {
-		cancel()
-		s.setWorkerState(id, StateError, "listener bind failed", err.Error())
-		return fmt.Errorf("bind %s on %s: %w", id, bindAddr, err)
-	}
-	actualAddr := ln.Addr().String()
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+// @brief Launch a supervised channel-dispatched worker goroutine for HTTP UI or REST API traffic.
+// @satisfies DES-112 DES-119 REQ-068 REQ-069
+func (s *Supervisor) startDispatchWorker(id string, handler http.Handler, ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+	jobs := make(chan *dispatchJob, dispatchQueueCapacity)
 
 	s.mu.Lock()
 	slot := s.workers[id]
 	slot.cancel = cancel
-	slot.server = srv
-	slot.listener = ln
+	slot.jobs = jobs
 	slot.done = done
-	if id == WorkerHTTP {
-		s.httpAddr = actualAddr
-	} else if id == WorkerREST {
-		s.restAddr = actualAddr
-	}
+	addr := s.listenAddr
 	s.mu.Unlock()
 
-	s.setWorkerState(id, StateRunning, "listening on "+actualAddr, "")
-
+	ready := make(chan struct{})
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -482,21 +689,29 @@ func (s *Supervisor) startServerWorker(id, bindAddr string, handler http.Handler
 		defer s.recoverWorkerPanic(id)
 
 		if hook := s.workerHook(id); hook != nil {
+			close(ready)
 			if err := hook(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				s.setWorkerState(id, StateError, "hook failed", err.Error())
+				s.setWorkerState(id, StateError, "worker error", err.Error())
+				return
 			}
-			_ = srv.Close()
+			s.markStoppedIfNotRestarting(id)
 			return
 		}
 
-		err := srv.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.setWorkerState(id, StateError, "server exited with error", err.Error())
-			return
+		s.setWorkerState(id, StateRunning, "dispatching via shared listener "+addr, "")
+		close(ready)
+
+		for {
+			select {
+			case <-ctx.Done():
+				s.markStoppedIfNotRestarting(id)
+				return
+			case job := <-jobs:
+				s.executeDispatchJob(handler, job)
+			}
 		}
-		s.markStoppedIfNotRestarting(id)
 	}()
-	return nil
+	<-ready
 }
 
 // @brief Launch a structured standby goroutine for future modules (data-capture, alerting).
@@ -505,8 +720,7 @@ func (s *Supervisor) startStandbyWorker(id string, ctx context.Context, cancel c
 	s.mu.Lock()
 	slot := s.workers[id]
 	slot.cancel = cancel
-	slot.server = nil
-	slot.listener = nil
+	slot.jobs = nil
 	slot.done = done
 	s.mu.Unlock()
 
@@ -551,7 +765,7 @@ func (s *Supervisor) workerHook(id string) func(context.Context) error {
 	return s.opts.WorkerHooks[id]
 }
 
-// @brief Transition a finished worker to StateStopped unless a restart is in progress.
+// @brief Transition a finished worker to StateStopped unless a restart or error is already recorded.
 func (s *Supervisor) markStoppedIfNotRestarting(id string) {
 	s.mu.RLock()
 	cur := s.workers[id].snapshot.State
@@ -561,32 +775,30 @@ func (s *Supervisor) markStoppedIfNotRestarting(id string) {
 	}
 }
 
-// @brief Provide current runtime HTTP UI configuration pointing to the live REST server.
-// @satisfies REQ-068
+// @brief Provide current runtime HTTP UI configuration pointing to the single shared listening endpoint.
+// @satisfies DES-119 REQ-068
 func (s *Supervisor) httpRuntimeConfig() web.HTTPConfig {
 	s.mu.RLock()
-	restAddr := s.restAddr
-	if restAddr == "" {
-		restAddr = s.cfg.RESTAddr()
+	addr := s.listenAddr
+	if addr == "" {
+		addr = s.cfg.ListenAddr()
 	}
 	s.mu.RUnlock()
 	return web.HTTPConfig{
-		RestBaseURL:       "http://" + restAddr,
+		RestBaseURL:       "http://" + addr,
 		RefreshIntervalMs: 2000,
 	}
 }
 
-// @brief Gracefully stop one worker within timeout.
-// @satisfies DES-112 REQ-064 REQ-065 REQ-066
-func (s *Supervisor) stopWorker(id string, timeout time.Duration, targetState string) {
+// @brief Gracefully stop one supervised worker goroutine.
+// @satisfies DES-112 REQ-065 REQ-066
+func (s *Supervisor) stopWorker(id string, targetState string) {
 	s.mu.Lock()
 	slot := s.workers[id]
-	srv := slot.server
 	cancel := slot.cancel
 	done := slot.done
-	slot.server = nil
-	slot.listener = nil
 	slot.cancel = nil
+	slot.jobs = nil
 	slot.done = nil
 	s.mu.Unlock()
 
@@ -596,57 +808,54 @@ func (s *Supervisor) stopWorker(id string, timeout time.Duration, targetState st
 	if targetState != "" {
 		s.setWorkerState(id, targetState, "stopping worker", "")
 	}
-	if srv != nil {
-		ctx, shutCancel := context.WithTimeout(context.Background(), timeout)
-		if err := srv.Shutdown(ctx); err != nil {
-			_ = srv.Close()
-		}
-		shutCancel()
-	}
 	if cancel != nil {
 		cancel()
 	}
 	<-done
 }
 
-// @brief Gracefully stop all four workers within timeout.
-// @satisfies DES-112 REQ-065 REQ-066
+// @brief Gracefully drain the shared entry point and stop all four workers within timeout.
+// @satisfies DES-112 DES-119 REQ-065 REQ-066
 func (s *Supervisor) stopAll(timeout time.Duration, targetState string) {
+	// Drain the shared TCP entry point first while dispatch workers remain available to complete in-flight requests.
+	s.stopEntryPoint(timeout)
+
 	var stopWG sync.WaitGroup
 	for _, id := range s.workerOrder {
 		id := id
 		stopWG.Add(1)
 		go func() {
 			defer stopWG.Done()
-			s.stopWorker(id, timeout, targetState)
+			s.stopWorker(id, targetState)
 		}()
 	}
 	stopWG.Wait()
 	s.wg.Wait()
 }
 
-// @brief Immediately close all servers and cancel all workers without waiting for drain.
-// @satisfies REQ-066 REQ-067
+// @brief Immediately close the shared entry-point listener and cancel all workers without waiting for drain.
+// @satisfies DES-119 REQ-066 REQ-067
 func (s *Supervisor) abortAll() {
 	s.mu.Lock()
-	var servers []*http.Server
+	srv := s.entryServer
+	entryDone := s.entryDone
+	s.entryServer = nil
+	s.entryListener = nil
+	s.entryDone = nil
+
 	var cancels []context.CancelFunc
 	for _, id := range s.workerOrder {
 		slot := s.workers[id]
-		if slot.server != nil {
-			servers = append(servers, slot.server)
-			slot.server = nil
-			slot.listener = nil
-		}
 		if slot.cancel != nil {
 			cancels = append(cancels, slot.cancel)
 			slot.cancel = nil
 		}
+		slot.jobs = nil
 		slot.done = nil
 	}
 	s.mu.Unlock()
 
-	for _, srv := range servers {
+	if srv != nil {
 		_ = srv.Close()
 	}
 	for _, cancel := range cancels {
@@ -655,6 +864,9 @@ func (s *Supervisor) abortAll() {
 
 	done := make(chan struct{})
 	go func() {
+		if entryDone != nil {
+			<-entryDone
+		}
 		s.wg.Wait()
 		close(done)
 	}()
@@ -664,7 +876,7 @@ func (s *Supervisor) abortAll() {
 	}
 }
 
-// @brief Reload configuration on SIGHUP and restart affected servers if bind addresses changed.
+// @brief Reload configuration on SIGHUP and rebind the single shared listener with rollback on bind failure.
 // @satisfies DES-119 REQ-063 REQ-064
 func (s *Supervisor) handleReload() {
 	logger := s.getLogger()
@@ -689,12 +901,54 @@ func (s *Supervisor) handleReload() {
 	syslogChanged := oldCfg.SyslogEnabled != newCfg.SyslogEnabled ||
 		oldCfg.SyslogTag != newCfg.SyslogTag ||
 		oldCfg.SyslogFacility != newCfg.SyslogFacility
-	httpChanged := oldCfg.HTTPAddr() != newCfg.HTTPAddr()
-	restChanged := oldCfg.RESTAddr() != newCfg.RESTAddr()
+	listenChanged := oldCfg.ListenAddr() != newCfg.ListenAddr()
 
 	if oldCfg.PIDFile != newCfg.PIDFile {
 		logger.Warning("pid-file changed in config (%s -> %s); active PID file remains %s until restart", oldCfg.PIDFile, newCfg.PIDFile, oldCfg.PIDFile)
 		newCfg.PIDFile = oldCfg.PIDFile
+	}
+
+	if listenChanged {
+		newLn, bindErr := net.Listen("tcp", newCfg.ListenAddr())
+		if bindErr != nil && oldCfg.HTTPPort == newCfg.HTTPPort && oldCfg.HTTPHost != newCfg.HTTPHost {
+			// Same port with a different host (e.g. 127.0.0.1 -> 0.0.0.0) may collide with our own listener.
+			s.stopEntryPoint(oldCfg.ShutdownTimeout)
+			newLn, bindErr = net.Listen("tcp", newCfg.ListenAddr())
+			if bindErr != nil {
+				if oldLn, rbErr := net.Listen("tcp", oldCfg.ListenAddr()); rbErr == nil {
+					s.startEntryPointWithListener(oldLn)
+				} else {
+					logger.Error("failed to restore previous listener %s after rollback: %v", oldCfg.ListenAddr(), rbErr)
+				}
+			}
+		}
+		if bindErr != nil {
+			s.mu.Lock()
+			s.lastReloadError = bindErr.Error()
+			s.mu.Unlock()
+			logger.Error("failed to rebind shared listener on %s; keeping active %s: %v", newCfg.ListenAddr(), s.ListenAddress(), bindErr)
+			return
+		}
+
+		if syslogChanged {
+			s.setLogger(NewLogger(newCfg.SyslogEnabled, newCfg.SyslogTag, newCfg.SyslogFacility, s.opts.Stderr))
+			logger = s.getLogger()
+		}
+
+		oldSrv, oldDone := s.startEntryPointWithListener(newLn)
+		actualAddr := newLn.Addr().String()
+
+		s.mu.Lock()
+		s.cfg = newCfg
+		s.reloadCount++
+		s.lastReloadAt = time.Now().UTC()
+		s.lastReloadError = ""
+		s.mu.Unlock()
+
+		s.shutdownEntryServer(oldSrv, oldDone, newCfg.ShutdownTimeout)
+		s.updateDispatchWorkerDetails(actualAddr)
+		logger.Info("configuration reload completed (listen=%s)", actualAddr)
+		return
 	}
 
 	if syslogChanged {
@@ -709,35 +963,11 @@ func (s *Supervisor) handleReload() {
 	s.lastReloadError = ""
 	s.mu.Unlock()
 
-	if restChanged {
-		s.stopWorker(WorkerREST, newCfg.ShutdownTimeout, StateRestarting)
-		if err := s.startWorker(WorkerREST, true); err != nil {
-			logger.Error("failed to rebind rest-server on %s; restoring %s: %v", newCfg.RESTAddr(), oldCfg.RESTAddr(), err)
-			s.mu.Lock()
-			s.cfg.RESTHost = oldCfg.RESTHost
-			s.cfg.RESTPort = oldCfg.RESTPort
-			s.lastReloadError = err.Error()
-			s.mu.Unlock()
-			_ = s.startWorker(WorkerREST, true)
-		}
-	}
-	if httpChanged {
-		s.stopWorker(WorkerHTTP, newCfg.ShutdownTimeout, StateRestarting)
-		if err := s.startWorker(WorkerHTTP, true); err != nil {
-			logger.Error("failed to rebind http-server on %s; restoring %s: %v", newCfg.HTTPAddr(), oldCfg.HTTPAddr(), err)
-			s.mu.Lock()
-			s.cfg.HTTPHost = oldCfg.HTTPHost
-			s.cfg.HTTPPort = oldCfg.HTTPPort
-			s.lastReloadError = err.Error()
-			s.mu.Unlock()
-			_ = s.startWorker(WorkerHTTP, true)
-		}
-	}
-	logger.Info("configuration reload completed (http=%s rest=%s)", s.HTTPAddress(), s.RESTAddress())
+	logger.Info("configuration reload completed (listen=%s)", s.ListenAddress())
 }
 
-// @brief Gracefully stop and relaunch all four workers in-process on SIGUSR1.
-// @satisfies REQ-063 REQ-065
+// @brief Gracefully stop and relaunch the shared entry point and all four workers in-process on SIGUSR1.
+// @satisfies DES-119 REQ-063 REQ-065
 func (s *Supervisor) handleSoftRestart() {
 	logger := s.getLogger()
 	logger.Info("received SIGUSR1: initiating in-process soft restart (pid=%d)", os.Getpid())
@@ -776,10 +1006,17 @@ func (s *Supervisor) handleSoftRestart() {
 	}
 
 	if err := s.startAll(true); err != nil {
-		logger.Error("worker restart failed during SIGUSR1: %v", err)
-		return
+		logger.Error("worker restart failed during SIGUSR1; attempting rollback to previous config: %v", err)
+		s.mu.Lock()
+		s.lastReloadError = err.Error()
+		s.cfg = oldCfg
+		s.mu.Unlock()
+		if rbErr := s.startAll(false); rbErr != nil {
+			logger.Error("rollback during SIGUSR1 also failed: %v", rbErr)
+			return
+		}
 	}
-	logger.Info("soft restart complete (pid=%d http=%s rest=%s)", os.Getpid(), s.HTTPAddress(), s.RESTAddress())
+	logger.Info("soft restart complete (pid=%d listen=%s)", os.Getpid(), s.ListenAddress())
 }
 
 // @brief Perform graceful shutdown on SIGTERM/SIGINT, aborting immediately on a second SIGTERM.

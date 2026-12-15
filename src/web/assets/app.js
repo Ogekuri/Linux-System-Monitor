@@ -67,8 +67,8 @@
     byId("app-uptime").textContent = formatDuration(app.uptime_seconds);
     byId("app-reloads").textContent = String(app.reload_count || 0);
     byId("app-soft-restarts").textContent = String(app.soft_restart_count || 0);
-    byId("app-http-addr").textContent = app.http_address || "--";
-    byId("app-rest-addr").textContent = app.rest_address || "--";
+    byId("app-listen-addr").textContent = app.listen_address || app.http_address || app.rest_address || "--";
+    byId("app-routes").textContent = "UI: / | REST: /api/v1/*";
 
     const tbody = byId("threads-body");
     tbody.textContent = "";

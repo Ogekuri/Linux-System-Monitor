@@ -88,10 +88,10 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼─────────┤
 │       │ Default    │ 15      │
 │       ╰────────────┴─────────╯
-├── http_server - [Path: http_server] Embedded HTTP server serving the local web application.
+├── http_server - [Path: http_server] Shared TCP/IP entry point for the embedded HTTP web interface and REST API.
 │   Full overwrite : --set http_server '{"host":"127.0.0.1","port":8080}'
 │   Reset block : --unset http_server
-│   ├── host - [String] Bind address for the embedded HTTP web server.
+│   ├── host - [String] Bind address for the shared HTTP and REST TCP/IP entry point.
 │   │   Default : "127.0.0.1" (restored via: --unset http_server:host)
 │   │   Set cmd : --set http_server:host 127.0.0.1
 │   │   ╭────────────┬─────────────╮
@@ -101,7 +101,7 @@ Application_Configuration - Configuration schema and command reference
 │   │   ├────────────┼─────────────┤
 │   │   │ Default    │ "127.0.0.1" │
 │   │   ╰────────────┴─────────────╯
-│   └── port - [Integer: 1024..65535] TCP port for the embedded HTTP web server.
+│   └── port - [Integer: 1024..65535] TCP port for the shared HTTP and REST TCP/IP entry point.
 │       Default : 8080 (restored via: --unset http_server:port)
 │       Set cmd : --set http_server:port 8080
 │       ╭────────────┬─────────╮
@@ -115,34 +115,10 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼─────────┤
 │       │ Default    │ 8080    │
 │       ╰────────────┴─────────╯
-└── rest_server - [Path: rest_server] REST API server exposing service status, threads, and Linux metrics.
-    Full overwrite : --set rest_server '{"cors-origin":"","host":"127.0.0.1","port":8081}'
+└── rest_server - [Path: rest_server] REST API worker settings exposing service status, threads, and Linux metrics through the shared entry point.
+    Full overwrite : --set rest_server '{"cors-origin":""}'
     Reset block : --unset rest_server
-    ├── host - [String] Bind address for the REST API server.
-    │   Default : "127.0.0.1" (restored via: --unset rest_server:host)
-    │   Set cmd : --set rest_server:host 127.0.0.1
-    │   ╭────────────┬─────────────╮
-    │   │ Constraint │ Value       │
-    │   ╞════════════╪═════════════╡
-    │   │ Type       │ String      │
-    │   ├────────────┼─────────────┤
-    │   │ Default    │ "127.0.0.1" │
-    │   ╰────────────┴─────────────╯
-    ├── port - [Integer: 1024..65535] TCP port for the REST API server.
-    │   Default : 8081 (restored via: --unset rest_server:port)
-    │   Set cmd : --set rest_server:port 8081
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 1024    │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 65535   │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 8081    │
-    │   ╰────────────┴─────────╯
-    └── cors-origin - [String] Allowed CORS origin for REST API responses; empty resolves to http://<http_host>:<http_port>.
+    └── cors-origin - [String] Allowed CORS origin for REST API responses; empty resolves to http://<bound-addr>.
         Default : "" (restored via: --unset rest_server:cors-origin)
         Set cmd : --set rest_server:cors-origin ""
         ╭────────────┬────────╮
