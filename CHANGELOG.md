@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.3.1) - 2026-12-15
+### ⛰️  Features
+- add periodic service self-update and update alerts [useReq] *(updater)*
+
+### 📚  Documentation
+- document periodic service self-update and update alerts [useReq] *(readme)*
+
 ## [0.3.0](https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0) - 2026-12-15
 ### ⛰️  Features
 - send lifecycle notifications on startup, reload, and shutdown [useReq] *(service)*
@@ -30,5 +37,7 @@
 # History
 
 - \[0.3.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
+- \[0.3.1\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.1
 
 [0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
+[0.3.1]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.3.1
