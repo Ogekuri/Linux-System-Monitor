@@ -73,6 +73,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-013**: MUST expose a responsive embedded JavaScript PWA over HTTP with light and dark themes, iOS Home Screen icons, and Web Push notification controls.
 - **PRJ-014**: MUST provide a modular monitoring framework inside the supervised `monitoring` worker with a pluggable `systemctl` system-state monitoring module.
 - **PRJ-015**: MUST provide an alerting engine inside the supervised `alerting` worker with hysteresis, anti-flood controls, and parallel Pushover and Web Push notification delivery.
+- **PRJ-016**: MUST provide an in-memory monitoring time-series database with periodic configurable disk persistence, boot reload, and automatic retention purging.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -96,6 +97,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-019**: MUST enforce strict separation forbidding `src/monitoring/` from importing `src/alerting/` or sending Pushover notifications directly.
 - **CTN-020**: MUST NOT expose `pushover-token`, `pushover-user`, VAPID private keys, or Web Push subscription `auth` and `p256dh` secrets in REST responses, `/config.json`, assets, or logs.
 - **CTN-021**: MUST hardcode the production Pushover API URL to `https://api.pushover.net/1/messages.json` without exposing a user configuration parameter, while allowing test-only Go option injection.
+- **CTN-022**: MUST implement the in-memory monitoring database and its compressed disk persistence using only Go standard library packages without third-party dependencies.
 
 ## 3. Requirements
 
@@ -269,6 +271,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-130**: MUST serve `/manifest.webmanifest` as `application/manifest+json; charset=utf-8` and `/sw.js` with `Service-Worker-Allowed: /` and `Cache-Control: no-cache` headers from `src/web/http_server.go`.
 - **DES-131**: MUST bundle transparent PNG and ICO icons alongside opaque `#f4f8fb`-padded iOS `apple-touch-icon` and maskable PWA icons under `src/web/assets/` derived from `icon-400x400.png`.
 - **DES-132**: MUST style `src/web/assets/style.css` using CSS custom properties aligned to the icon palette (`#03142a`, `#7c9bb0`, `#c6d8e4`), responsive media breakpoints, safe-area insets, and 44px minimum tap targets.
+- **DES-133**: MUST isolate the in-memory monitoring time-series database, atomic gzip-JSON persistence, retention purging, and periodic sync loop under `src/storage/`.
+- **DES-134**: MUST store named time-series samples in timestamp-sorted slices protected by `sync.RWMutex`, serving range queries via binary search and returning cloned slices.
+- **DES-135**: MUST persist database snapshots outside the in-memory lock via a versioned gzip-JSON envelope written atomically to a same-directory temporary file with `0600` permissions, `fsync`, and rename.
+- **DES-136**: MUST run the periodic database save and retention purge loop as a supervisor-managed background goroutine while keeping `Supervisor.Threads()` restricted to the four canonical supervised workers.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -395,6 +401,14 @@ Options:
 - **REQ-096**: MUST provide a responsive layout across desktop, tablet, iPad, and iPhone viewports with `viewport-fit=cover`, safe-area padding, touch-scrollable tables, zero horizontal overflow, and preserved legacy DOM identifiers.
 - **REQ-097**: MUST support iPhone and iPad Home Screen installation via `manifest.webmanifest` (`display: standalone`), `apple-mobile-web-app-*` meta tags, opaque `apple-touch-icon` links, and standard favicons without external URLs.
 - **REQ-098**: MUST register `/sw.js` to handle background `push` and `notificationclick` events, provide UI controls for Web Push subscription with iOS standalone/HTTPS guidance, and support deduplicated foreground fallback alerts.
+- **REQ-099**: MUST define canonical section `database` with `path` (String, default `""`), `save-interval-sec` (Integer `1..86400`, default `60`), and `retention-days` (Integer `1..3650`, default `30`).
+- **REQ-100**: MUST resolve an empty `database:path` to `$HOME/.local/state/systemmonitor/monitoring.db.gz`, creating missing parent directories with `0700` permissions and persisting database files with `0600` permissions.
+- **REQ-101**: MUST record single and batch numeric monitoring samples in memory ordered by timestamp, upserting identical timestamps and ignoring empty series names or non-finite values.
+- **REQ-102**: MUST reload the persisted database file automatically during service startup before starting workers, initializing empty when absent and returning a startup error without overwriting a corrupted file.
+- **REQ-103**: MUST automatically purge records strictly older than `retention-days` days on boot reload, on every periodic sync cycle, before saving, and immediately upon tightening retention configuration.
+- **REQ-104**: MUST periodically save dirty database changes to disk every `save-interval-sec` seconds, skipping disk writes when unmodified and logging errors without crashing the service.
+- **REQ-105**: MUST update `database:save-interval-sec` and `database:retention-days` live on `SIGHUP`, keeping the active `database:path` with a warning log until restart when the path changes.
+- **REQ-106**: MUST stop workers before halting the database sync loop and flush a final purged snapshot to disk on graceful shutdown (`SIGTERM`/`SIGINT`) and soft restart (`SIGUSR1`).
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -464,3 +478,7 @@ Options:
 - **TST-067**: MUST verify `DES-114`, `DES-130`, `DES-131`, `REQ-068`, and `REQ-069` by requesting `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`, and `OPTIONS` CORS headers through the shared listener.
 - **TST-068**: MUST verify `REQ-088`, `REQ-092`, `REQ-093`, and `CTN-020` via REST tests on `/api/v1/push/{config,subscribe,unsubscribe}` and `/api/v1/status` checking validation, persistence, subscriber count, and zero secret exposure.
 - **TST-069**: MUST verify `DES-132`, `REQ-071`, `REQ-095` through `REQ-098`, and `CTN-016` via `node tests/web_ui_test.js` covering theme detection/override, responsive/safe-area CSS, PWA/iOS metadata, service worker push/click handlers, and Web Push controls.
+- **TST-070**: MUST verify `REQ-099` and `REQ-100` by testing CLI `--get`, `--set`, `--unset`, `--print`, `--info`, bounds validation, default database path resolution, and updated configuration tree goldens.
+- **TST-071**: MUST verify `CTN-022`, `DES-133`, `DES-134`, `DES-135`, `REQ-101`, `REQ-103`, and `REQ-104` via unit tests covering recording, binary-search queries, gzip-JSON atomic round-trip, `0600` permissions, retention purging, dirty-skip, and `-race` concurrency.
+- **TST-072**: MUST verify `REQ-102` via unit and supervisor tests covering clean startup on missing database file and startup error without corrupt-file modification on malformed database files.
+- **TST-073**: MUST verify `DES-136`, `REQ-104`, `REQ-105`, and `REQ-106` via supervisor lifecycle tests covering boot reload, periodic flush, live `SIGHUP` database reload, `SIGTERM` final flush, `SIGUSR1` flush/restart, and four-worker `Threads()` preservation.

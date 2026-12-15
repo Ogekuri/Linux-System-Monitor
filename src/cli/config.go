@@ -17,6 +17,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
+	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
 )
 
 type paramKind int
@@ -45,7 +46,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -242,6 +243,34 @@ var schema = []section{
 				description: "Web Push VAPID key and subscription state file; empty uses $HOME/.local/state/systemmonitor/webpush.json.",
 				kind:        kindString,
 				def:         "",
+			},
+		},
+	},
+	{
+		name:        "database",
+		description: "In-memory monitoring time-series database persistence and retention settings.",
+		params: []parameter{
+			{
+				name:        "path",
+				description: "Monitoring database file path; empty uses $HOME/.local/state/systemmonitor/monitoring.db.gz.",
+				kind:        kindString,
+				def:         "",
+			},
+			{
+				name:        "save-interval-sec",
+				description: "Periodic interval in seconds for flushing dirty in-memory database changes to disk.",
+				kind:        kindInteger,
+				def:         60,
+				min:         1,
+				max:         86400,
+			},
+			{
+				name:        "retention-days",
+				description: "Maximum age in days before monitoring database records are automatically purged.",
+				kind:        kindInteger,
+				def:         30,
+				min:         1,
+				max:         3650,
 			},
 		},
 	},
@@ -586,7 +615,7 @@ func checkDisabled(path string) bool {
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 // @return Validated service.Config or a descriptive error.
-// @satisfies DES-058 DES-108 DES-119 DES-124 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090
+// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100
 func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
 	root := object{}
 	data, err := os.ReadFile(path)
@@ -609,12 +638,14 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 	restSec, _, _ := resolve("rest_server")
 	monSec, _, _ := resolve("monitoring")
 	alertSec, _, _ := resolve("alerting")
+	dbSec, _, _ := resolve("database")
 
 	svcVals := svcSec.effective(root)
 	httpVals := httpSec.effective(root)
 	restVals := restSec.effective(root)
 	monVals := monSec.effective(root)
 	alertVals := alertSec.effective(root)
+	dbVals := dbSec.effective(root)
 
 	httpHost := httpVals["host"].(string)
 	httpPort := httpVals["port"].(int)
@@ -646,6 +677,11 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 			WebPushEnabled:          alertVals["web-push-enabled"].(string) == "yes",
 			WebPushSubject:          alertVals["web-push-subject"].(string),
 			WebPushStateFile:        service.ResolveWebPushStateFile(alertVals["web-push-state-file"].(string), home),
+		},
+		Database: storage.Config{
+			Path:          service.ResolveDatabaseFile(dbVals["path"].(string), home),
+			SaveInterval:  time.Duration(dbVals["save-interval-sec"].(int)) * time.Second,
+			RetentionDays: dbVals["retention-days"].(int),
 		},
 	}
 	if err := cfg.Validate(); err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
+	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
 )
 
 type syncBuffer struct {
@@ -1054,4 +1055,214 @@ func TestSupervisorWebPushEndToEndAndSIGHUP(t *testing.T) {
 		c := s.WebPushConfig()
 		return s.AppStatus().ReloadCount == 1 && !c.Enabled && c.Subject == "mailto:reloaded@example.com"
 	}, "SIGHUP live reload of Web Push settings")
+}
+
+// @satisfies TST-072 TST-073 PRJ-016 DES-136 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106
+func TestSupervisorDatabaseLifecycleReloadAndCorruptBoot(t *testing.T) {
+	// Part A: Corrupt database file must fail startup cleanly without overwriting the file.
+	corruptDir := t.TempDir()
+	corruptDB := filepath.Join(corruptDir, "corrupt.db.gz")
+	corruptPayload := []byte("not-a-valid-gzip-database")
+	if err := os.WriteFile(corruptDB, corruptPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corruptCfg := service.Config{
+		PIDFile:         filepath.Join(corruptDir, "systemmonitor.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 3 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Database: storage.Config{
+			Path:          corruptDB,
+			SaveInterval:  60 * time.Second,
+			RetentionDays: 30,
+		},
+	}
+	var corruptOut, corruptErr bytes.Buffer
+	if code := service.NewSupervisor(service.Options{
+		Config:   corruptCfg,
+		ProcRoot: syntheticProc(t),
+		Stdout:   &corruptOut,
+		Stderr:   &corruptErr,
+	}).Run(); code != service.ExitError {
+		t.Fatalf("expected ExitError on corrupt database startup, got %d", code)
+	}
+	equal(t, corruptOut.String(), "")
+	contains(t, corruptErr.String(), "database boot reload failed")
+	afterCorrupt, err := os.ReadFile(corruptDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterCorrupt, corruptPayload) {
+		t.Fatal("corrupt database file was modified on failed startup")
+	}
+
+	// Part B: Full supervisor lifecycle (boot reload + boot purge, periodic flush, SIGHUP live reload, SIGUSR1 soft restart, SIGTERM final flush).
+	workDir := t.TempDir()
+	dbPath := filepath.Join(workDir, "state", "monitoring.db.gz")
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+
+	// Seed database at May 1 with a point that will be 40 days old once we boot on June 10.
+	seeder := storage.NewStore(storage.StoreOptions{
+		Config: storage.Config{Path: dbPath, SaveInterval: time.Minute, RetentionDays: 60},
+		Now:    nowFn,
+	})
+	bootTime := curTime.Add(40 * 24 * time.Hour)
+	seeder.Record("cpu.total", curTime, 11.0)                       // 40d old at boot -> purged on boot
+	seeder.Record("cpu.total", bootTime.Add(-20*24*time.Hour), 22.0) // 20d old at boot -> purged on SIGHUP tighten to 10d
+	seeder.Record("cpu.total", bootTime.Add(-1*time.Hour), 33.0)     // 1h old at boot -> retained
+	if err := seeder.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance clock to June 10 before booting supervisor.
+	clockMu.Lock()
+	curTime = bootTime
+	clockMu.Unlock()
+
+	baseCfg := service.Config{
+		PIDFile:         filepath.Join(workDir, "systemmonitor.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 5 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:     time.Hour,
+			SystemctlEnabled: false,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 false,
+			FailThreshold:           3,
+			RecoveryThreshold:       2,
+			MaxNotificationsPerHour: 20,
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          dbPath,
+			SaveInterval:  40 * time.Millisecond,
+			RetentionDays: 30,
+		},
+	}
+
+	var cfgMu sync.Mutex
+	reloadCfg := baseCfg
+
+	sigCh := make(chan os.Signal, 8)
+	ready := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Version:  "0.2.0",
+		Config:   baseCfg,
+		ProcRoot: syntheticProc(t),
+		Stdout:   &outBuf,
+		Stderr:   &logBuf,
+		Signals:  sigCh,
+		Now:      nowFn,
+		CommandRunner: func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			return []byte("running\n"), nil, 0, nil
+		},
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return reloadCfg, nil
+		},
+		OnReady: func(s *service.Supervisor) { ready <- s },
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	s := <-ready
+
+	// Verify exactly four canonical workers remain in Threads().
+	if threads := s.Threads(); len(threads) != 4 {
+		t.Fatalf("expected exactly 4 canonical workers in Threads(), got %d", len(threads))
+	}
+
+	// Verify boot reload loaded the 2 retained points and purged the 40d-old point.
+	bootPts := s.Storage().Query("cpu.total", time.Time{}, time.Time{})
+	if len(bootPts) != 2 || bootPts[0].Value != 22.0 || bootPts[1].Value != 33.0 {
+		t.Fatalf("unexpected boot-reloaded points: %+v", bootPts)
+	}
+
+	// Record a live metric and verify periodic THR:main#storage-sync saves it automatically.
+	s.Storage().Record("cpu.total", bootTime.Add(-30*time.Minute), 44.0)
+	waitUntil(t, 2*time.Second, func() bool {
+		st := s.Storage().Stats()
+		return st.SaveCount >= 1 && !st.Dirty
+	}, "periodic storage-sync flush")
+
+	// SIGHUP: tighten retention to 10d, adjust save interval, and attempt path change (must warn & preserve active path).
+	cfgMu.Lock()
+	reloadCfg = baseCfg
+	reloadCfg.Database.Path = filepath.Join(workDir, "ignored-new-path.db.gz")
+	reloadCfg.Database.SaveInterval = 10 * time.Minute
+	reloadCfg.Database.RetentionDays = 10
+	cfgMu.Unlock()
+
+	sigCh <- syscall.SIGHUP
+	waitUntil(t, 3*time.Second, func() bool {
+		return s.AppStatus().ReloadCount == 1
+	}, "SIGHUP database config reload")
+
+	equal(t, s.Storage().Path(), dbPath)
+	contains(t, logBuf.String(), "database:path changed in config")
+	afterSighup := s.Storage().Query("cpu.total", time.Time{}, time.Time{})
+	if len(afterSighup) != 2 || afterSighup[0].Value != 33.0 || afterSighup[1].Value != 44.0 {
+		t.Fatalf("expected 20d point purged immediately on SIGHUP retention tighten, got %+v", afterSighup)
+	}
+
+	// Record point and trigger SIGUSR1 soft restart; verify flush occurred during soft restart and 4 workers resume.
+	s.Storage().Record("cpu.total", bootTime.Add(-15*time.Minute), 55.0)
+	sigCh <- syscall.SIGUSR1
+	waitUntil(t, 3*time.Second, func() bool {
+		return s.AppStatus().SoftRestartCount == 1 && len(s.Threads()) == 4 && s.Threads()[0].State == service.StateRunning
+	}, "SIGUSR1 soft restart with database flush")
+
+	diskAfterRestart := storage.NewStore(storage.StoreOptions{
+		Config: storage.Config{Path: dbPath, SaveInterval: time.Minute, RetentionDays: 10},
+		Now:    nowFn,
+	})
+	if err := diskAfterRestart.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if pts := diskAfterRestart.Query("cpu.total", time.Time{}, time.Time{}); len(pts) != 3 || pts[2].Value != 55.0 {
+		t.Fatalf("expected SIGUSR1 soft restart to flush 55.0 to disk, got %+v", pts)
+	}
+
+	// Record one final point (with 10-minute periodic interval so periodic tick will not fire) and send SIGTERM.
+	s.Storage().Record("cpu.total", bootTime.Add(-5*time.Minute), 66.0)
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK on SIGTERM, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for supervisor SIGTERM shutdown")
+	}
+
+	// Verify final SIGTERM flush persisted 66.0 synchronously before exit.
+	diskFinal := storage.NewStore(storage.StoreOptions{
+		Config: storage.Config{Path: dbPath, SaveInterval: time.Minute, RetentionDays: 10},
+		Now:    nowFn,
+	})
+	if err := diskFinal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	finalPts := diskFinal.Query("cpu.total", time.Time{}, time.Time{})
+	if len(finalPts) != 4 || finalPts[3].Value != 66.0 {
+		t.Fatalf("expected SIGTERM final flush to persist 66.0, got %+v", finalPts)
+	}
 }

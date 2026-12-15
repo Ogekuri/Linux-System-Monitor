@@ -11,12 +11,13 @@ import (
 
 	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
+	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
 )
 
 // Config holds the resolved runtime configuration for the supervised service.
-// @brief Carry validated service, shared TCP entry-point, REST CORS, monitoring, and alerting runtime settings.
+// @brief Carry validated service, shared TCP entry-point, REST CORS, monitoring, alerting, and database runtime settings.
 // @details Constructed by the CLI configuration loader and reloaded on SIGHUP and SIGUSR1.
-// @satisfies DES-105 DES-119 DES-124 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077
+// @satisfies DES-105 DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-100
 type Config struct {
 	PIDFile         string
 	SyslogEnabled   bool
@@ -28,18 +29,21 @@ type Config struct {
 	CORSOrigin      string
 	Monitoring      monitoring.Config
 	Alerting        alerting.Config
+	Database        storage.Config
 }
 
 // DefaultConfig returns a Config populated with safe local-only defaults.
 // @brief Construct default service settings.
-// @details Binds the single shared TCP/IP entry-point listener to 127.0.0.1:8080 with 15s shutdown timeout and canonical monitoring/alerting defaults.
-// @param home User home directory for fallback PID and Web Push state path resolution.
+// @details Binds the single shared TCP/IP entry-point listener to 127.0.0.1:8080 with 15s shutdown timeout and canonical monitoring/alerting/database defaults.
+// @param home User home directory for fallback PID, Web Push state, and database path resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment value.
 // @return Default Config instance.
-// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090
+// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100
 func DefaultConfig(home, xdgRuntimeDir string) Config {
 	alertCfg := alerting.DefaultConfig()
 	alertCfg.WebPushStateFile = ResolveWebPushStateFile("", home)
+	dbCfg := storage.DefaultConfig()
+	dbCfg.Path = ResolveDatabaseFile("", home)
 	return Config{
 		PIDFile:         ResolvePIDFile("", home, xdgRuntimeDir),
 		SyslogEnabled:   true,
@@ -51,7 +55,22 @@ func DefaultConfig(home, xdgRuntimeDir string) Config {
 		CORSOrigin:      "",
 		Monitoring:      monitoring.DefaultConfig(),
 		Alerting:        alertCfg,
+		Database:        dbCfg,
 	}
+}
+
+// ResolveDatabaseFile resolves an empty configured database path to $HOME/.local/state/systemmonitor/monitoring.db.gz.
+// @brief Resolve the effective monitoring database file path.
+// @details Complexity: O(1). Side effects: none.
+// @param configured Explicit database:path value from configuration (may be empty).
+// @param home User home directory path.
+// @return Resolved monitoring database file path.
+// @satisfies REQ-100
+func ResolveDatabaseFile(configured, home string) string {
+	if strings.TrimSpace(configured) != "" {
+		return strings.TrimSpace(configured)
+	}
+	return filepath.Join(home, ".local", "state", "systemmonitor", "monitoring.db.gz")
 }
 
 // ResolveWebPushStateFile resolves an empty configured path to $HOME/.local/state/systemmonitor/webpush.json.
@@ -111,10 +130,10 @@ func (c Config) ListenAddr() string {
 }
 
 // Validate verifies runtime invariants for the single shared TCP/IP entry point and service settings.
-// @brief Validate runtime service, monitoring, and alerting configuration invariants.
-// @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting bounds.
+// @brief Validate runtime service, monitoring, alerting, and database configuration invariants.
+// @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting/database bounds.
 // @return Nil if valid, or a descriptive validation error.
-// @satisfies DES-119 DES-124 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077
+// @satisfies DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.PIDFile) == "" {
 		return fmt.Errorf("service pid-file must not be empty")
@@ -156,6 +175,12 @@ func (c Config) Validate() error {
 		if !strings.HasPrefix(sub, "mailto:") && !strings.HasPrefix(sub, "https://") {
 			return fmt.Errorf("alerting:web-push-subject must start with mailto: or https://")
 		}
+	}
+	if c.Database.SaveInterval < 0 || c.Database.SaveInterval > storage.MaxSaveInterval {
+		return fmt.Errorf("database:save-interval-sec must be between 1 and 86400 seconds")
+	}
+	if c.Database.RetentionDays < 0 || c.Database.RetentionDays > storage.MaxRetentionDays {
+		return fmt.Errorf("database:retention-days must be between 1 and 3650 days")
 	}
 	return nil
 }

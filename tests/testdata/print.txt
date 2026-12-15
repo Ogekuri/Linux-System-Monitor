@@ -128,76 +128,137 @@ Application_Configuration - Current configuration
 │       ├─────┼───────┤
 │       │ [ ] │ "no"  │
 │       ╰─────┴───────╯
-└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
-    ├── enabled = "yes" (default)
-    │   ╭─────┬───────╮
-    │   │ Sel │ Value │
-    │   ╞═════╪═══════╡
-    │   │ [*] │ "yes" │
-    │   ├─────┼───────┤
-    │   │ [ ] │ "no"  │
-    │   ╰─────┴───────╯
-    ├── fail-threshold = 3 (default)
-    │   ╭──────────┬─────────╮
-    │   │ Property │ Value   │
-    │   ╞══════════╪═════════╡
-    │   │ Type     │ Integer │
-    │   ├──────────┼─────────┤
-    │   │ Range    │ 1..100  │
-    │   ├──────────┼─────────┤
-    │   │ Current  │ 3       │
-    │   ├──────────┼─────────┤
-    │   │ Default  │ 3       │
-    │   ╰──────────┴─────────╯
-    ├── recovery-threshold = 2 (default)
-    │   ╭──────────┬─────────╮
-    │   │ Property │ Value   │
-    │   ╞══════════╪═════════╡
-    │   │ Type     │ Integer │
-    │   ├──────────┼─────────┤
-    │   │ Range    │ 1..100  │
-    │   ├──────────┼─────────┤
-    │   │ Current  │ 2       │
-    │   ├──────────┼─────────┤
-    │   │ Default  │ 2       │
-    │   ╰──────────┴─────────╯
-    ├── cooldown-sec = 300 (default)
-    │   ╭──────────┬──────────╮
-    │   │ Property │ Value    │
-    │   ╞══════════╪══════════╡
-    │   │ Type     │ Integer  │
-    │   ├──────────┼──────────┤
-    │   │ Range    │ 0..86400 │
-    │   ├──────────┼──────────┤
-    │   │ Current  │ 300      │
-    │   ├──────────┼──────────┤
-    │   │ Default  │ 300      │
-    │   ╰──────────┴──────────╯
-    ├── repeat-interval-sec = 3600 (default)
-    │   ╭──────────┬──────────╮
-    │   │ Property │ Value    │
-    │   ╞══════════╪══════════╡
-    │   │ Type     │ Integer  │
-    │   ├──────────┼──────────┤
-    │   │ Range    │ 0..86400 │
-    │   ├──────────┼──────────┤
-    │   │ Current  │ 3600     │
-    │   ├──────────┼──────────┤
-    │   │ Default  │ 3600     │
-    │   ╰──────────┴──────────╯
-    ├── max-notifications-per-hour = 20 (default)
-    │   ╭──────────┬─────────╮
-    │   │ Property │ Value   │
-    │   ╞══════════╪═════════╡
-    │   │ Type     │ Integer │
-    │   ├──────────┼─────────┤
-    │   │ Range    │ 1..1000 │
-    │   ├──────────┼─────────┤
-    │   │ Current  │ 20      │
-    │   ├──────────┼─────────┤
-    │   │ Default  │ 20      │
-    │   ╰──────────┴─────────╯
-    ├── pushover-token = "" (default)
+├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
+│   ├── enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── fail-threshold = 3 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..100  │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 3       │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 3       │
+│   │   ╰──────────┴─────────╯
+│   ├── recovery-threshold = 2 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..100  │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 2       │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 2       │
+│   │   ╰──────────┴─────────╯
+│   ├── cooldown-sec = 300 (default)
+│   │   ╭──────────┬──────────╮
+│   │   │ Property │ Value    │
+│   │   ╞══════════╪══════════╡
+│   │   │ Type     │ Integer  │
+│   │   ├──────────┼──────────┤
+│   │   │ Range    │ 0..86400 │
+│   │   ├──────────┼──────────┤
+│   │   │ Current  │ 300      │
+│   │   ├──────────┼──────────┤
+│   │   │ Default  │ 300      │
+│   │   ╰──────────┴──────────╯
+│   ├── repeat-interval-sec = 3600 (default)
+│   │   ╭──────────┬──────────╮
+│   │   │ Property │ Value    │
+│   │   ╞══════════╪══════════╡
+│   │   │ Type     │ Integer  │
+│   │   ├──────────┼──────────┤
+│   │   │ Range    │ 0..86400 │
+│   │   ├──────────┼──────────┤
+│   │   │ Current  │ 3600     │
+│   │   ├──────────┼──────────┤
+│   │   │ Default  │ 3600     │
+│   │   ╰──────────┴──────────╯
+│   ├── max-notifications-per-hour = 20 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..1000 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 20      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 20      │
+│   │   ╰──────────┴─────────╯
+│   ├── pushover-token = "" (default)
+│   │   ╭──────────┬────────╮
+│   │   │ Property │ Value  │
+│   │   ╞══════════╪════════╡
+│   │   │ Type     │ String │
+│   │   ├──────────┼────────┤
+│   │   │ Current  │ ""     │
+│   │   ├──────────┼────────┤
+│   │   │ Default  │ ""     │
+│   │   ╰──────────┴────────╯
+│   ├── pushover-user = "" (default)
+│   │   ╭──────────┬────────╮
+│   │   │ Property │ Value  │
+│   │   ╞══════════╪════════╡
+│   │   │ Type     │ String │
+│   │   ├──────────┼────────┤
+│   │   │ Current  │ ""     │
+│   │   ├──────────┼────────┤
+│   │   │ Default  │ ""     │
+│   │   ╰──────────┴────────╯
+│   ├── pushover-priority = 0 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ -2..2   │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 0       │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 0       │
+│   │   ╰──────────┴─────────╯
+│   ├── web-push-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── web-push-subject = "mailto:systemmonitor@localhost" (default)
+│   │   ╭──────────┬──────────────────────────────────╮
+│   │   │ Property │ Value                            │
+│   │   ╞══════════╪══════════════════════════════════╡
+│   │   │ Type     │ String                           │
+│   │   ├──────────┼──────────────────────────────────┤
+│   │   │ Current  │ "mailto:systemmonitor@localhost" │
+│   │   ├──────────┼──────────────────────────────────┤
+│   │   │ Default  │ "mailto:systemmonitor@localhost" │
+│   │   ╰──────────┴──────────────────────────────────╯
+│   └── web-push-state-file = "" (default)
+│       ╭──────────┬────────╮
+│       │ Property │ Value  │
+│       ╞══════════╪════════╡
+│       │ Type     │ String │
+│       ├──────────┼────────┤
+│       │ Current  │ ""     │
+│       ├──────────┼────────┤
+│       │ Default  │ ""     │
+│       ╰──────────┴────────╯
+└── database - [Path: database] In-memory monitoring time-series database persistence and retention settings.
+    ├── path = "" (default)
     │   ╭──────────┬────────╮
     │   │ Property │ Value  │
     │   ╞══════════╪════════╡
@@ -207,53 +268,27 @@ Application_Configuration - Current configuration
     │   ├──────────┼────────┤
     │   │ Default  │ ""     │
     │   ╰──────────┴────────╯
-    ├── pushover-user = "" (default)
-    │   ╭──────────┬────────╮
-    │   │ Property │ Value  │
-    │   ╞══════════╪════════╡
-    │   │ Type     │ String │
-    │   ├──────────┼────────┤
-    │   │ Current  │ ""     │
-    │   ├──────────┼────────┤
-    │   │ Default  │ ""     │
-    │   ╰──────────┴────────╯
-    ├── pushover-priority = 0 (default)
-    │   ╭──────────┬─────────╮
-    │   │ Property │ Value   │
-    │   ╞══════════╪═════════╡
-    │   │ Type     │ Integer │
-    │   ├──────────┼─────────┤
-    │   │ Range    │ -2..2   │
-    │   ├──────────┼─────────┤
-    │   │ Current  │ 0       │
-    │   ├──────────┼─────────┤
-    │   │ Default  │ 0       │
-    │   ╰──────────┴─────────╯
-    ├── web-push-enabled = "yes" (default)
-    │   ╭─────┬───────╮
-    │   │ Sel │ Value │
-    │   ╞═════╪═══════╡
-    │   │ [*] │ "yes" │
-    │   ├─────┼───────┤
-    │   │ [ ] │ "no"  │
-    │   ╰─────┴───────╯
-    ├── web-push-subject = "mailto:systemmonitor@localhost" (default)
-    │   ╭──────────┬──────────────────────────────────╮
-    │   │ Property │ Value                            │
-    │   ╞══════════╪══════════════════════════════════╡
-    │   │ Type     │ String                           │
-    │   ├──────────┼──────────────────────────────────┤
-    │   │ Current  │ "mailto:systemmonitor@localhost" │
-    │   ├──────────┼──────────────────────────────────┤
-    │   │ Default  │ "mailto:systemmonitor@localhost" │
-    │   ╰──────────┴──────────────────────────────────╯
-    └── web-push-state-file = "" (default)
-        ╭──────────┬────────╮
-        │ Property │ Value  │
-        ╞══════════╪════════╡
-        │ Type     │ String │
-        ├──────────┼────────┤
-        │ Current  │ ""     │
-        ├──────────┼────────┤
-        │ Default  │ ""     │
-        ╰──────────┴────────╯
+    ├── save-interval-sec = 60 (default)
+    │   ╭──────────┬──────────╮
+    │   │ Property │ Value    │
+    │   ╞══════════╪══════════╡
+    │   │ Type     │ Integer  │
+    │   ├──────────┼──────────┤
+    │   │ Range    │ 1..86400 │
+    │   ├──────────┼──────────┤
+    │   │ Current  │ 60       │
+    │   ├──────────┼──────────┤
+    │   │ Default  │ 60       │
+    │   ╰──────────┴──────────╯
+    └── retention-days = 30 (default)
+        ╭──────────┬─────────╮
+        │ Property │ Value   │
+        ╞══════════╪═════════╡
+        │ Type     │ Integer │
+        ├──────────┼─────────┤
+        │ Range    │ 1..3650 │
+        ├──────────┼─────────┤
+        │ Current  │ 30      │
+        ├──────────┼─────────┤
+        │ Default  │ 30      │
+        ╰──────────┴─────────╯

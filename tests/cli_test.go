@@ -125,11 +125,13 @@ func TestConfigurationTrees(t *testing.T) {
 				"├── http_server - [Path: http_server]",
 				"├── rest_server - [Path: rest_server]",
 				"├── monitoring - [Path: monitoring]",
-				"└── alerting - [Path: alerting]",
+				"├── alerting - [Path: alerting]",
+				"└── database - [Path: database]",
 				"\n│   └── disable-version-check",
 				"\n│   └── cors-origin",
 				"\n│   └── systemctl-enabled",
-				"\n    └── web-push-state-file",
+				"\n│   └── web-push-state-file",
+				"\n    └── retention-days",
 				"\n        ╭",
 				"\n        ╞",
 				"\n        ├",
@@ -537,5 +539,68 @@ func TestWebPushConfigurationSchema(t *testing.T) {
 
 	// Unsetting restores schema defaults and prunes config back to empty object.
 	equal(t, invoke(t, 0, "--unset", "alerting"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-070 REQ-099 REQ-100 DES-108 DES-109
+func TestDatabaseConfigurationSchema(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	// Verify database schema defaults via CLI and LoadServiceConfig.
+	equal(t, invoke(t, 0, "--get", "database:path"), "\"\"\n")
+	equal(t, invoke(t, 0, "--get", "database:save-interval-sec"), "60\n")
+	equal(t, invoke(t, 0, "--get", "database:retention-days"), "30\n")
+
+	defCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, defCfg.Database.Path, filepath.Join(home, ".local", "state", "systemmonitor", "monitoring.db.gz"))
+	if defCfg.Database.SaveInterval != 60*time.Second {
+		t.Fatalf("expected default SaveInterval 60s, got %v", defCfg.Database.SaveInterval)
+	}
+	if defCfg.Database.RetentionDays != 30 {
+		t.Fatalf("expected default RetentionDays 30, got %d", defCfg.Database.RetentionDays)
+	}
+
+	// Set custom database overrides and verify --print, --info, and LoadServiceConfig mapping.
+	customDB := filepath.Join(home, "custom-monitoring.db.gz")
+	equal(t, invoke(t, 0, "--set", "database:path", customDB), "")
+	equal(t, invoke(t, 0, "--set", "database:save-interval-sec", "120"), "")
+	equal(t, invoke(t, 0, "--set", "database:retention-days", "90"), "")
+
+	contains(t, invoke(t, 0, "--print", "database:save-interval-sec"), "save-interval-sec = 120 (custom | default: 60)")
+	contains(t, invoke(t, 0, "--print", "database:retention-days"), "retention-days = 90 (custom | default: 30)")
+	contains(t, invoke(t, 0, "--info", "database:path"), "monitoring.db.gz")
+	contains(t, invoke(t, 0, "--info", "database:save-interval-sec"), "[Integer: 1..86400]", "Set cmd : --set database:save-interval-sec 60")
+	contains(t, invoke(t, 0, "--info", "database:retention-days"), "[Integer: 1..3650]", "Set cmd : --set database:retention-days 30")
+
+	customCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, customCfg.Database.Path, customDB)
+	if customCfg.Database.SaveInterval != 120*time.Second || customCfg.Database.RetentionDays != 90 {
+		t.Fatalf("unexpected custom database config: %+v", customCfg.Database)
+	}
+
+	// Verify out-of-range integer values and unknown parameters are rejected without mutating config.
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "database:save-interval-sec", "0"},
+		{"--set", "database:save-interval-sec", "86401"},
+		{"--set", "database:save-interval-sec", "fast"},
+		{"--set", "database:retention-days", "0"},
+		{"--set", "database:retention-days", "3651"},
+		{"--set", "database:retention-days", "-5"},
+		{"--get", "database:unknown-key"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	// Unsetting restores schema defaults and prunes config back to empty object.
+	equal(t, invoke(t, 0, "--unset", "database"), "")
 	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
 }

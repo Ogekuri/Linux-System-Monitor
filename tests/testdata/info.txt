@@ -156,93 +156,161 @@ Application_Configuration - Configuration schema and command reference
 │       ├───────┼─────────┼─────────┤
 │       │ no    │         │ -       │
 │       ╰───────┴─────────┴─────────╯
-└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
-    Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'
-    Reset block : --unset alerting
-    ├── enabled - [Selection: 2 allowed values] Enable alert state evaluation and notification dispatch in the alerting worker.
-    │   Default : "yes" (restored via: --unset alerting:enabled)
-    │   Set cmd : --set alerting:enabled yes
-    │   Allowed Values:
-    │   ╭───────┬─────────┬─────────╮
-    │   │ Value │ Default │ Meaning │
-    │   ╞═══════╪═════════╪═════════╡
-    │   │ yes   │ default │ -       │
-    │   ├───────┼─────────┼─────────┤
-    │   │ no    │         │ -       │
-    │   ╰───────┴─────────┴─────────╯
-    ├── fail-threshold - [Integer: 1..100] Consecutive unhealthy samples required before transitioning an alert to firing.
-    │   Default : 3 (restored via: --unset alerting:fail-threshold)
-    │   Set cmd : --set alerting:fail-threshold 3
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 1       │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 100     │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 3       │
-    │   ╰────────────┴─────────╯
-    ├── recovery-threshold - [Integer: 1..100] Consecutive healthy samples required before resolving a firing alert.
-    │   Default : 2 (restored via: --unset alerting:recovery-threshold)
-    │   Set cmd : --set alerting:recovery-threshold 2
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 1       │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 100     │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 2       │
-    │   ╰────────────┴─────────╯
-    ├── cooldown-sec - [Integer: 0..86400] Minimum seconds between repeated firing notifications for the same alert key.
-    │   Default : 300 (restored via: --unset alerting:cooldown-sec)
-    │   Set cmd : --set alerting:cooldown-sec 300
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 0       │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 86400   │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 300     │
-    │   ╰────────────┴─────────╯
-    ├── repeat-interval-sec - [Integer: 0..86400] Interval in seconds for ongoing firing reminders; 0 disables repeat notifications.
-    │   Default : 3600 (restored via: --unset alerting:repeat-interval-sec)
-    │   Set cmd : --set alerting:repeat-interval-sec 3600
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 0       │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 86400   │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 3600    │
-    │   ╰────────────┴─────────╯
-    ├── max-notifications-per-hour - [Integer: 1..1000] Global sliding-window cap on notifications sent per hour across all alert keys.
-    │   Default : 20 (restored via: --unset alerting:max-notifications-per-hour)
-    │   Set cmd : --set alerting:max-notifications-per-hour 20
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 1       │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 1000    │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 20      │
-    │   ╰────────────┴─────────╯
-    ├── pushover-token - [String] Pushover application API token; empty disables outbound Pushover delivery.
-    │   Default : "" (restored via: --unset alerting:pushover-token)
-    │   Set cmd : --set alerting:pushover-token ""
+├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
+│   Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'
+│   Reset block : --unset alerting
+│   ├── enabled - [Selection: 2 allowed values] Enable alert state evaluation and notification dispatch in the alerting worker.
+│   │   Default : "yes" (restored via: --unset alerting:enabled)
+│   │   Set cmd : --set alerting:enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── fail-threshold - [Integer: 1..100] Consecutive unhealthy samples required before transitioning an alert to firing.
+│   │   Default : 3 (restored via: --unset alerting:fail-threshold)
+│   │   Set cmd : --set alerting:fail-threshold 3
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 100     │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 3       │
+│   │   ╰────────────┴─────────╯
+│   ├── recovery-threshold - [Integer: 1..100] Consecutive healthy samples required before resolving a firing alert.
+│   │   Default : 2 (restored via: --unset alerting:recovery-threshold)
+│   │   Set cmd : --set alerting:recovery-threshold 2
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 100     │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 2       │
+│   │   ╰────────────┴─────────╯
+│   ├── cooldown-sec - [Integer: 0..86400] Minimum seconds between repeated firing notifications for the same alert key.
+│   │   Default : 300 (restored via: --unset alerting:cooldown-sec)
+│   │   Set cmd : --set alerting:cooldown-sec 300
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 0       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 86400   │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 300     │
+│   │   ╰────────────┴─────────╯
+│   ├── repeat-interval-sec - [Integer: 0..86400] Interval in seconds for ongoing firing reminders; 0 disables repeat notifications.
+│   │   Default : 3600 (restored via: --unset alerting:repeat-interval-sec)
+│   │   Set cmd : --set alerting:repeat-interval-sec 3600
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 0       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 86400   │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 3600    │
+│   │   ╰────────────┴─────────╯
+│   ├── max-notifications-per-hour - [Integer: 1..1000] Global sliding-window cap on notifications sent per hour across all alert keys.
+│   │   Default : 20 (restored via: --unset alerting:max-notifications-per-hour)
+│   │   Set cmd : --set alerting:max-notifications-per-hour 20
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 1000    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 20      │
+│   │   ╰────────────┴─────────╯
+│   ├── pushover-token - [String] Pushover application API token; empty disables outbound Pushover delivery.
+│   │   Default : "" (restored via: --unset alerting:pushover-token)
+│   │   Set cmd : --set alerting:pushover-token ""
+│   │   ╭────────────┬────────╮
+│   │   │ Constraint │ Value  │
+│   │   ╞════════════╪════════╡
+│   │   │ Type       │ String │
+│   │   ├────────────┼────────┤
+│   │   │ Default    │ ""     │
+│   │   ╰────────────┴────────╯
+│   ├── pushover-user - [String] Pushover user or group key; empty disables outbound Pushover delivery.
+│   │   Default : "" (restored via: --unset alerting:pushover-user)
+│   │   Set cmd : --set alerting:pushover-user ""
+│   │   ╭────────────┬────────╮
+│   │   │ Constraint │ Value  │
+│   │   ╞════════════╪════════╡
+│   │   │ Type       │ String │
+│   │   ├────────────┼────────┤
+│   │   │ Default    │ ""     │
+│   │   ╰────────────┴────────╯
+│   ├── pushover-priority - [Integer: -2..2] Pushover message priority (-2 lowest to 2 emergency with retry=60 and expire=1800).
+│   │   Default : 0 (restored via: --unset alerting:pushover-priority)
+│   │   Set cmd : --set alerting:pushover-priority 0
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ -2      │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 2       │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 0       │
+│   │   ╰────────────┴─────────╯
+│   ├── web-push-enabled - [Selection: 2 allowed values] Enable background Web Push notifications delivered in parallel with Pushover.
+│   │   Default : "yes" (restored via: --unset alerting:web-push-enabled)
+│   │   Set cmd : --set alerting:web-push-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── web-push-subject - [String] VAPID contact URI (mailto: or https://) included in RFC 8292 Web Push JWT claims.
+│   │   Default : "mailto:systemmonitor@localhost" (restored via: --unset alerting:web-push-subject)
+│   │   Set cmd : --set alerting:web-push-subject mailto:systemmonitor@localhost
+│   │   ╭────────────┬──────────────────────────────────╮
+│   │   │ Constraint │ Value                            │
+│   │   ╞════════════╪══════════════════════════════════╡
+│   │   │ Type       │ String                           │
+│   │   ├────────────┼──────────────────────────────────┤
+│   │   │ Default    │ "mailto:systemmonitor@localhost" │
+│   │   ╰────────────┴──────────────────────────────────╯
+│   └── web-push-state-file - [String] Web Push VAPID key and subscription state file; empty uses $HOME/.local/state/systemmonitor/webpush.json.
+│       Default : "" (restored via: --unset alerting:web-push-state-file)
+│       Set cmd : --set alerting:web-push-state-file ""
+│       ╭────────────┬────────╮
+│       │ Constraint │ Value  │
+│       ╞════════════╪════════╡
+│       │ Type       │ String │
+│       ├────────────┼────────┤
+│       │ Default    │ ""     │
+│       ╰────────────┴────────╯
+└── database - [Path: database] In-memory monitoring time-series database persistence and retention settings.
+    Full overwrite : --set database '{"path":"","retention-days":30,"save-interval-sec":60}'
+    Reset block : --unset database
+    ├── path - [String] Monitoring database file path; empty uses $HOME/.local/state/systemmonitor/monitoring.db.gz.
+    │   Default : "" (restored via: --unset database:path)
+    │   Set cmd : --set database:path ""
     │   ╭────────────┬────────╮
     │   │ Constraint │ Value  │
     │   ╞════════════╪════════╡
@@ -250,58 +318,31 @@ Application_Configuration - Configuration schema and command reference
     │   ├────────────┼────────┤
     │   │ Default    │ ""     │
     │   ╰────────────┴────────╯
-    ├── pushover-user - [String] Pushover user or group key; empty disables outbound Pushover delivery.
-    │   Default : "" (restored via: --unset alerting:pushover-user)
-    │   Set cmd : --set alerting:pushover-user ""
-    │   ╭────────────┬────────╮
-    │   │ Constraint │ Value  │
-    │   ╞════════════╪════════╡
-    │   │ Type       │ String │
-    │   ├────────────┼────────┤
-    │   │ Default    │ ""     │
-    │   ╰────────────┴────────╯
-    ├── pushover-priority - [Integer: -2..2] Pushover message priority (-2 lowest to 2 emergency with retry=60 and expire=1800).
-    │   Default : 0 (restored via: --unset alerting:pushover-priority)
-    │   Set cmd : --set alerting:pushover-priority 0
+    ├── save-interval-sec - [Integer: 1..86400] Periodic interval in seconds for flushing dirty in-memory database changes to disk.
+    │   Default : 60 (restored via: --unset database:save-interval-sec)
+    │   Set cmd : --set database:save-interval-sec 60
     │   ╭────────────┬─────────╮
     │   │ Constraint │ Value   │
     │   ╞════════════╪═════════╡
     │   │ Type       │ Integer │
     │   ├────────────┼─────────┤
-    │   │ Minimum    │ -2      │
+    │   │ Minimum    │ 1       │
     │   ├────────────┼─────────┤
-    │   │ Maximum    │ 2       │
+    │   │ Maximum    │ 86400   │
     │   ├────────────┼─────────┤
-    │   │ Default    │ 0       │
+    │   │ Default    │ 60      │
     │   ╰────────────┴─────────╯
-    ├── web-push-enabled - [Selection: 2 allowed values] Enable background Web Push notifications delivered in parallel with Pushover.
-    │   Default : "yes" (restored via: --unset alerting:web-push-enabled)
-    │   Set cmd : --set alerting:web-push-enabled yes
-    │   Allowed Values:
-    │   ╭───────┬─────────┬─────────╮
-    │   │ Value │ Default │ Meaning │
-    │   ╞═══════╪═════════╪═════════╡
-    │   │ yes   │ default │ -       │
-    │   ├───────┼─────────┼─────────┤
-    │   │ no    │         │ -       │
-    │   ╰───────┴─────────┴─────────╯
-    ├── web-push-subject - [String] VAPID contact URI (mailto: or https://) included in RFC 8292 Web Push JWT claims.
-    │   Default : "mailto:systemmonitor@localhost" (restored via: --unset alerting:web-push-subject)
-    │   Set cmd : --set alerting:web-push-subject mailto:systemmonitor@localhost
-    │   ╭────────────┬──────────────────────────────────╮
-    │   │ Constraint │ Value                            │
-    │   ╞════════════╪══════════════════════════════════╡
-    │   │ Type       │ String                           │
-    │   ├────────────┼──────────────────────────────────┤
-    │   │ Default    │ "mailto:systemmonitor@localhost" │
-    │   ╰────────────┴──────────────────────────────────╯
-    └── web-push-state-file - [String] Web Push VAPID key and subscription state file; empty uses $HOME/.local/state/systemmonitor/webpush.json.
-        Default : "" (restored via: --unset alerting:web-push-state-file)
-        Set cmd : --set alerting:web-push-state-file ""
-        ╭────────────┬────────╮
-        │ Constraint │ Value  │
-        ╞════════════╪════════╡
-        │ Type       │ String │
-        ├────────────┼────────┤
-        │ Default    │ ""     │
-        ╰────────────┴────────╯
+    └── retention-days - [Integer: 1..3650] Maximum age in days before monitoring database records are automatically purged.
+        Default : 30 (restored via: --unset database:retention-days)
+        Set cmd : --set database:retention-days 30
+        ╭────────────┬─────────╮
+        │ Constraint │ Value   │
+        ╞════════════╪═════════╡
+        │ Type       │ Integer │
+        ├────────────┼─────────┤
+        │ Minimum    │ 1       │
+        ├────────────┼─────────┤
+        │ Maximum    │ 3650    │
+        ├────────────┼─────────┤
+        │ Default    │ 30      │
+        ╰────────────┴─────────╯

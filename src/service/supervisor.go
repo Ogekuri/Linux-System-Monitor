@@ -17,6 +17,7 @@ import (
 
 	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
+	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
 	"github.com/Ogekuri/Linux-System-Monitor/src/sysinfo"
 	"github.com/Ogekuri/Linux-System-Monitor/src/web"
 )
@@ -122,13 +123,14 @@ type workerSlot struct {
 	done     chan struct{}
 }
 
-// Supervisor orchestrates the single TCP/IP entry point, four service workers, PID file, syslog logger, and OS signals.
-// @brief Coordinate one shared TCP/IP listener, four supervised goroutines, and signal-driven lifecycle transitions.
-// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, and WaitGroup tracking.
-// @satisfies PRJ-010 PRJ-014 PRJ-015 CTN-005 CTN-014 CTN-018 DES-105 DES-112 DES-119 DES-124 DES-125 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087
+// Supervisor orchestrates the single TCP/IP entry point, four service workers, in-memory database sync loop, PID file, syslog logger, and OS signals.
+// @brief Coordinate one shared TCP/IP listener, four supervised goroutines, background database persistence, and signal-driven lifecycle transitions.
+// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, background storage sync, and WaitGroup tracking.
+// @satisfies PRJ-010 PRJ-014 PRJ-015 PRJ-016 CTN-005 CTN-014 CTN-018 CTN-022 DES-105 DES-112 DES-119 DES-124 DES-125 DES-136 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087 REQ-102 REQ-104 REQ-105 REQ-106
 type Supervisor struct {
 	opts          Options
 	collector     *sysinfo.Collector
+	store         *storage.Store
 	sampleCh      chan monitoring.Sample
 	monitorRunner *monitoring.Runner
 	alertEngine   *alerting.Engine
@@ -146,6 +148,8 @@ type Supervisor struct {
 	entryServer      *http.Server
 	entryListener    net.Listener
 	entryDone        chan struct{}
+	storageCancel    context.CancelFunc
+	storageDone      chan struct{}
 	workerOrder      []string
 	workers          map[string]*workerSlot
 	wg               sync.WaitGroup
@@ -229,10 +233,15 @@ func NewSupervisor(opts Options) *Supervisor {
 		WebPushClient: webPushClient,
 		Now:           opts.Now,
 	})
+	dbStore := storage.NewStore(storage.StoreOptions{
+		Config: opts.Config.Database,
+		Now:    opts.Now,
+	})
 
 	return &Supervisor{
 		opts:          opts,
 		collector:     sysinfo.NewCollector(opts.ProcRoot),
+		store:         dbStore,
 		sampleCh:      sampleCh,
 		monitorRunner: monRunner,
 		alertEngine:   alertEng,
@@ -242,11 +251,11 @@ func NewSupervisor(opts Options) *Supervisor {
 	}
 }
 
-// Run starts the service, supervises the single TCP entry point and all four workers, handles OS signals, and returns the exit code.
+// Run starts the service, reloads the monitoring database, supervises the single TCP entry point and all four workers, handles OS signals, and returns the exit code.
 // @brief Execute the supervised service lifecycle until terminated.
-// @details Acquires the PID lock, binds one shared TCP listener, launches all four workers, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
+// @details Acquires the PID lock, reloads the persisted database, binds one shared TCP listener, launches all four workers plus background database sync, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
 // @return ExitOK (0) on graceful shutdown, ExitHardRestart (75) on SIGUSR2, or ExitError (1) on startup failure or forced abort.
-// @satisfies PRJ-010 DES-110 DES-111 DES-112 DES-119 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067
+// @satisfies PRJ-010 PRJ-016 DES-110 DES-111 DES-112 DES-119 DES-136 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067 REQ-102 REQ-104 REQ-105 REQ-106
 func (s *Supervisor) Run() int {
 	s.mu.Lock()
 	cfg := s.cfg
@@ -279,6 +288,14 @@ func (s *Supervisor) Run() int {
 	}()
 
 	logger.Info("starting %s version=%s pid=%d pid_file=%s", s.opts.Program, s.opts.Version, pidFile.PID(), pidFile.Path())
+
+	if err := s.store.Load(); err != nil {
+		logger.Error("database boot reload failed: %v", err)
+		return ExitError
+	}
+	dbStats := s.store.Stats()
+	logger.Info("database ready path=%s series=%d points=%d save_interval_sec=%d retention_days=%d",
+		dbStats.Path, dbStats.SeriesCount, dbStats.TotalPoints, dbStats.SaveIntervalSec, dbStats.RetentionDays)
 
 	if err := s.startAll(false); err != nil {
 		logger.Error("failed to start service workers: %v", err)
@@ -481,6 +498,15 @@ func (s *Supervisor) HTTPAddress() string {
 	return s.ListenAddress()
 }
 
+// Storage returns the supervisor's in-memory monitoring time-series database.
+// @brief Expose the supervised in-memory monitoring database Store.
+// @details Complexity: O(1). Side effects: none.
+// @return Pointer to the active storage.Store instance.
+// @satisfies PRJ-016 DES-133 DES-136
+func (s *Supervisor) Storage() *storage.Store {
+	return s.store
+}
+
 // RESTAddress returns the actual bound host:port serving REST API traffic (shared TCP/IP entry point).
 // @brief Return the live bound REST address on the shared listener.
 // @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
@@ -504,7 +530,7 @@ func (s *Supervisor) getLogger() *Logger {
 	return s.logger
 }
 
-// @brief Swap the active Logger safely under write lock and propagate to monitoring and alerting workers.
+// @brief Swap the active Logger safely under write lock and propagate to monitoring, alerting, and storage subsystems.
 func (s *Supervisor) setLogger(l *Logger) {
 	s.mu.Lock()
 	old := s.logger
@@ -515,6 +541,9 @@ func (s *Supervisor) setLogger(l *Logger) {
 	}
 	if s.alertEngine != nil {
 		s.alertEngine.SetLogger(l)
+	}
+	if s.store != nil {
+		s.store.SetLogger(l)
 	}
 	if old != nil && old != l {
 		_ = old.Close()
@@ -724,8 +753,56 @@ func (s *Supervisor) updateDispatchWorkerDetails(addr string) {
 	s.mu.Unlock()
 }
 
-// @brief Bind the single shared TCP listener, launch all four supervised workers, and start dispatching traffic.
-// @satisfies DES-112 DES-119 REQ-061
+// @brief Launch the supervisor-managed background database periodic sync goroutine (THR:main#storage-sync).
+// @satisfies DES-136 REQ-103 REQ-104
+func (s *Supervisor) startStorageSync() {
+	if s.store == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.storageDone != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.storageCancel = cancel
+	s.storageDone = done
+	s.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				if l := s.getLogger(); l != nil {
+					l.Error("storage sync goroutine recovered from panic: %v", r)
+				}
+			}
+		}()
+		s.store.Run(ctx)
+	}()
+}
+
+// @brief Stop the supervisor-managed background database periodic sync goroutine and wait for exit.
+// @satisfies DES-136 REQ-106
+func (s *Supervisor) stopStorageSync() {
+	s.mu.Lock()
+	cancel := s.storageCancel
+	done := s.storageDone
+	s.storageCancel = nil
+	s.storageDone = nil
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// @brief Bind the single shared TCP listener, launch all four supervised workers, start storage sync, and start dispatching traffic.
+// @satisfies DES-112 DES-119 DES-136 REQ-061 REQ-104
 func (s *Supervisor) startAll(isRestart bool) error {
 	cfg := s.currentConfig()
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
@@ -746,6 +823,7 @@ func (s *Supervisor) startAll(isRestart bool) error {
 		}
 	}
 
+	s.startStorageSync()
 	s.startEntryPointWithListener(ln)
 	if l := s.getLogger(); l != nil {
 		l.Info("shared TCP/IP entry point listening on http://%s", actualAddr)
@@ -872,8 +950,8 @@ func alertingWorkerDetail(cfg alerting.Config) string {
 	return fmt.Sprintf("alerting %s (pushover: %s, web-push: %s)", mode, pushover, webPush)
 }
 
-// @brief Propagate updated monitoring and alerting configuration to active workers and refresh worker details.
-// @satisfies DES-124 REQ-087
+// @brief Propagate updated monitoring, alerting, and database configuration to active subsystems and refresh worker details.
+// @satisfies DES-124 DES-136 REQ-087 REQ-105
 func (s *Supervisor) applyRuntimeSubconfigs(cfg Config) {
 	monCfg := cfg.Monitoring
 	if s.opts.ProbeTimeout > 0 {
@@ -884,6 +962,9 @@ func (s *Supervisor) applyRuntimeSubconfigs(cfg Config) {
 	}
 	if s.alertEngine != nil {
 		s.alertEngine.UpdateConfig(cfg.Alerting)
+	}
+	if s.store != nil {
+		s.store.UpdateConfig(cfg.Database)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.mu.Lock()
@@ -1038,8 +1119,8 @@ func (s *Supervisor) stopWorker(id string, targetState string) {
 	<-done
 }
 
-// @brief Gracefully drain the shared entry point and stop all four workers within timeout.
-// @satisfies DES-112 DES-119 REQ-065 REQ-066
+// @brief Gracefully drain the shared entry point, stop all four workers, halt storage sync, and flush the final purged database snapshot.
+// @satisfies DES-112 DES-119 DES-136 REQ-065 REQ-066 REQ-106
 func (s *Supervisor) stopAll(timeout time.Duration, targetState string) {
 	// Drain the shared TCP entry point first while dispatch workers remain available to complete in-flight requests.
 	s.stopEntryPoint(timeout)
@@ -1055,17 +1136,36 @@ func (s *Supervisor) stopAll(timeout time.Duration, targetState string) {
 	}
 	stopWG.Wait()
 	s.wg.Wait()
+
+	// Stop periodic database sync after all workers stopped writing, then flush a final purged snapshot.
+	s.stopStorageSync()
+	if s.store != nil {
+		s.store.Purge(s.Now())
+		if s.store.Path() != "" {
+			if err := s.store.Save(); err != nil {
+				if l := s.getLogger(); l != nil {
+					l.Error("database final save failed: %v", err)
+				}
+			} else if l := s.getLogger(); l != nil {
+				l.Info("database final save completed path=%s", s.store.Path())
+			}
+		}
+	}
 }
 
-// @brief Immediately close the shared entry-point listener and cancel all workers without waiting for drain.
-// @satisfies DES-119 REQ-066 REQ-067
+// @brief Immediately close the shared entry-point listener and cancel all workers and storage sync without waiting for drain.
+// @satisfies DES-119 DES-136 REQ-066 REQ-067
 func (s *Supervisor) abortAll() {
 	s.mu.Lock()
 	srv := s.entryServer
 	entryDone := s.entryDone
+	storageCancel := s.storageCancel
+	storageDone := s.storageDone
 	s.entryServer = nil
 	s.entryListener = nil
 	s.entryDone = nil
+	s.storageCancel = nil
+	s.storageDone = nil
 
 	var cancels []context.CancelFunc
 	for _, id := range s.workerOrder {
@@ -1082,6 +1182,9 @@ func (s *Supervisor) abortAll() {
 	if srv != nil {
 		_ = srv.Close()
 	}
+	if storageCancel != nil {
+		storageCancel()
+	}
 	for _, cancel := range cancels {
 		cancel()
 	}
@@ -1090,6 +1193,9 @@ func (s *Supervisor) abortAll() {
 	go func() {
 		if entryDone != nil {
 			<-entryDone
+		}
+		if storageDone != nil {
+			<-storageDone
 		}
 		s.wg.Wait()
 		close(done)
@@ -1130,6 +1236,10 @@ func (s *Supervisor) handleReload() {
 	if oldCfg.PIDFile != newCfg.PIDFile {
 		logger.Warning("pid-file changed in config (%s -> %s); active PID file remains %s until restart", oldCfg.PIDFile, newCfg.PIDFile, oldCfg.PIDFile)
 		newCfg.PIDFile = oldCfg.PIDFile
+	}
+	if oldCfg.Database.Path != newCfg.Database.Path {
+		logger.Warning("database:path changed in config (%s -> %s); active database path remains %s until restart", oldCfg.Database.Path, newCfg.Database.Path, oldCfg.Database.Path)
+		newCfg.Database.Path = oldCfg.Database.Path
 	}
 
 	if listenChanged {
@@ -1220,6 +1330,10 @@ func (s *Supervisor) handleSoftRestart() {
 			if oldCfg.PIDFile != newCfg.PIDFile {
 				newCfg.PIDFile = oldCfg.PIDFile
 			}
+			if oldCfg.Database.Path != newCfg.Database.Path {
+				logger.Warning("database:path changed in config (%s -> %s); active database path remains %s until full restart", oldCfg.Database.Path, newCfg.Database.Path, oldCfg.Database.Path)
+				newCfg.Database.Path = oldCfg.Database.Path
+			}
 			if oldCfg.SyslogEnabled != newCfg.SyslogEnabled || oldCfg.SyslogTag != newCfg.SyslogTag || oldCfg.SyslogFacility != newCfg.SyslogFacility {
 				s.setLogger(NewLogger(newCfg.SyslogEnabled, newCfg.SyslogTag, newCfg.SyslogFacility, s.opts.Stderr))
 				logger = s.getLogger()
@@ -1229,6 +1343,9 @@ func (s *Supervisor) handleSoftRestart() {
 			s.lastReloadAt = time.Now().UTC()
 			s.lastReloadError = ""
 			s.mu.Unlock()
+			if s.store != nil {
+				s.store.UpdateConfig(newCfg.Database)
+			}
 		}
 	}
 
