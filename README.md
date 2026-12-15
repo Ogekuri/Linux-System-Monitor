@@ -45,7 +45,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 
 - Run the same commands as `systemmonitor` or `sysmon`.
 - Run as a supervised Linux background service (`--serve`) managed through `systemd --user` (`systemmonitor.service`).
-- Serve an embedded local web dashboard (`http://127.0.0.1:8080`) and versioned REST API (`http://127.0.0.1:8081/api/v1/*`) reporting service status, worker threads, and live Linux host metrics.
+- Serve an embedded local web dashboard (`/`) and versioned REST API (`/api/v1/*`) through a single shared local TCP/IP entry point (`http://127.0.0.1:8080` by default) backed by separate supervised worker threads reporting service status, worker threads, and live Linux host metrics.
 - Handle `SIGHUP` live configuration reloads, `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
 - Compare the installed version with the Go module proxy and GitHub Releases.
 - Upgrade from a stable tag or from the `develop` branch on Linux.
@@ -55,7 +55,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 # Quick Start
 TODO: Complete this section with a paragraph with the information needed for the immediate bring-up of the application to simplify first-time use. The described process must follow the flow: Installation -> Configuration -> Execution. Instructions must be clear and simple: OMIT all optional configuration details (which will go in the User's Guide).
 
-Install both commands from a tagged release. Add the Go binary directory to your PATH. The default configuration works immediately and serves the local web dashboard at `http://127.0.0.1:8080` and REST API at `http://127.0.0.1:8081`.
+Install both commands from a tagged release. Add the Go binary directory to your PATH. The default configuration works immediately and serves both the local web dashboard (`/`) and REST API (`/api/v1/*`) through `http://127.0.0.1:8080`.
 
 ```bash
 GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@latest github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@latest
@@ -197,7 +197,7 @@ The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads
 
 | Signal / Command | Mode | Behavior |
 | --- | --- | --- |
-| `SIGHUP` (`systemctl --user reload systemmonitor.service`) | Live configuration reload | Re-reads and validates `config.json`, updates syslog settings if changed, and rebinds `http-server` or `rest-server` if their host or port changed. Invalid configuration or bind errors are logged while keeping the previous active configuration running. |
+| `SIGHUP` (`systemctl --user reload systemmonitor.service`) | Live configuration reload | Re-reads and validates `config.json`, updates syslog settings if changed, and rebinds the single shared TCP/IP listener (`http_server:host:port`) with rollback on bind failure when `http_server:host` or `http_server:port` changed. Invalid configuration or bind errors are logged while keeping the previous active configuration running. |
 | `SIGUSR1` | Soft in-process restart | Gracefully stops all four supervised workers, reloads configuration, and relaunches all workers inside the same process without releasing the PID file or changing PID. |
 | `SIGUSR2` | Hard restart | Aborts all workers immediately, releases and removes the PID file, and exits with status `75`, triggering `systemd --user` to restart the process via `RestartForceExitStatus=75`. |
 | `systemctl --user restart systemmonitor.service` | Managed hard restart | Stops the running process via `SIGTERM` and starts a fresh instance under `systemd --user`. |
@@ -212,14 +212,14 @@ The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads
 
 ### Embedded web dashboard (`http-server`)
 
-By default the embedded HTTP server listens on `http://127.0.0.1:8080` and serves a self-contained monitoring dashboard (HTML, CSS, and vanilla JavaScript embedded directly in the binary with no external assets).
+The embedded UI is served by the `http-server` worker through the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and provides a self-contained monitoring dashboard (HTML, CSS, and vanilla JavaScript embedded directly in the binary with no external assets).
 
-- `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, bound endpoints), the four supervised worker threads table, and live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters).
-- `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"http://127.0.0.1:8081","refreshIntervalMs":2000}`) so the dashboard automatically discovers the active REST API endpoint even when custom hosts or ports are configured.
+- `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, and live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters).
+- `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"http://127.0.0.1:8080","refreshIntervalMs":2000}`) so the dashboard automatically discovers the active shared REST API base URL even when a custom host or port is configured.
 
 ### REST API endpoints (`rest-server`)
 
-By default the REST API server listens on `http://127.0.0.1:8081`. All endpoints return UTF-8 JSON with `Cache-Control: no-store` and CORS headers (`Access-Control-Allow-Origin` defaults to `http://<http_host>:<http_port>` unless overridden via `rest_server:cors-origin`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, OPTIONS`, and `OPTIONS` preflight responses returning `204 No Content`).
+Requests matching `/api` and `/api/*` arrive on the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and are dispatched via internal channels to the separate `rest-server` worker (returning HTTP `503 Service Unavailable` if the worker is unavailable). All endpoints return UTF-8 JSON with `Cache-Control: no-store` and CORS headers (`Access-Control-Allow-Origin` defaults to `http://<bound-addr>` unless overridden via `rest_server:cors-origin`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, OPTIONS`, and `OPTIONS` preflight responses returning `204 No Content`).
 
 | Endpoint | Description |
 | --- | --- |
@@ -232,10 +232,10 @@ Example queries:
 
 ```bash
 curl -s http://127.0.0.1:8080/config.json
-curl -s http://127.0.0.1:8081/api/v1/health
-curl -s http://127.0.0.1:8081/api/v1/status
-curl -s http://127.0.0.1:8081/api/v1/threads
-curl -s http://127.0.0.1:8081/api/v1/system
+curl -s http://127.0.0.1:8080/api/v1/health
+curl -s http://127.0.0.1:8080/api/v1/status
+curl -s http://127.0.0.1:8080/api/v1/threads
+curl -s http://127.0.0.1:8080/api/v1/system
 ```
 
 ## Configuration
@@ -254,13 +254,9 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | `service` | `syslog-tag` | String | Any string | `"systemmonitor"` | Syslog identifier tag emitted with service log messages. |
 | `service` | `syslog-facility` | Selection | `daemon`, `user`, `local0`..`local7` | `daemon` | Syslog facility used when syslog logging is enabled. |
 | `service` | `shutdown-timeout-sec` | Integer | `1`..`300` | `15` | Graceful shutdown timeout in seconds for stopping supervised workers. |
-| `http_server` | `host` | String | Non-empty host/IP | `"127.0.0.1"` | Bind address for the embedded HTTP web server. |
-| `http_server` | `port` | Integer | `1024`..`65535` | `8080` | TCP port for the embedded HTTP web server. |
-| `rest_server` | `host` | String | Non-empty host/IP | `"127.0.0.1"` | Bind address for the REST API server. |
-| `rest_server` | `port` | Integer | `1024`..`65535` | `8081` | TCP port for the REST API server. |
-| `rest_server` | `cors-origin` | String | Any origin (empty for auto) | `""` | Allowed CORS origin for REST API responses; empty resolves to `http://<http_host>:<http_port>`. |
-
-`http_server` and `rest_server` must not bind to the same `host:port` address.
+| `http_server` | `host` | String | Non-empty host/IP | `"127.0.0.1"` | Bind address for the shared HTTP and REST TCP/IP entry point. |
+| `http_server` | `port` | Integer | `1024`..`65535` | `8080` | TCP port for the shared HTTP and REST TCP/IP entry point. |
+| `rest_server` | `cors-origin` | String | Any origin (empty for auto) | `""` | Allowed CORS origin for REST API responses; empty resolves to `http://<bound-addr>`. |
 
 ### Configuration commands
 
@@ -287,9 +283,8 @@ systemmonitor --get version_check:disable-version-check
 systemmonitor --set version_check:disable-version-check yes
 systemmonitor --unset version_check:disable-version-check
 
-# Customize HTTP/REST ports and service logging, then reload the running service.
+# Customize the shared listening port and service logging, then reload the running service.
 systemmonitor --set http_server:port 8090
-systemmonitor --set rest_server:port 8091
 systemmonitor --set service:syslog-facility local0
 systemctl --user reload systemmonitor.service
 ```
@@ -310,12 +305,12 @@ TODO: Complete this section with all information that cannot be placed in the ot
 
 ## Supervised four-thread service architecture
 
-When started with `--serve`, the main process supervises four canonical worker goroutines tracked in deterministic order and exposed through `GET /api/v1/threads` and `GET /api/v1/status`:
+When started with `--serve`, the main process binds a single shared TCP/IP entry point (`http_server:host:port`) that accepts incoming traffic and dispatches non-`/api` routes to the separate `http-server` worker thread and `/api` / `/api/*` routes to the separate `rest-server` worker thread over internal channels (with isolated panic recovery and HTTP `503 Service Unavailable` responses when a target worker is unavailable). Four canonical worker goroutines are supervised in deterministic order and exposed through `GET /api/v1/threads` and `GET /api/v1/status`:
 
 | Worker ID | Status | Role |
 | --- | --- | --- |
-| `http-server` | Implemented (`running`) | Serves the embedded web dashboard (`/`) and runtime configuration (`/config.json`) on `http_server:host:port`. |
-| `rest-server` | Implemented (`running`) | Serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, and `/api/v1/system` with CORS and live Linux procfs metrics on `rest_server:host:port`. |
+| `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded web dashboard (`/`) and runtime configuration (`/config.json`). |
+| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, and `/api/v1/system` with CORS and live Linux procfs metrics. |
 | `data-capture` | Reserved slot (`standby`) | Structured standby worker (`implemented: false`) reserved for the future data-capture and monitoring module. |
 | `alerting` | Reserved slot (`standby`) | Structured standby worker (`implemented: false`) reserved for the future alerting module. |
 
