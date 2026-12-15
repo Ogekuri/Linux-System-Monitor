@@ -67,7 +67,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-007**: MUST provide `scripts/build.sh`, an executable Bash script generating the complete pre-built distribution package with the project's native build tooling into `dist/`.
 - **PRJ-008**: MUST provide `scripts/pre-release-check.sh`, an executable Bash script performing the full release-readiness verification and leaving no generated artifacts in the repository.
 - **PRJ-009**: MUST provide `scripts/clean.sh`, an executable Bash script removing every repository-internal execution-generated temporary artifact while preserving tracked content and untracked user files.
-- **PRJ-010**: MUST provide a systemd user service mode (`--serve`) orchestrating four supervised threads for HTTP UI, REST API, data-capture standby, and alerting standby.
+- **PRJ-010**: MUST provide a systemd user service mode (`--serve`) orchestrating four supervised threads for HTTP UI, REST API, monitoring, and alerting.
 - **PRJ-011**: MUST provide executable Bash scripts `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` to install, enable, start, disable, and remove the `systemmonitor.service` user unit.
 - **PRJ-012**: MUST expose a local REST API reporting service status, managed thread states, current time, and Linux CPU and memory metrics.
 - **PRJ-013**: MUST expose an embedded JavaScript web application served over HTTP that polls the REST API and renders application, thread, and system status.
@@ -242,7 +242,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-109**: MUST render String and bounded Integer parameters in `src/cli/render.go` using the shared box-drawing tree and measured-width table formatter.
 - **DES-110**: MUST acquire a non-blocking exclusive `flock` on the PID file, persist the decimal PID with `fsync`, retain the descriptor until exit, and verify file identity via `os.SameFile` before removal.
 - **DES-111**: MUST connect to Linux syslog via `log/syslog` using the configured facility and tag, falling back gracefully to structured stderr logging when disabled or unreachable.
-- **DES-112**: MUST manage the four service worker goroutines (`http-server`, `rest-server`, `data-capture`, `alerting`) with a mutex-protected state registry, `context.Context` cancellation, `sync.WaitGroup`, restart counters, and panic recovery.
+- **DES-112**: MUST manage the four service worker goroutines (`http-server`, `rest-server`, `monitoring`, `alerting`) with a mutex-protected state registry, `context.Context` cancellation, `sync.WaitGroup`, restart counters, and panic recovery.
 - **DES-113**: MUST route REST API requests through Go 1.22+ `http.ServeMux` method/path patterns with CORS headers, `OPTIONS` preflight support, and `Cache-Control: no-store`.
 - **DES-114**: MUST embed `index.html`, `app.js`, and `style.css` into the binary via `//go:embed` under `src/web/assets/` and serve runtime configuration from `GET /config.json`.
 - **DES-115**: MUST implement `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` as executable Bash scripts with `set -euo pipefail`, `# VERSION:` matching `src/cli/core.go`, and `# AUTHORS: Ogekuri`, passing `bash -n` and `shellcheck`.
@@ -337,8 +337,8 @@ Options:
 - **REQ-057**: MUST define canonical section `rest_server` with `cors-origin` (String, default `""`), omitting separate `host` and `port` parameters because REST traffic enters through the shared `http_server` listener.
 - **REQ-058**: MUST resolve an empty `service:pid-file` to `$XDG_RUNTIME_DIR/systemmonitor.pid` when `XDG_RUNTIME_DIR` is set, or `$HOME/.local/state/systemmonitor/systemmonitor.pid` otherwise.
 - **REQ-059**: MUST resolve an empty `rest_server:cors-origin` automatically to `http://<bound-addr>` derived from the single shared `http_server` listening endpoint.
-- **REQ-060**: MUST start the supervised service when invoked with `--serve`, returning exit code `0` on graceful stop, `75` on hard restart, and `1` on startup or fatal runtime error.
-- **REQ-061**: MUST launch and track four named service workers (`http-server`, `rest-server`, `data-capture`, `alerting`), keeping unimplemented `data-capture` and `alerting` workers in structured standby until canceled.
+- **REQ-060**: MUST start the supervised service with `--serve`, print the bound application URL (`http://<ip>:<port>`) to stdout once ready or rebound, returning `0` on graceful stop, `75` on hard restart, and `1` on startup/fatal error.
+- **REQ-061**: MUST launch and track four named service workers (`http-server`, `rest-server`, `monitoring`, `alerting`) with observable lifecycle state transitions until canceled.
 - **REQ-062**: MUST prevent concurrent duplicate service instances on the same PID file by rejecting startup with a non-zero exit when the exclusive lock is already held.
 - **REQ-063**: MUST log service startup, worker state transitions, configuration reloads, soft and hard restarts, shutdowns, and errors to syslog when enabled.
 - **REQ-064**: MUST reload and validate `$HOME/.config/systemmonitor/config.json` on `SIGHUP`, keeping active settings unchanged on error and rebinding the single shared listener with rollback on bind failure when `http_server` endpoint changes.
@@ -360,7 +360,7 @@ Options:
 - **TST-005**: MUST verify REQ-007, REQ-008, and REQ-009 with a mocked Go proxy endpoint: absent cache triggers one request; unexpired cache triggers none; timeout equals 2 seconds.
 - **TST-006**: MUST verify REQ-010, REQ-011, REQ-012, and REQ-013 by mocking a newer-release response; pass iff bright green output prints and the cache holds four fields with idle-time equal to check time plus 3600.
 - **TST-007**: MUST verify REQ-014 and REQ-015 by mocking an HTTP 503 response; pass iff a bright red error message prints and cache idle-time equals attempt time plus 86400.
-- **TST-008**: MUST verify `--print` and `--info` against complete golden outputs covering `version_check`, `service`, `http_server`, and `rest_server` (without `rest_server:host` or `rest_server:port`) under `Application_Configuration` with stale-schema tolerance.
+- **TST-008**: MUST verify `--print` and `--info` against complete golden outputs covering all canonical schema sections (without `rest_server:host` or `rest_server:port`) under `Application_Configuration` with stale-schema tolerance.
 - **TST-009**: MUST verify tree structural invariants and table alignment: real-node edges match schema topology and every detail line carries its owner prefix.
 - **TST-010**: MUST exercise all six configuration commands with isolated HOME, verifying round trips, schema output and unknown path diagnostics with status 1.
 - **TST-011**: MUST verify REQ-026 and REQ-041 by asserting the version-check notifications render with the hardcoded bright green and bright red ANSI prefixes from the embedded color JSON.
@@ -398,7 +398,7 @@ Options:
 - **TST-045**: MUST verify DES-110 and REQ-062 by testing PID file creation, decimal PID content, concurrent lock rejection, stale PID overwrite, and `os.SameFile`-checked removal on exit.
 - **TST-046**: MUST verify DES-111 and REQ-063 by testing syslog logger creation and structured fallback logging when syslog is disabled or unavailable.
 - **TST-047**: MUST verify DES-106 and REQ-070 by reading synthetic `/proc` fixtures for `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime` and asserting computed CPU and memory metrics.
-- **TST-048**: MUST verify DES-112, DES-119, REQ-060, and REQ-061 on one ephemeral loopback port serving both threads, verifying all four worker states, thread separation, HTTP 503 unavailability, and panic recovery.
+- **TST-048**: MUST verify DES-112, DES-119, REQ-060, and REQ-061 on one ephemeral loopback port, validating stdout application URL (`http://<ip>:<port>`), all four worker states, thread separation, HTTP 503 unavailability, and panic recovery.
 - **TST-049**: MUST verify REQ-064 by sending `SIGHUP` with invalid and valid updates, asserting error resilience, active-config preservation, single-listener rebind to a new port, and rollback on bind failure.
 - **TST-050**: MUST verify REQ-065 by sending `SIGUSR1` and asserting all four workers stop and restart under the same PID with incremented restart counters.
 - **TST-051**: MUST verify REQ-066 and REQ-067 by testing graceful shutdown on `SIGTERM` (exit `0`, PID removed) and hard restart on `SIGUSR2` (exit `75`, PID removed).

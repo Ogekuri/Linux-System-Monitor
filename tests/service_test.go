@@ -145,21 +145,23 @@ func TestSyslogLoggerAndFallback(t *testing.T) {
 
 // @satisfies TST-048 TST-049 TST-050 TST-051 TST-052 DES-112 DES-119 REQ-056 REQ-059 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-068 REQ-069
 func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
-	// Verify invalid single-listener configuration rejection before startup.
+	// Verify invalid single-listener configuration rejection before startup (stdout must stay empty).
 	badCfg := service.DefaultConfig(t.TempDir(), "")
 	badCfg.HTTPHost = ""
-	var badErr bytes.Buffer
-	if code := service.NewSupervisor(service.Options{Config: badCfg, Stderr: &badErr}).Run(); code != service.ExitError {
+	var badOut, badErr bytes.Buffer
+	if code := service.NewSupervisor(service.Options{Config: badCfg, Stdout: &badOut, Stderr: &badErr}).Run(); code != service.ExitError {
 		t.Fatalf("expected ExitError for empty listen host, got %d", code)
 	}
+	equal(t, badOut.String(), "")
 	contains(t, badErr.String(), "http_server:host must not be empty")
 
 	badPortCfg := service.DefaultConfig(t.TempDir(), "")
 	badPortCfg.HTTPPort = 70000
-	var badPortErr bytes.Buffer
-	if code := service.NewSupervisor(service.Options{Config: badPortCfg, Stderr: &badPortErr}).Run(); code != service.ExitError {
+	var badPortOut, badPortErr bytes.Buffer
+	if code := service.NewSupervisor(service.Options{Config: badPortCfg, Stdout: &badPortOut, Stderr: &badPortErr}).Run(); code != service.ExitError {
 		t.Fatalf("expected ExitError for out-of-range port, got %d", code)
 	}
+	equal(t, badPortOut.String(), "")
 	contains(t, badPortErr.String(), "http_server:port out of range")
 
 	// Full lifecycle test on ONE ephemeral loopback port:
@@ -183,12 +185,14 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 
 	sigCh := make(chan os.Signal, 8)
 	ready := make(chan *service.Supervisor, 1)
+	var outBuf syncBuffer
 	var logBuf syncBuffer
 
 	sup := service.NewSupervisor(service.Options{
 		Version:  "0.2.0",
 		Config:   baseCfg,
 		ProcRoot: proc,
+		Stdout:   &outBuf,
 		Stderr:   &logBuf,
 		Signals:  sigCh,
 		LoadConfig: func() (service.Config, error) {
@@ -218,6 +222,7 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 	}
 	equal(t, s.HTTPAddress(), initialAddr)
 	equal(t, s.RESTAddress(), initialAddr)
+	contains(t, outBuf.String(), "System Monitor listening on http://"+initialAddr)
 
 	// Verify all 4 workers are in expected states.
 	threads := s.Threads()
@@ -225,13 +230,16 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		t.Fatalf("expected 4 workers, got %d", len(threads))
 	}
 	wantStates := map[string]string{
-		service.WorkerHTTP:        service.StateRunning,
-		service.WorkerREST:        service.StateRunning,
-		service.WorkerDataCapture: service.StateStandby,
-		service.WorkerAlerting:    service.StateStandby,
+		service.WorkerHTTP:       service.StateRunning,
+		service.WorkerREST:       service.StateRunning,
+		service.WorkerMonitoring: service.StateStandby,
+		service.WorkerAlerting:   service.StateStandby,
 	}
 	for _, th := range threads {
 		equal(t, th.State, wantStates[th.ID])
+		if th.ID == service.WorkerMonitoring {
+			equal(t, th.Name, "Monitoring")
+		}
 	}
 
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -311,11 +319,15 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 	sigCh <- syscall.SIGHUP
 	wantAddr := "127.0.0.1:" + strconv.Itoa(newPort)
 	waitUntil(t, 3*time.Second, func() bool {
-		return s.AppStatus().ReloadCount == 1 && s.CORSOrigin() == "http://reloaded.local:8080" && s.ListenAddress() == wantAddr
+		return s.AppStatus().ReloadCount == 1 &&
+			s.CORSOrigin() == "http://reloaded.local:8080" &&
+			s.ListenAddress() == wantAddr &&
+			strings.Contains(outBuf.String(), "System Monitor listening on http://"+wantAddr)
 	}, "valid SIGHUP reload and single-listener rebind")
 	equal(t, s.AppStatus().LastReloadError, "")
 	equal(t, s.HTTPAddress(), wantAddr)
 	equal(t, s.RESTAddress(), wantAddr)
+	contains(t, outBuf.String(), "System Monitor listening on http://"+wantAddr)
 
 	// Verify both HTTP UI and REST API serve on the rebound single port.
 	reboundCfgResp, err := client.Get("http://" + wantAddr + "/config.json")
@@ -448,6 +460,7 @@ func TestSupervisorWorkerIsolation503AndPanicRecovery(t *testing.T) {
 			Version:  "0.2.0",
 			Config:   cfg,
 			ProcRoot: proc,
+			Stdout:   &syncBuffer{},
 			Stderr:   &logBuf,
 			Signals:  sigCh,
 			WorkerHooks: map[string]func(context.Context) error{
@@ -523,6 +536,7 @@ func TestSupervisorWorkerIsolation503AndPanicRecovery(t *testing.T) {
 			Version:  "0.2.0",
 			Config:   cfg,
 			ProcRoot: proc,
+			Stdout:   &syncBuffer{},
 			Stderr:   &logBuf,
 			Signals:  sigCh,
 			WorkerHooks: map[string]func(context.Context) error{
@@ -598,6 +612,7 @@ func TestSupervisorHardRestartAndWorkerPanicRecovery(t *testing.T) {
 		Version:  "0.2.0",
 		Config:   cfg,
 		ProcRoot: proc,
+		Stdout:   &syncBuffer{},
 		Stderr:   &logBuf,
 		Signals:  sigCh,
 		WorkerHooks: map[string]func(context.Context) error{

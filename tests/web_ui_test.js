@@ -113,7 +113,7 @@ async function main() {
     threads: [
       { id: "http-server", name: "HTTP Server", implemented: true, state: "running", restarts: 0, detail: "ok" },
       { id: "rest-server", name: "REST API Server", implemented: true, state: "running", restarts: 0, detail: "ok" },
-      { id: "data-capture", name: "Data-Capture", implemented: false, state: "standby", restarts: 0, detail: "stub" },
+      { id: "monitoring", name: "Monitoring", implemented: false, state: "standby", restarts: 0, detail: "stub" },
       { id: "alerting", name: "Alerting", implemented: false, state: "standby", restarts: 0, detail: "stub" },
     ],
     system: {

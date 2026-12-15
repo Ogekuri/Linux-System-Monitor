@@ -34,10 +34,10 @@ const (
 // @details Ordered deterministically in status snapshots.
 // @satisfies PRJ-010 DES-112 REQ-061
 const (
-	WorkerHTTP        = "http-server"
-	WorkerREST        = "rest-server"
-	WorkerDataCapture = "data-capture"
-	WorkerAlerting    = "alerting"
+	WorkerHTTP       = "http-server"
+	WorkerREST       = "rest-server"
+	WorkerMonitoring = "monitoring"
+	WorkerAlerting   = "alerting"
 )
 
 // Worker lifecycle state constants.
@@ -72,6 +72,7 @@ type Options struct {
 	Config      Config
 	LoadConfig  ConfigLoader
 	ProcRoot    string
+	Stdout      io.Writer
 	Stderr      io.Writer
 	Signals     chan os.Signal
 	OnReady     func(*Supervisor)
@@ -145,10 +146,13 @@ func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
 	}
+	if opts.Stdout == nil {
+		opts.Stdout = os.Stdout
+	}
 	if opts.Stderr == nil {
 		opts.Stderr = os.Stderr
 	}
-	order := []string{WorkerHTTP, WorkerREST, WorkerDataCapture, WorkerAlerting}
+	order := []string{WorkerHTTP, WorkerREST, WorkerMonitoring, WorkerAlerting}
 	workers := map[string]*workerSlot{
 		WorkerHTTP: {
 			snapshot: web.ThreadSnapshot{
@@ -166,10 +170,10 @@ func NewSupervisor(opts Options) *Supervisor {
 				State:       StateStopped,
 			},
 		},
-		WorkerDataCapture: {
+		WorkerMonitoring: {
 			snapshot: web.ThreadSnapshot{
-				ID:          WorkerDataCapture,
-				Name:        "Data-Capture and Monitoring",
+				ID:          WorkerMonitoring,
+				Name:        "Monitoring",
 				Implemented: false,
 				State:       StateStopped,
 				Detail:      "future module not yet implemented",
@@ -237,6 +241,7 @@ func (s *Supervisor) Run() int {
 		s.abortAll()
 		return ExitError
 	}
+	s.printListeningURL(s.ListenAddress())
 
 	sigCh := s.opts.Signals
 	if sigCh == nil {
@@ -633,7 +638,7 @@ func (s *Supervisor) startAll(isRestart bool) error {
 	s.listenAddr = actualAddr
 	s.mu.Unlock()
 
-	order := []string{WorkerREST, WorkerHTTP, WorkerDataCapture, WorkerAlerting}
+	order := []string{WorkerREST, WorkerHTTP, WorkerMonitoring, WorkerAlerting}
 	for _, id := range order {
 		if err := s.startWorker(id, isRestart); err != nil {
 			_ = ln.Close()
@@ -643,9 +648,18 @@ func (s *Supervisor) startAll(isRestart bool) error {
 
 	s.startEntryPointWithListener(ln)
 	if l := s.getLogger(); l != nil {
-		l.Info("shared TCP/IP entry point listening on %s", actualAddr)
+		l.Info("shared TCP/IP entry point listening on http://%s", actualAddr)
 	}
 	return nil
+}
+
+// @brief Print the bound HTTP application URL to stdout.
+// @satisfies REQ-060
+func (s *Supervisor) printListeningURL(addr string) {
+	if addr == "" || s.opts.Stdout == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(s.opts.Stdout, "System Monitor listening on http://%s\n", addr)
 }
 
 // @brief Launch one named worker goroutine with panic recovery and state tracking.
@@ -668,7 +682,7 @@ func (s *Supervisor) startWorker(id string, isRestart bool) error {
 	case WorkerREST:
 		s.startDispatchWorker(id, web.NewRESTHandler(s), ctx, cancel, done)
 		return nil
-	case WorkerDataCapture, WorkerAlerting:
+	case WorkerMonitoring, WorkerAlerting:
 		s.startStandbyWorker(id, ctx, cancel, done)
 		return nil
 	default:
@@ -723,7 +737,7 @@ func (s *Supervisor) startDispatchWorker(id string, handler http.Handler, ctx co
 	<-ready
 }
 
-// @brief Launch a structured standby goroutine for future modules (data-capture, alerting).
+// @brief Launch a structured standby goroutine for future modules (monitoring, alerting).
 // @satisfies DES-112 REQ-061
 func (s *Supervisor) startStandbyWorker(id string, ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
 	s.mu.Lock()
@@ -952,7 +966,8 @@ func (s *Supervisor) handleReload() {
 
 		s.shutdownEntryServer(oldSrv, oldDone, newCfg.ShutdownTimeout)
 		s.updateDispatchWorkerDetails(actualAddr)
-		logger.Info("configuration reload completed (listen=%s)", actualAddr)
+		s.printListeningURL(actualAddr)
+		logger.Info("configuration reload completed (listen=http://%s)", actualAddr)
 		return
 	}
 

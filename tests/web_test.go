@@ -32,7 +32,7 @@ func (f fakeProvider) Threads() []web.ThreadSnapshot {
 	return []web.ThreadSnapshot{
 		{ID: "http-server", Name: "HTTP Server", Implemented: true, State: "running"},
 		{ID: "rest-server", Name: "REST API Server", Implemented: true, State: "running"},
-		{ID: "data-capture", Name: "Data-Capture and Monitoring", Implemented: false, State: "standby"},
+		{ID: "monitoring", Name: "Monitoring", Implemented: false, State: "standby"},
 		{ID: "alerting", Name: "Alerting", Implemented: false, State: "standby"},
 	}
 }

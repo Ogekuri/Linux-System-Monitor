@@ -121,6 +121,7 @@ func (a application) serve(configPath string) int {
 		Version:    Version,
 		Config:     cfg,
 		LoadConfig: loadCfg,
+		Stdout:     a.out,
 		Stderr:     a.stderr,
 	})
 	return sup.Run()
