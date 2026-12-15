@@ -45,8 +45,9 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 
 - Run the same commands as `systemmonitor` or `sysmon`.
 - Run as a supervised Linux background service (`--serve`) managed through `systemd --user` (`systemmonitor.service`).
-- Serve an embedded local web dashboard (`/`) and versioned REST API (`/api/v1/*`) through a single shared local TCP/IP entry point (`http://127.0.0.1:8080` by default) backed by separate supervised worker threads reporting service status, worker threads, and live Linux host metrics.
-- Handle `SIGHUP` live configuration reloads, `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
+- Serve an embedded local web dashboard (`/`) and versioned REST API (`/api/v1/*`) through a single shared local TCP/IP entry point (`http://127.0.0.1:8080` by default) backed by four active supervised worker threads reporting service status, worker threads, live Linux host metrics, monitoring probes, and alerting state.
+- Run a modular monitoring worker (`monitoring`) with a built-in `systemctl` system-state probe (`running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, `unknown`, plus failed systemd unit details) feeding a stateful `alerting` worker with hysteresis, deduplication, cooldown, repeat reminders, hourly anti-flood caps, and exclusive Pushover delivery.
+- Handle `SIGHUP` live configuration reloads (including listener rebind, monitoring schedule/toggles, and alerting/Pushover updates), `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
 - Compare the installed version with the Go module proxy and GitHub Releases.
 - Upgrade from a stable tag or from the `develop` branch on Linux.
 - Inspect configuration values, see examples and change settings atomically.
@@ -69,9 +70,9 @@ TODO: Complete this section with a list of prerequisites necessary for installin
 
 - Go 1.22 or later for installing, upgrading, uninstalling or building from source.
 - Git for direct development installs and repository tooling.
-- HTTPS access to the Go proxy, Go checksum database and GitHub for downloads and online checks.
+- HTTPS access to the Go proxy, Go checksum database, and GitHub for downloads and online checks, plus `https://api.pushover.net` when Pushover alerting is configured.
 - Linux for automatic upgrades, removal, `/proc` host metrics, syslog integration, and background service execution. Other systems display manual instructions for management commands.
-- `systemd --user` (`systemctl --user`) on Linux to install and manage `systemmonitor.service` as a user daemon (optional when running `systemmonitor --serve` directly).
+- `systemd` (`systemctl`) on Linux for the built-in `systemctl` system-state monitoring module and `systemd --user` (`systemctl --user`) to install and manage `systemmonitor.service` as a user daemon (optional when running `systemmonitor --serve` directly).
 - Bash and GNU tools for repository scripts. The pre-release script also requires `cli-usereq`.
 
 # User's Guide
@@ -135,7 +136,7 @@ Options:
   --force     - With --upgrade: force full re-download and reinstallation.
 ```
 
-Running `systemmonitor --serve` (or `sysmon --serve`) bypasses the automatic online version check, loads and validates the configuration, acquires the PID file lock, starts all four supervised worker threads, and stays in the foreground until stopped by a signal.
+Running `systemmonitor --serve` (or `sysmon --serve`) bypasses the automatic online version check, loads and validates the configuration, acquires the PID file lock, starts all four active supervised worker threads, prints the bound application URL (`System Monitor listening on http://<ip>:<port>`) to stdout once the shared listener is ready, and stays in the foreground until stopped by a signal.
 
 ### Version report (`--ver` / `--version`)
 
@@ -197,11 +198,11 @@ The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads
 
 | Signal / Command | Mode | Behavior |
 | --- | --- | --- |
-| `SIGHUP` (`systemctl --user reload systemmonitor.service`) | Live configuration reload | Re-reads and validates `config.json`, updates syslog settings if changed, and rebinds the single shared TCP/IP listener (`http_server:host:port`) with rollback on bind failure when `http_server:host` or `http_server:port` changed. Invalid configuration or bind errors are logged while keeping the previous active configuration running. |
+| `SIGHUP` (`systemctl --user reload systemmonitor.service`) | Live configuration reload | Re-reads and validates `config.json`, updates syslog settings if changed, propagates `monitoring` and `alerting` settings live, and rebinds the single shared TCP/IP listener (`http_server:host:port`) with rollback on bind failure when `http_server:host` or `http_server:port` changed (printing the updated `System Monitor listening on http://<ip>:<port>` URL to stdout on rebind). Invalid configuration or bind errors are logged while keeping the previous active configuration running. |
 | `SIGUSR1` | Soft in-process restart | Gracefully stops all four supervised workers, reloads configuration, and relaunches all workers inside the same process without releasing the PID file or changing PID. |
 | `SIGUSR2` | Hard restart | Aborts all workers immediately, releases and removes the PID file, and exits with status `75`, triggering `systemd --user` to restart the process via `RestartForceExitStatus=75`. |
 | `systemctl --user restart systemmonitor.service` | Managed hard restart | Stops the running process via `SIGTERM` and starts a fresh instance under `systemd --user`. |
-| `SIGTERM` / `SIGINT` | Graceful shutdown | Drains active HTTP and REST connections and cancels standby workers within `service:shutdown-timeout-sec` (default 15 seconds), releases and removes the PID file, and exits with status `0`. Sending a second `SIGTERM` or `SIGINT` during shutdown forces an immediate abort with exit status `1`. |
+| `SIGTERM` / `SIGINT` | Graceful shutdown | Drains active HTTP and REST connections and stops all four supervised workers within `service:shutdown-timeout-sec` (default 15 seconds), releases and removes the PID file, and exits with status `0`. Sending a second `SIGTERM` or `SIGINT` during shutdown forces an immediate abort with exit status `1`. |
 
 ### PID file and syslog behavior
 
@@ -214,7 +215,7 @@ The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads
 
 The embedded UI is served by the `http-server` worker through the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and provides a self-contained monitoring dashboard (HTML, CSS, and vanilla JavaScript embedded directly in the binary with no external assets).
 
-- `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, and live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters).
+- `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters), the **Monitoring Modules** card (poll interval, active module count, dropped samples, and per-module state, check/error counters, detail/failed units, and last check timestamp), and the **Alerting & Pushover Notifications** card (engine status, credential-free Pushover configuration indicator, active alert count, hourly rate usage, last delivery status, evaluated alert keys table, and recent alert events table).
 - `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"","refreshIntervalMs":2000}`) with an empty `restBaseUrl` so the dashboard polls `/api/v1/status` on the same origin through the shared TCP/IP entry point across custom hosts or ports, wildcard binds, port-forwarding, and reverse proxies.
 
 ### REST API endpoints (`rest-server`)
@@ -224,9 +225,11 @@ Requests matching `/api` and `/api/*` arrive on the single shared TCP/IP entry p
 | Endpoint | Description |
 | --- | --- |
 | `GET /api/v1/health` | Liveness check returning `status` (`"ok"`), `program`, `version`, and UTC `timestamp`. |
-| `GET /api/v1/status` | Combined snapshot returning `timestamp`, `application` metadata, `threads` array, and live `system` metrics. |
-| `GET /api/v1/threads` | Ordered status snapshots (`id`, `name`, `implemented`, `state`, `restarts`, timestamps, `detail`) for all four supervised workers (`http-server`, `rest-server`, `data-capture`, `alerting`). |
+| `GET /api/v1/status` | Combined snapshot returning `timestamp`, `application` metadata, `threads` array, live `system` metrics, `monitoring` snapshot, and credential-free `alerting` snapshot. |
+| `GET /api/v1/threads` | Ordered status snapshots (`id`, `name`, `implemented`, `state`, `restarts`, timestamps, `detail`) for all four active supervised workers (`http-server`, `rest-server`, `monitoring`, `alerting`). |
 | `GET /api/v1/system` | Live Linux host metrics read from `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime` (hostname, uptime, load averages, differential CPU percentages, RAM and swap bytes and percentages). |
+| `GET /api/v1/monitoring` | Modular monitoring snapshot returning `poll_interval_sec`, `active_modules`, `dropped_samples`, `updated_at`, and per-module probe results (`name`, `enabled`, `last_sample` with `state`, `healthy`, `detail`, `failed_units`, `checked_at`, `duration_ms`, plus `check_count`, `error_count`, and `last_error`). |
+| `GET /api/v1/alerts` | Credential-free alerting snapshot returning `enabled`, `pushover_configured` (boolean only), `pushover_priority`, hysteresis and anti-flood settings, `notifications_last_hour`, `active_alerts`, last delivery status/timestamp/error, per-key `alerts` states, and newest-first `recent_events` history. |
 
 Example queries:
 
@@ -236,7 +239,34 @@ curl -s http://127.0.0.1:8080/api/v1/health
 curl -s http://127.0.0.1:8080/api/v1/status
 curl -s http://127.0.0.1:8080/api/v1/threads
 curl -s http://127.0.0.1:8080/api/v1/system
+curl -s http://127.0.0.1:8080/api/v1/monitoring
+curl -s http://127.0.0.1:8080/api/v1/alerts
 ```
+
+## Monitoring and alerting
+
+### Modular monitoring (`monitoring` worker)
+
+The `monitoring` worker runs a pluggable module registry that probes every enabled module immediately at startup and then every `monitoring:poll-interval-sec` seconds (default `15`, range `1`..`3600`) under bounded per-probe timeouts and panic isolation. Samples are stored in a thread-safe snapshot for REST/UI queries and forwarded non-blockingly over a bounded internal channel to the `alerting` worker (incrementing `dropped_samples` if the channel is full).
+
+- **Built-in `systemctl` module** (`monitoring:systemctl-enabled`, default `yes`, alert key `systemctl:system`): Executes `systemctl is-system-running` and normalizes stdout onto canonical systemd states: `running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, and `unknown`. Only `running` is healthy; when `degraded`, the module runs a bounded best-effort `systemctl --failed --no-legend --plain --no-pager` check to include failed unit names (`failed_units`) in the sample and alert details. Probe timeouts, empty output, or execution failures report `unknown` with diagnostic errors.
+
+### Stateful alerting engine (`alerting` worker)
+
+The `alerting` worker consumes monitoring samples and evaluates per-key alert lifecycles (`ok`, `pending`, `firing`) with anti-flood protection:
+
+- **Enter and exit hysteresis**: Requires `alerting:fail-threshold` (default `3`) consecutive unhealthy samples before transitioning an alert to `firing`, and `alerting:recovery-threshold` (default `2`) consecutive healthy samples before resolving a firing alert back to `ok` (transient failures in `pending` clear silently without sending a notification).
+- **Steady-state deduplication and cooldown**: Already-firing alerts do not re-notify on every poll; `alerting:cooldown-sec` (default `300`, `0` disables) enforces a minimum delay between repeated `firing` notifications for the same alert key.
+- **Optional ongoing reminders**: When `alerting:repeat-interval-sec` is greater than `0` (default `3600`), the worker emits periodic `repeat` (`ONGOING`) reminders while an alert stays firing; setting it to `0` disables repeat reminders.
+- **Global hourly rate limit**: Enforces a sliding one-hour cap of `alerting:max-notifications-per-hour` (default `20`) across all alert keys and records every delivery outcome (`sent`, `skipped`, `suppressed`, `failed`) in a bounded recent-events ring buffer.
+
+### Exclusive Pushover notification delivery
+
+Outbound Pushover delivery (`https://api.pushover.net/1/messages.json`) is executed exclusively by the `alerting` worker (the `monitoring` worker never sends notifications):
+
+- Configure `alerting:pushover-token` (application API token) and `alerting:pushover-user` (user or group key) to enable outbound delivery; leaving either value empty keeps alert state evaluation active while recording notifications as `skipped`.
+- Set `alerting:pushover-priority` between `-2` (lowest) and `2` (emergency, default `0`). Emergency priority `2` automatically sends `retry=60` and `expire=1800` as required by the Pushover API.
+- **Credential privacy**: `alerting:pushover-token` and `alerting:pushover-user` are never exposed in REST API payloads (only the boolean `pushover_configured` is reported), embedded Web UI views, or logs and error diagnostics (any secret values in transport/API errors are scrubbed to `[REDACTED]`).
 
 ## Configuration
 
@@ -257,10 +287,21 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | `http_server` | `host` | String | Non-empty host/IP | `"127.0.0.1"` | Bind address for the shared HTTP and REST TCP/IP entry point. |
 | `http_server` | `port` | Integer | `1024`..`65535` | `8080` | TCP port for the shared HTTP and REST TCP/IP entry point. |
 | `rest_server` | `cors-origin` | String | Any origin (empty for auto) | `""` | Allowed CORS origin for REST API responses; empty resolves to `http://<bound-addr>`. |
+| `monitoring` | `poll-interval-sec` | Integer | `1`..`3600` | `15` | Polling interval in seconds between monitoring probe cycles. |
+| `monitoring` | `systemctl-enabled` | Selection | `yes`, `no` | `yes` | Enable the `systemctl is-system-running` system-state monitoring module. |
+| `alerting` | `enabled` | Selection | `yes`, `no` | `yes` | Enable alert state evaluation and Pushover notification dispatch in the alerting worker. |
+| `alerting` | `fail-threshold` | Integer | `1`..`100` | `3` | Consecutive unhealthy samples required before transitioning an alert to firing. |
+| `alerting` | `recovery-threshold` | Integer | `1`..`100` | `2` | Consecutive healthy samples required before resolving a firing alert. |
+| `alerting` | `cooldown-sec` | Integer | `0`..`86400` | `300` | Minimum seconds between repeated firing notifications for the same alert key. |
+| `alerting` | `repeat-interval-sec` | Integer | `0`..`86400` | `3600` | Interval in seconds for ongoing firing reminders; `0` disables repeat notifications. |
+| `alerting` | `max-notifications-per-hour` | Integer | `1`..`1000` | `20` | Global sliding-window cap on notifications sent per hour across all alert keys. |
+| `alerting` | `pushover-token` | String | Any string (empty disables delivery) | `""` | Pushover application API token; empty disables outbound Pushover delivery (never exposed in REST, Web UI, or logs). |
+| `alerting` | `pushover-user` | String | Any string (empty disables delivery) | `""` | Pushover user or group key; empty disables outbound Pushover delivery (never exposed in REST, Web UI, or logs). |
+| `alerting` | `pushover-priority` | Integer | `-2`..`2` | `0` | Pushover message priority (`-2` lowest to `2` emergency, which automatically adds `retry=60` and `expire=1800`). |
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`) across four sections: `version_check`, `service`, `http_server`, and `rest_server`.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`) across six sections: `version_check`, `service`, `http_server`, `rest_server`, `monitoring`, and `alerting`.
 
 | Command | Behavior |
 | --- | --- |
@@ -283,9 +324,13 @@ systemmonitor --get version_check:disable-version-check
 systemmonitor --set version_check:disable-version-check yes
 systemmonitor --unset version_check:disable-version-check
 
-# Customize the shared listening port and service logging, then reload the running service.
+# Customize the shared listening port, monitoring interval, and Pushover alerting, then reload live via SIGHUP.
 systemmonitor --set http_server:port 8090
 systemmonitor --set service:syslog-facility local0
+systemmonitor --set monitoring:poll-interval-sec 10
+systemmonitor --set alerting:pushover-token "<your-app-token>"
+systemmonitor --set alerting:pushover-user "<your-user-key>"
+systemmonitor --set alerting:pushover-priority 1
 systemctl --user reload systemmonitor.service
 ```
 
@@ -310,11 +355,11 @@ When started with `--serve`, the main process binds a single shared TCP/IP entry
 | Worker ID | Status | Role |
 | --- | --- | --- |
 | `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded web dashboard (`/`) and runtime configuration (`/config.json`). |
-| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, and `/api/v1/system` with CORS and live Linux procfs metrics. |
-| `data-capture` | Reserved slot (`standby`) | Structured standby worker (`implemented: false`) reserved for the future data-capture and monitoring module. |
-| `alerting` | Reserved slot (`standby`) | Structured standby worker (`implemented: false`) reserved for the future alerting module. |
+| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, and `/api/v1/alerts` with CORS and live Linux procfs, monitoring, and alerting snapshots. |
+| `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (starting with the built-in `systemctl` system-state module), maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
+| `alerting` | Implemented (`running`) | Consumes monitoring samples from the internal channel, evaluates per-key hysteresis and anti-flood rules, records recent events, and exclusively delivers HTTPS Pushover notifications without exposing credentials. |
 
-Each worker tracks its lifecycle state (`stopped`, `starting`, `running`, `standby`, `restarting`, `stopping`, `error`), restart count, timestamps, and last error, and participates uniformly in `SIGUSR1` soft restarts and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdowns.
+Each worker tracks its lifecycle state (`stopped`, `starting`, `running`, `standby`, `restarting`, `stopping`, `error`), restart count, timestamps, and last error, and participates uniformly in `SIGHUP` live reloads, `SIGUSR1` soft restarts, and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdowns.
 
 ## Automatic version check
 
