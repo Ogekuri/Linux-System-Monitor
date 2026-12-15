@@ -1,15 +1,34 @@
 # Changelog
 
-## [0.2.0](https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.2.0) - 2026-12-15
+## [0.3.0](https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0) - 2026-12-15
 ### ⛰️  Features
+- send lifecycle notifications on startup, reload, and shutdown [useReq] *(service)*
+- add interactive CPU and memory history histogram API and UI [useReq] *(web)*
+- add pluggable CPU and memory load monitoring module [useReq] *(monitoring)*
+- add in-memory monitoring database with disk sync [useReq] *(storage)*
+- add systemctl monitoring, alerting, and Pushover [useReq] *(monitoring)*
 - Initial Commit.
 
 ### 🚜  Changes
-- BREAKING CHANGE: migrate commands, tests and release tooling to Go [useReq] *(cli)*
+- add responsive PWA themes and parallel Web Push [useReq] *(web-alerting)*
+- rename monitoring worker and print serve URL [useReq] *(service)*
+- serve same-origin restBaseUrl in /config.json [useReq] *(web)*
+- BREAKING CHANGE: unify HTTP and REST under single TCP entry point [useReq] *(service)*
+- add systemd service, 4-thread supervisor & HTTP/REST [useReq] *(service)*
+  Add --serve supervised runtime with flock PID locking, syslog fallback, POSIX signals, procfs metrics, embedded web dashboard, REST v1 API, systemd user scripts, ESLint config tracking, tests, and updated SRS/WORKFLOW/REFERENCES docs.
+- remove rename-me.sh with its requirements and tests [useReq] *(scripts)*
+  Delete scripts/rename-me.sh and drop its SRS requirements (PRJ-010, CTN-014, DES-061..069, DES-105..110, TST-033/034/044/045, assumptions A-14/A-15); update the DES-009 repository layout tree; replace TestRenameAndBuild with TestBuildScript preserving TST-016 build coverage; regenerate REFERENCES.md.
+
+### 📚  Documentation
+- document responsive PWA, theming, and Web Push alerts [useReq] *(readme)*
+- document monitoring, alerting, Pushover, and serve URL [useReq] *(readme)*
+- document same-origin config.json contract [useReq] *(readme)*
+- align README with single TCP/IP entry-point architecture [useReq] *(readme)*
+- document systemd service, --serve, web UI & REST API [useReq] *(readme)*
 
 
 # History
 
-- \[0.2.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.2.0
+- \[0.3.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
 
-[0.2.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.2.0
+[0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
