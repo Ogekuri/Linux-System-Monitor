@@ -14,6 +14,9 @@ import (
 // @satisfies REQ-001 REQ-039
 const help = `Usage: systemmonitor [command] [options] (` + Version + `)
 
+Service Commands:
+  --serve     - Run systemmonitor as a supervised background service with HTTP and REST servers.
+
 Management Commands:
   --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
   --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.

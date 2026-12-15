@@ -1,15 +1,154 @@
 Application_Configuration - Configuration schema and command reference
-└── version_check - [Path: version_check] Online version check executed before argument parsing.
-    Full overwrite : --set version_check '{"disable-version-check":"no"}'
-    Reset block : --unset version_check
-    └── disable-version-check - [Selection: 2 allowed values] Disable the automatic online version check executed before argument parsing; --ver and --version stay active.
-        Default : "no" (restored via: --unset version_check:disable-version-check)
-        Set cmd : --set version_check:disable-version-check no
-        Allowed Values:
-        ╭───────┬─────────┬─────────╮
-        │ Value │ Default │ Meaning │
-        ╞═══════╪═════════╪═════════╡
-        │ no    │ default │ -       │
-        ├───────┼─────────┼─────────┤
-        │ yes   │         │ -       │
-        ╰───────┴─────────┴─────────╯
+├── version_check - [Path: version_check] Online version check executed before argument parsing.
+│   Full overwrite : --set version_check '{"disable-version-check":"no"}'
+│   Reset block : --unset version_check
+│   └── disable-version-check - [Selection: 2 allowed values] Disable the automatic online version check executed before argument parsing; --ver and --version stay active.
+│       Default : "no" (restored via: --unset version_check:disable-version-check)
+│       Set cmd : --set version_check:disable-version-check no
+│       Allowed Values:
+│       ╭───────┬─────────┬─────────╮
+│       │ Value │ Default │ Meaning │
+│       ╞═══════╪═════════╪═════════╡
+│       │ no    │ default │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ yes   │         │ -       │
+│       ╰───────┴─────────┴─────────╯
+├── service - [Path: service] Background service supervision, PID file, syslog, and shutdown settings.
+│   Full overwrite : --set service '{"pid-file":"","shutdown-timeout-sec":15,"syslog-enabled":"yes","syslog-facility":"daemon","syslog-tag":"systemmonitor"}'
+│   Reset block : --unset service
+│   ├── pid-file - [String] PID file path; empty uses $XDG_RUNTIME_DIR/systemmonitor.pid or $HOME/.local/state/systemmonitor/systemmonitor.pid.
+│   │   Default : "" (restored via: --unset service:pid-file)
+│   │   Set cmd : --set service:pid-file ""
+│   │   ╭────────────┬────────╮
+│   │   │ Constraint │ Value  │
+│   │   ╞════════════╪════════╡
+│   │   │ Type       │ String │
+│   │   ├────────────┼────────┤
+│   │   │ Default    │ ""     │
+│   │   ╰────────────┴────────╯
+│   ├── syslog-enabled - [Selection: 2 allowed values] Send service lifecycle and error logs to Linux syslog (falls back to stderr when unavailable).
+│   │   Default : "yes" (restored via: --unset service:syslog-enabled)
+│   │   Set cmd : --set service:syslog-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── syslog-tag - [String] Syslog identifier tag emitted with service log messages.
+│   │   Default : "systemmonitor" (restored via: --unset service:syslog-tag)
+│   │   Set cmd : --set service:syslog-tag systemmonitor
+│   │   ╭────────────┬─────────────────╮
+│   │   │ Constraint │ Value           │
+│   │   ╞════════════╪═════════════════╡
+│   │   │ Type       │ String          │
+│   │   ├────────────┼─────────────────┤
+│   │   │ Default    │ "systemmonitor" │
+│   │   ╰────────────┴─────────────────╯
+│   ├── syslog-facility - [Selection: 10 allowed values] Syslog facility used when syslog logging is enabled.
+│   │   Default : "daemon" (restored via: --unset service:syslog-facility)
+│   │   Set cmd : --set service:syslog-facility daemon
+│   │   Allowed Values:
+│   │   ╭────────┬─────────┬─────────╮
+│   │   │ Value  │ Default │ Meaning │
+│   │   ╞════════╪═════════╪═════════╡
+│   │   │ daemon │ default │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ user   │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local0 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local1 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local2 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local3 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local4 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local5 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local6 │         │ -       │
+│   │   ├────────┼─────────┼─────────┤
+│   │   │ local7 │         │ -       │
+│   │   ╰────────┴─────────┴─────────╯
+│   └── shutdown-timeout-sec - [Integer: 1..300] Graceful shutdown timeout in seconds for stopping supervised workers.
+│       Default : 15 (restored via: --unset service:shutdown-timeout-sec)
+│       Set cmd : --set service:shutdown-timeout-sec 15
+│       ╭────────────┬─────────╮
+│       │ Constraint │ Value   │
+│       ╞════════════╪═════════╡
+│       │ Type       │ Integer │
+│       ├────────────┼─────────┤
+│       │ Minimum    │ 1       │
+│       ├────────────┼─────────┤
+│       │ Maximum    │ 300     │
+│       ├────────────┼─────────┤
+│       │ Default    │ 15      │
+│       ╰────────────┴─────────╯
+├── http_server - [Path: http_server] Embedded HTTP server serving the local web application.
+│   Full overwrite : --set http_server '{"host":"127.0.0.1","port":8080}'
+│   Reset block : --unset http_server
+│   ├── host - [String] Bind address for the embedded HTTP web server.
+│   │   Default : "127.0.0.1" (restored via: --unset http_server:host)
+│   │   Set cmd : --set http_server:host 127.0.0.1
+│   │   ╭────────────┬─────────────╮
+│   │   │ Constraint │ Value       │
+│   │   ╞════════════╪═════════════╡
+│   │   │ Type       │ String      │
+│   │   ├────────────┼─────────────┤
+│   │   │ Default    │ "127.0.0.1" │
+│   │   ╰────────────┴─────────────╯
+│   └── port - [Integer: 1024..65535] TCP port for the embedded HTTP web server.
+│       Default : 8080 (restored via: --unset http_server:port)
+│       Set cmd : --set http_server:port 8080
+│       ╭────────────┬─────────╮
+│       │ Constraint │ Value   │
+│       ╞════════════╪═════════╡
+│       │ Type       │ Integer │
+│       ├────────────┼─────────┤
+│       │ Minimum    │ 1024    │
+│       ├────────────┼─────────┤
+│       │ Maximum    │ 65535   │
+│       ├────────────┼─────────┤
+│       │ Default    │ 8080    │
+│       ╰────────────┴─────────╯
+└── rest_server - [Path: rest_server] REST API server exposing service status, threads, and Linux metrics.
+    Full overwrite : --set rest_server '{"cors-origin":"","host":"127.0.0.1","port":8081}'
+    Reset block : --unset rest_server
+    ├── host - [String] Bind address for the REST API server.
+    │   Default : "127.0.0.1" (restored via: --unset rest_server:host)
+    │   Set cmd : --set rest_server:host 127.0.0.1
+    │   ╭────────────┬─────────────╮
+    │   │ Constraint │ Value       │
+    │   ╞════════════╪═════════════╡
+    │   │ Type       │ String      │
+    │   ├────────────┼─────────────┤
+    │   │ Default    │ "127.0.0.1" │
+    │   ╰────────────┴─────────────╯
+    ├── port - [Integer: 1024..65535] TCP port for the REST API server.
+    │   Default : 8081 (restored via: --unset rest_server:port)
+    │   Set cmd : --set rest_server:port 8081
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ 1024    │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 65535   │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 8081    │
+    │   ╰────────────┴─────────╯
+    └── cors-origin - [String] Allowed CORS origin for REST API responses; empty resolves to http://<http_host>:<http_port>.
+        Default : "" (restored via: --unset rest_server:cors-origin)
+        Set cmd : --set rest_server:cors-origin ""
+        ╭────────────┬────────╮
+        │ Constraint │ Value  │
+        ╞════════════╪════════╡
+        │ Type       │ String │
+        ├────────────┼────────┤
+        │ Default    │ ""     │
+        ╰────────────┴────────╯

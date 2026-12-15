@@ -31,7 +31,7 @@ func sandbox(t *testing.T) string {
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	run(t, "..", "cp", "-R", "go.mod", "go.sum", "cmd", "src", "tests", "scripts", ".github", "README.md", "LICENSE", ".gitignore", ".galias.conf", dir)
+	run(t, "..", "cp", "-R", "go.mod", "go.sum", "eslint.config.mjs", "cmd", "src", "tests", "scripts", ".github", "README.md", "LICENSE", ".gitignore", ".galias.conf", dir)
 	run(t, dir, "git", "init", "-q")
 	run(t, dir, "git", "add", ".")
 	return dir
@@ -278,5 +278,87 @@ func TestPreReleaseChecks(t *testing.T) {
 			t.Fatal(string(output), err)
 		}
 		equal(t, run(t, dir, "git", "status", "--porcelain", "--ignored"), baseline)
+	}
+}
+
+// @satisfies TST-054 PRJ-011 CTN-015 DES-115 DES-116 DES-117 DES-118 REQ-072 REQ-073
+func TestSystemctlInstallAndUninstallScripts(t *testing.T) {
+	for _, name := range []string{"systemctl_install.sh", "systemctl_uninstall.sh"} {
+		script := read(t, "../scripts/"+name)
+		contains(t, script, "#!/bin/bash", "# VERSION: "+cli.Version, "# AUTHORS: Ogekuri", "set -euo pipefail")
+		if strings.Contains(script, "git clean -fdx") || strings.Contains(script, "git reset --hard") {
+			t.Fatalf("destructive git command in %s", name)
+		}
+	}
+
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	mockBin := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "systemctl.log")
+
+	// Create a fake systemmonitor binary and a mocked systemctl executable.
+	fakeSysmon := filepath.Join(mockBin, "systemmonitor")
+	executable(t, fakeSysmon, "exit 0")
+	executable(t, filepath.Join(mockBin, "systemctl"), `printf '%s\n' "$*" >> "`+logFile+`"`)
+
+	// Create a user config file that uninstall MUST preserve.
+	userCfg := filepath.Join(home, ".config", program, "config.json")
+	write(t, userCfg, `{"http_server":{"port":8090}}`)
+
+	env := append(os.Environ(),
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+xdgConfig,
+		"PATH="+mockBin+":"+os.Getenv("PATH"),
+	)
+
+	// Run install with explicit --binary.
+	installCmd := exec.Command("../scripts/systemctl_install.sh", "--binary", fakeSysmon)
+	installCmd.Env = env
+	if out, err := installCmd.CombinedOutput(); err != nil {
+		t.Fatalf("systemctl_install.sh failed: %v\n%s", err, out)
+	}
+
+	unitFile := filepath.Join(xdgConfig, "systemd", "user", "systemmonitor.service")
+	unit := read(t, unitFile)
+	contains(t, unit,
+		"Type=simple",
+		"ExecStart="+fakeSysmon+" --serve",
+		" -HUP $MAINPID",
+		"KillMode=process",
+		"KillSignal=SIGTERM",
+		"TimeoutStopSec=20",
+		"Restart=on-failure",
+		"RestartForceExitStatus=75",
+		"RestartSec=3",
+		"SyslogIdentifier=systemmonitor",
+		"StandardOutput=journal",
+		"StandardError=journal",
+		"NoNewPrivileges=true",
+		"WantedBy=default.target",
+	)
+	contains(t, read(t, logFile),
+		"--user daemon-reload",
+		"--user enable --now systemmonitor.service",
+	)
+
+	// Run uninstall twice to verify idempotency and preservation of user config and binary.
+	for i := 0; i < 2; i++ {
+		uninstallCmd := exec.Command("../scripts/systemctl_uninstall.sh")
+		uninstallCmd.Env = env
+		if out, err := uninstallCmd.CombinedOutput(); err != nil {
+			t.Fatalf("systemctl_uninstall.sh run %d failed: %v\n%s", i+1, err, out)
+		}
+		if _, err := os.Stat(unitFile); !os.IsNotExist(err) {
+			t.Fatalf("unit file still exists after uninstall run %d", i+1)
+		}
+	}
+	contains(t, read(t, logFile),
+		"--user stop systemmonitor.service",
+		"--user disable systemmonitor.service",
+		"--user reset-failed systemmonitor.service",
+	)
+	equal(t, read(t, userCfg), `{"http_server":{"port":8090}}`)
+	if _, err := os.Stat(fakeSysmon); err != nil {
+		t.Fatalf("uninstall removed binary unexpectedly: %v", err)
 	}
 }

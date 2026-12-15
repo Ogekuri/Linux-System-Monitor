@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"slices"
 	"time"
+
+	"github.com/Ogekuri/Linux-System-Monitor/src/service"
 )
 
 // Version is the application release reported by both commands.
@@ -41,8 +43,8 @@ type application struct {
 // @param args Command arguments excluding the executable.
 // @param out Destination for responses and notifications.
 // @param stderr Destination for diagnostics.
-// @return Zero for success, one for CLI failures, or the installer exit status.
-// @satisfies PRJ-003 PRJ-004 PRJ-005 PRJ-006 DES-003 DES-004 CTN-006 REQ-048
+// @return Zero for success, one for CLI failures, 75 for service hard restart, or the installer exit status.
+// @satisfies PRJ-003 PRJ-004 PRJ-005 PRJ-006 PRJ-010 DES-003 DES-004 CTN-005 CTN-006 REQ-048 REQ-060
 func Run(args []string, out, stderr io.Writer) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -59,18 +61,22 @@ func Run(args []string, out, stderr io.Writer) int {
 }
 
 // @brief Apply version gating and command precedence.
-// @satisfies REQ-001 REQ-002 REQ-007 REQ-034 REQ-038 REQ-043 REQ-045
+// @satisfies REQ-001 REQ-002 REQ-007 REQ-034 REQ-038 REQ-043 REQ-045 REQ-060
 func (a application) dispatch(args []string) int {
 	has := func(flag string) bool { return slices.Contains(args, flag) }
 	path := filepath.Join(a.home, ".config", program, "config.json")
 	report := has("--ver") || has("--version")
-	if report || !checkDisabled(path) {
+	serveMode := has("--serve") && !report && !has("--help")
+	if !serveMode && (report || !checkDisabled(path)) {
 		if err := a.checkVersions(report); err != nil {
 			return a.fail(err)
 		}
 	}
 	if report {
 		return 0
+	}
+	if serveMode {
+		return a.serve(path)
 	}
 	if !has("--help") {
 		switch {
@@ -95,6 +101,29 @@ func (a application) dispatch(args []string) int {
 		return a.fail(err)
 	}
 	return 0
+}
+
+// @brief Load configuration and run the supervised service runtime.
+// @satisfies PRJ-010 REQ-007 REQ-060 REQ-064
+func (a application) serve(configPath string) int {
+	if a.home == "" {
+		return a.fail(fmt.Errorf("cannot resolve the home directory: $HOME is unset"))
+	}
+	loadCfg := func() (service.Config, error) {
+		return LoadServiceConfig(configPath, a.home, os.Getenv("XDG_RUNTIME_DIR"))
+	}
+	cfg, err := loadCfg()
+	if err != nil {
+		return a.fail(err)
+	}
+	sup := service.NewSupervisor(service.Options{
+		Program:    program,
+		Version:    Version,
+		Config:     cfg,
+		LoadConfig: loadCfg,
+		Stderr:     a.stderr,
+	})
+	return sup.Run()
 }
 
 // @brief Write a diagnostic and return failure.

@@ -42,7 +42,7 @@ check() {
 check static-source-check
 command -v cli-usereq >/dev/null || { echo "ERROR: Required tool not found: cli-usereq" >&2; exit 1; }
 mkdir "$work/project"
-cp -R go.mod go.sum cmd src tests scripts .github .gitignore .galias.conf README.md LICENSE "$work/project/"
+cp -R go.mod go.sum eslint.config.mjs cmd src tests scripts .github .gitignore .galias.conf README.md LICENSE "$work/project/"
 git -C "$work/project" init -q
 # The first cli-usereq invocation creates a configuration. Keep it in the
 # private copy when verifying a fresh clone.

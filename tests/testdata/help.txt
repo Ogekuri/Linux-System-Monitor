@@ -1,5 +1,8 @@
 Usage: systemmonitor [command] [options] (x.y.z)
 
+Service Commands:
+  --serve     - Run systemmonitor as a supervised background service with HTTP and REST servers.
+
 Management Commands:
   --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
   --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.

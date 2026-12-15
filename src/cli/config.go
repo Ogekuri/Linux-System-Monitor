@@ -5,17 +5,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/Ogekuri/Linux-System-Monitor/src/service"
+)
+
+type paramKind int
+
+const (
+	kindSelection paramKind = iota
+	kindString
+	kindInteger
 )
 
 type parameter struct {
-	name, description, def string
-	choices                []string
+	name, description string
+	kind              paramKind
+	def               any
+	choices           []string
+	min, max          int
 }
 
 type section struct {
@@ -23,19 +38,195 @@ type section struct {
 	params            []parameter
 }
 
-const checkSection = "version_check"
-const disableCheck = "disable-version-check"
+const (
+	checkSection = "version_check"
+	disableCheck = "disable-version-check"
+)
 
-// @satisfies DES-010 REQ-042
-var schema = []section{{
-	name: checkSection, description: "Online version check executed before argument parsing.",
-	params: []parameter{{
-		name: disableCheck, description: "Disable the automatic online version check executed before argument parsing; --ver and --version stay active.",
-		def: "no", choices: []string{"no", "yes"},
-	}},
-}}
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 CTN-017
+var schema = []section{
+	{
+		name:        checkSection,
+		description: "Online version check executed before argument parsing.",
+		params: []parameter{
+			{
+				name:        disableCheck,
+				description: "Disable the automatic online version check executed before argument parsing; --ver and --version stay active.",
+				kind:        kindSelection,
+				def:         "no",
+				choices:     []string{"no", "yes"},
+			},
+		},
+	},
+	{
+		name:        "service",
+		description: "Background service supervision, PID file, syslog, and shutdown settings.",
+		params: []parameter{
+			{
+				name:        "pid-file",
+				description: "PID file path; empty uses $XDG_RUNTIME_DIR/systemmonitor.pid or $HOME/.local/state/systemmonitor/systemmonitor.pid.",
+				kind:        kindString,
+				def:         "",
+			},
+			{
+				name:        "syslog-enabled",
+				description: "Send service lifecycle and error logs to Linux syslog (falls back to stderr when unavailable).",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "syslog-tag",
+				description: "Syslog identifier tag emitted with service log messages.",
+				kind:        kindString,
+				def:         "systemmonitor",
+			},
+			{
+				name:        "syslog-facility",
+				description: "Syslog facility used when syslog logging is enabled.",
+				kind:        kindSelection,
+				def:         "daemon",
+				choices:     []string{"daemon", "user", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"},
+			},
+			{
+				name:        "shutdown-timeout-sec",
+				description: "Graceful shutdown timeout in seconds for stopping supervised workers.",
+				kind:        kindInteger,
+				def:         15,
+				min:         1,
+				max:         300,
+			},
+		},
+	},
+	{
+		name:        "http_server",
+		description: "Embedded HTTP server serving the local web application.",
+		params: []parameter{
+			{
+				name:        "host",
+				description: "Bind address for the embedded HTTP web server.",
+				kind:        kindString,
+				def:         "127.0.0.1",
+			},
+			{
+				name:        "port",
+				description: "TCP port for the embedded HTTP web server.",
+				kind:        kindInteger,
+				def:         8080,
+				min:         1024,
+				max:         65535,
+			},
+		},
+	},
+	{
+		name:        "rest_server",
+		description: "REST API server exposing service status, threads, and Linux metrics.",
+		params: []parameter{
+			{
+				name:        "host",
+				description: "Bind address for the REST API server.",
+				kind:        kindString,
+				def:         "127.0.0.1",
+			},
+			{
+				name:        "port",
+				description: "TCP port for the REST API server.",
+				kind:        kindInteger,
+				def:         8081,
+				min:         1024,
+				max:         65535,
+			},
+			{
+				name:        "cors-origin",
+				description: "Allowed CORS origin for REST API responses; empty resolves to http://<http_host>:<http_port>.",
+				kind:        kindString,
+				def:         "",
+			},
+		},
+	},
+}
 
 type object = map[string]any
+
+// @brief Convert an integer or integral float64 JSON value to int.
+// @satisfies DES-108
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+// @brief Check whether a raw value equals the parameter schema default.
+// @satisfies DES-101 DES-108 REQ-049 REQ-050
+func (p parameter) isDefault(value any) bool {
+	switch p.kind {
+	case kindInteger:
+		n, ok := asInt(value)
+		return ok && n == p.def.(int)
+	default:
+		s, ok := value.(string)
+		return ok && s == p.def.(string)
+	}
+}
+
+// @brief Validate one JSON-decoded parameter value against schema constraints.
+// @satisfies DES-108 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057
+func (p parameter) validateValue(sectionName string, value any) error {
+	switch p.kind {
+	case kindSelection:
+		str, ok := value.(string)
+		if !ok || !slices.Contains(p.choices, str) {
+			return fmt.Errorf("invalid value for %s:%s: %s; allowed values: %s", sectionName, p.name, compact(value), strings.Join(p.choices, ", "))
+		}
+		return nil
+	case kindString:
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("invalid value for %s:%s: %s; expected string, got %s", sectionName, p.name, compact(value), jsonType(value))
+		}
+		return nil
+	case kindInteger:
+		n, ok := asInt(value)
+		if !ok || n < p.min || n > p.max {
+			return fmt.Errorf("invalid value for %s:%s: %s; must be an integer between %d and %d", sectionName, p.name, compact(value), p.min, p.max)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported schema type for %s:%s", sectionName, p.name)
+	}
+}
+
+// @brief Parse one CLI string value into the parameter schema type.
+// @satisfies DES-108 REQ-017 REQ-054 REQ-055 REQ-056 REQ-057
+func (p parameter) parseCLIValue(raw string) (any, error) {
+	switch p.kind {
+	case kindSelection:
+		if !slices.Contains(p.choices, raw) {
+			return nil, fmt.Errorf("invalid value for %s: '%s'; allowed values: %s", p.name, raw, strings.Join(p.choices, ", "))
+		}
+		return raw, nil
+	case kindString:
+		return raw, nil
+	case kindInteger:
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < p.min || n > p.max {
+			return nil, fmt.Errorf("invalid value for %s: '%s'; must be an integer between %d and %d", p.name, raw, p.min, p.max)
+		}
+		return n, nil
+	default:
+		return nil, fmt.Errorf("unsupported schema type for %s", p.name)
+	}
+}
 
 // @brief Encode one JSON value without HTML escaping.
 // @satisfies REQ-016
@@ -56,7 +247,7 @@ func jsonType(v any) string {
 		return "null"
 	case bool:
 		return "boolean"
-	case float64:
+	case float64, int:
 		return "number"
 	case string:
 		return "string"
@@ -103,8 +294,8 @@ func unknown(obj object, valid []string) string {
 	return "['" + strings.Join(extra, "', '") + "']"
 }
 
-// @brief Reject unknown members and invalid selection values.
-// @satisfies REQ-053
+// @brief Reject unknown members and invalid typed values.
+// @satisfies DES-108 REQ-053
 func validate(root object) error {
 	if extra := unknown(root, sectionNames()); extra != "" {
 		return fmt.Errorf("configuration sections mismatch; unknown sections: %s", extra)
@@ -123,9 +314,8 @@ func validate(root object) error {
 		}
 		for _, p := range s.params {
 			if value, present := branch[p.name]; present {
-				str, ok := value.(string)
-				if !ok || !slices.Contains(p.choices, str) {
-					return fmt.Errorf("invalid value for %s:%s: %s; allowed values: %s", s.name, p.name, compact(value), strings.Join(p.choices, ", "))
+				if err := p.validateValue(s.name, value); err != nil {
+					return err
 				}
 			}
 		}
@@ -133,14 +323,24 @@ func validate(root object) error {
 	return nil
 }
 
-// @brief Remove default-valued parameters and empty sections.
-// @satisfies REQ-049 REQ-050 REQ-051 DES-101
+// @brief Remove default-valued parameters, normalize integers, and omit empty sections.
+// @satisfies REQ-049 REQ-050 REQ-051 DES-101 DES-108
 func prune(root object) {
 	for _, s := range schema {
 		if branch, ok := root[s.name].(object); ok {
 			for _, p := range s.params {
-				if branch[p.name] == p.def {
+				val, exists := branch[p.name]
+				if !exists {
+					continue
+				}
+				if p.isDefault(val) {
 					delete(branch, p.name)
+					continue
+				}
+				if p.kind == kindInteger {
+					if n, ok := asInt(val); ok {
+						branch[p.name] = n
+					}
 				}
 			}
 			if len(branch) == 0 {
@@ -151,16 +351,38 @@ func prune(root object) {
 }
 
 // @brief Resolve stored overrides against schema defaults.
-// @satisfies REQ-016 REQ-053
+// @satisfies DES-108 REQ-016 REQ-053
 func (s section) effective(root object) object {
 	branch, _ := root[s.name].(object)
 	values := object{}
 	for _, p := range s.params {
-		value, ok := branch[p.name].(string)
-		if !ok {
-			value = p.def
+		raw, present := branch[p.name]
+		if !present {
+			values[p.name] = p.def
+			continue
 		}
-		values[p.name] = value
+		switch p.kind {
+		case kindSelection:
+			if str, ok := raw.(string); ok && slices.Contains(p.choices, str) {
+				values[p.name] = str
+			} else {
+				values[p.name] = p.def
+			}
+		case kindString:
+			if str, ok := raw.(string); ok {
+				values[p.name] = str
+			} else {
+				values[p.name] = p.def
+			}
+		case kindInteger:
+			if n, ok := asInt(raw); ok && n >= p.min && n <= p.max {
+				values[p.name] = n
+			} else {
+				values[p.name] = p.def
+			}
+		default:
+			values[p.name] = p.def
+		}
 	}
 	return values
 }
@@ -256,6 +478,61 @@ func checkDisabled(path string) bool {
 	return branch[disableCheck] == "yes"
 }
 
+// LoadServiceConfig reads, validates, and resolves the canonical service configuration.
+// @brief Load and validate service runtime settings from the canonical JSON file.
+// @details Treats a missing configuration file as an empty object with schema defaults; rejects invalid JSON, unknown keys, or conflicting HTTP/REST bind addresses.
+// @param path Path to $HOME/.config/systemmonitor/config.json.
+// @param home Resolved user home directory for fallback PID file resolution.
+// @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
+// @return Validated service.Config or a descriptive error.
+// @satisfies DES-058 DES-108 DES-119 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064
+func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
+	root := object{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return service.Config{}, fmt.Errorf("cannot read configuration file: %w", err)
+		}
+	} else {
+		root, err = load(path, data)
+		if err != nil {
+			return service.Config{}, err
+		}
+		if err := validate(root); err != nil {
+			return service.Config{}, err
+		}
+	}
+
+	svcSec, _, _ := resolve("service")
+	httpSec, _, _ := resolve("http_server")
+	restSec, _, _ := resolve("rest_server")
+
+	svcVals := svcSec.effective(root)
+	httpVals := httpSec.effective(root)
+	restVals := restSec.effective(root)
+
+	httpHost := httpVals["host"].(string)
+	httpPort := httpVals["port"].(int)
+	corsOrigin := service.ResolveCORSOrigin(restVals["cors-origin"].(string), httpHost, httpPort)
+
+	cfg := service.Config{
+		PIDFile:         service.ResolvePIDFile(svcVals["pid-file"].(string), home, xdgRuntimeDir),
+		SyslogEnabled:   svcVals["syslog-enabled"].(string) == "yes",
+		SyslogTag:       svcVals["syslog-tag"].(string),
+		SyslogFacility:  svcVals["syslog-facility"].(string),
+		ShutdownTimeout: time.Duration(svcVals["shutdown-timeout-sec"].(int)) * time.Second,
+		HTTPHost:        httpHost,
+		HTTPPort:        httpPort,
+		RESTHost:        restVals["host"].(string),
+		RESTPort:        restVals["port"].(int),
+		CORSOrigin:      corsOrigin,
+	}
+	if err := cfg.Validate(); err != nil {
+		return service.Config{}, err
+	}
+	return cfg, nil
+}
+
 // @brief Sync a temporary file before replacing the configuration.
 // @satisfies DES-014 REQ-017 REQ-018
 func persist(path string, root object) error {
@@ -312,7 +589,7 @@ func usage(flag string) string {
 	case "--get":
 		return fmt.Sprintf("'--get %s' or '--get %s'", s.name, path)
 	case "--set":
-		return fmt.Sprintf("'--set %s %s' or '--set %s %s'", path, p.def, s.name, compact(s.effective(nil)))
+		return fmt.Sprintf("'--set %s %v' or '--set %s %s'", path, p.def, s.name, compact(s.effective(nil)))
 	case "--unset":
 		return fmt.Sprintf("'--unset %s' or '--unset %s'", path, s.name)
 	default:
@@ -321,7 +598,7 @@ func usage(flag string) string {
 }
 
 // @brief Apply a set or reset operation and validate the sparse result.
-// @satisfies DES-101
+// @satisfies DES-101 DES-108
 func update(root object, s *section, p *parameter, values []string) error {
 	branch, _ := root[s.name].(object)
 	if len(values) == 0 {
@@ -337,14 +614,15 @@ func update(root object, s *section, p *parameter, values []string) error {
 		}
 		root[s.name] = replacement
 	} else {
-		if !slices.Contains(p.choices, values[0]) {
-			return fmt.Errorf("invalid value for %s: '%s'; allowed values: %s", p.name, values[0], strings.Join(p.choices, ", "))
+		parsed, err := p.parseCLIValue(values[0])
+		if err != nil {
+			return err
 		}
 		if branch == nil {
 			branch = object{}
 			root[s.name] = branch
 		}
-		branch[p.name] = values[0]
+		branch[p.name] = parsed
 	}
 	prune(root)
 	return validate(root)

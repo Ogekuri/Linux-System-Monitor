@@ -27,6 +27,7 @@
 !uv.lock
 !package-lock.json
 !package.json
+!eslint.config.mjs
 !go.mod
 !go.sum
 !cmd/

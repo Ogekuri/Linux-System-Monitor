@@ -62,18 +62,22 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-002**: MUST support local execution of the CLI through the launcher script `scripts/systemmonitor.sh`.
 - **PRJ-003**: MUST provide text-based management commands `--help`, `--ver`, `--version`, `--upgrade`, and `--uninstall`, implemented independently from the core application logic.
 - **PRJ-004**: MUST provide an automatic online new-version check that runs before CLI argument parsing and is throttled by an idle-time cache.
-- **PRJ-005**: MUST provide a text-only CLI interface in English; no GUI functionality is required.
+- **PRJ-005**: MUST provide a text-only English CLI interface while exposing an embedded HTTP web interface and REST API exclusively in service mode (`--serve`).
 - **PRJ-006**: MUST provide configuration CLI commands `--get`, `--set`, `--unset`, `--print`, `--info`, and `--print-raw`, implemented additively without altering existing commands.
 - **PRJ-007**: MUST provide `scripts/build.sh`, an executable Bash script generating the complete pre-built distribution package with the project's native build tooling into `dist/`.
 - **PRJ-008**: MUST provide `scripts/pre-release-check.sh`, an executable Bash script performing the full release-readiness verification and leaving no generated artifacts in the repository.
 - **PRJ-009**: MUST provide `scripts/clean.sh`, an executable Bash script removing every repository-internal execution-generated temporary artifact while preserving tracked content and untracked user files.
+- **PRJ-010**: MUST provide a systemd user service mode (`--serve`) orchestrating four supervised threads for HTTP UI, REST API, data-capture standby, and alerting standby.
+- **PRJ-011**: MUST provide executable Bash scripts `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` to install, enable, start, disable, and remove the `systemmonitor.service` user unit.
+- **PRJ-012**: MUST expose a local REST API reporting service status, managed thread states, current time, and Linux CPU and memory metrics.
+- **PRJ-013**: MUST expose an embedded JavaScript web application served over HTTP that polls the REST API and renders application, thread, and system status.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
 - **CTN-002**: MUST use the resolved template identities in module metadata, Go sources, scripts, tests and documentation.
 - **CTN-003**: MUST name the launcher `scripts/systemmonitor.sh`.
 - **CTN-004**: MUST place the short command under `cmd/sysmon`.
-- **CTN-005**: MUST keep shared application code under `src/cli`.
+- **CTN-005**: MUST keep shared CLI code under `src/cli` and modular service, system-metrics, and web packages under `src/`.
 - **CTN-006**: MUST hardcode the version-check HTTPS timeout to 2 seconds.
 - **CTN-007**: MUST hardcode the standard idle-delay to 3600 seconds and the failure backoff idle-delay to 86400 seconds.
 - **CTN-008**: MUST NOT expose configuration surfaces (CLI options or files) altering endpoint, timeout, or idle-delay values; the cache directory MUST derive from `$HOME`.
@@ -82,6 +86,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-011**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/build.sh`, `scripts/clean.sh`, or `scripts/pre-release-check.sh`.
 - **CTN-012**: MUST diagnose missing `go` and exit nonzero before launcher delegation.
 - **CTN-013**: MUST delegate through `go run -mod=readonly ./cmd/systemmonitor` with the original arguments.
+- **CTN-014**: MUST implement service supervision, signal handling, PID locking, syslog integration, Linux `/proc` metrics, HTTP server, and REST API using only Go standard library packages without adding third-party dependencies.
+- **CTN-015**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/systemctl_install.sh` or `scripts/systemctl_uninstall.sh`.
+- **CTN-016**: MUST NOT require external network or CDN resources to load or operate the embedded HTTP web application.
+- **CTN-017**: MUST bind both HTTP and REST listeners to `127.0.0.1` by default for safe local-only operation.
 
 ## 3. Requirements
 
@@ -99,6 +107,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ```
 .
 ├── .github/workflows/release-golang.yml
+├── eslint.config.mjs
 ├── go.mod
 ├── go.sum
 ├── cmd/
@@ -107,15 +116,32 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ├── scripts/
 │   ├── build.sh
 │   ├── clean.sh
-│   ├── systemmonitor.sh
-│   └── pre-release-check.sh
-├── src/cli/
-│   ├── colors.json
-│   ├── config.go
-│   ├── core.go
-│   ├── management.go
-│   ├── render.go
-│   └── version_check.go
+│   ├── pre-release-check.sh
+│   ├── systemctl_install.sh
+│   ├── systemctl_uninstall.sh
+│   └── systemmonitor.sh
+├── src/
+│   ├── cli/
+│   │   ├── colors.json
+│   │   ├── config.go
+│   │   ├── core.go
+│   │   ├── management.go
+│   │   ├── render.go
+│   │   └── version_check.go
+│   ├── service/
+│   │   ├── config.go
+│   │   ├── pidfile.go
+│   │   ├── supervisor.go
+│   │   └── syslog.go
+│   ├── sysinfo/
+│   │   └── metrics.go
+│   └── web/
+│       ├── assets/
+│       │   ├── app.js
+│       │   ├── index.html
+│       │   └── style.css
+│       ├── http_server.go
+│       └── rest_server.go
 ├── tests/
 │   └── testdata/
 └── usereq/
@@ -209,12 +235,30 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-102**: MUST NOT mandate any color or font attribute for table cell content; the DES-053 to DES-056 glyph mandates apply to borders and separators only.
 - **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
 - **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
+- **DES-105**: MUST isolate service supervision, signal lifecycle, PID file locking, and syslog logging under `src/service/`.
+- **DES-106**: MUST isolate Linux `/proc` CPU and memory metric collection under `src/sysinfo/` with an injectable proc root defaulting to `/proc`.
+- **DES-107**: MUST isolate the HTTP server, REST API server, and `//go:embed` web assets under `src/web/`.
+- **DES-108**: MUST extend the canonical configuration schema in `src/cli/config.go` to support Selection, String, and bounded Integer parameters while preserving sparse default pruning and atomic persistence.
+- **DES-109**: MUST render String and bounded Integer parameters in `src/cli/render.go` using the shared box-drawing tree and measured-width table formatter.
+- **DES-110**: MUST acquire a non-blocking exclusive `flock` on the PID file, persist the decimal PID with `fsync`, retain the descriptor until exit, and verify file identity via `os.SameFile` before removal.
+- **DES-111**: MUST connect to Linux syslog via `log/syslog` using the configured facility and tag, falling back gracefully to structured stderr logging when disabled or unreachable.
+- **DES-112**: MUST manage the four service worker goroutines (`http-server`, `rest-server`, `data-capture`, `alerting`) with a mutex-protected state registry, `context.Context` cancellation, `sync.WaitGroup`, restart counters, and panic recovery.
+- **DES-113**: MUST route REST API requests through Go 1.22+ `http.ServeMux` method/path patterns with CORS headers, `OPTIONS` preflight support, and `Cache-Control: no-store`.
+- **DES-114**: MUST embed `index.html`, `app.js`, and `style.css` into the binary via `//go:embed` under `src/web/assets/` and serve runtime configuration from `GET /config.json`.
+- **DES-115**: MUST implement `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` as executable Bash scripts with `set -euo pipefail`, `# VERSION:` matching `src/cli/core.go`, and `# AUTHORS: Ogekuri`, passing `bash -n` and `shellcheck`.
+- **DES-116**: MUST configure the installed systemd user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/systemmonitor.service` atomically with `Type=simple`, `ExecStart`, `ExecReload` (`SIGHUP`), `KillMode=process`, `KillSignal=SIGTERM`, `TimeoutStopSec=20`, `Restart=on-failure`, `RestartForceExitStatus=75`, `RestartSec=3`, and `WantedBy=default.target`.
+- **DES-117**: MUST set `SyslogIdentifier=systemmonitor`, `StandardOutput=journal`, `StandardError=journal`, and `NoNewPrivileges=true` in the installed systemd user unit.
+- **DES-118**: MUST resolve the `systemmonitor` binary in `scripts/systemctl_install.sh` from `--binary <path>`, `PATH`, Go bin directories, or a repository `go install ./cmd/systemmonitor ./cmd/sysmon` build.
+- **DES-119**: MUST reject conflicting `http_server` and `rest_server` bind addresses (`host:port`) during service startup and configuration reload.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
 
 ```
 Usage: systemmonitor [command] [options] (x.y.z)
+
+Service Commands:
+  --serve     - Run systemmonitor as a supervised background service with HTTP and REST servers.
 
 Management Commands:
   --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
@@ -242,7 +286,7 @@ Options:
 - **REQ-004**: MUST NOT execute any upgrade command on non-Linux operating systems; MUST print a warning and the manual command of REQ-003 or REQ-035 matching the requested variant instead.
 - **REQ-005**: MUST uninstall both commands on Linux from GOBIN or the first GOPATH bin directory after verifying their module package paths.
 - **REQ-006**: MUST NOT execute any uninstall command on non-Linux operating systems; MUST print a warning and the manual command of REQ-005 instead.
-- **REQ-007**: MUST run the automatic version check before argument parsing on every invocation, subject to REQ-008 gating and REQ-043 suppression; `--ver` and `--version` bypass the gate.
+- **REQ-007**: MUST run the automatic version check before argument parsing on non-service invocations, subject to REQ-008 gating and REQ-043 suppression; `--ver` and `--version` bypass the gate, and `--serve` skips it.
 - **REQ-008**: MUST perform the HTTPS request only when the cache file is absent or the current epoch is greater than or equal to the cached idle-time; otherwise skip the check.
 - **REQ-009**: MUST query `https://proxy.golang.org/<escaped-module>/@latest` with a 2-second timeout whenever the check executes.
 - **REQ-010**: MUST persist, after every executed check, a cache JSON containing four fields: last-check epoch, last-check human-readable, idle-time epoch, idle-time human-readable.
@@ -272,7 +316,7 @@ Options:
 - **REQ-036**: MUST perform REQ-032 with a fresh temporary GOMODCACHE and `-a -modcacherw` for forced development upgrades.
 - **REQ-037**: MUST apply the full forcing behavior only to the `--force` variants of `--upgrade`; non-forced variants MUST execute their upgrading argv without additional forcing flags.
 - **REQ-038**: MUST interpret `--force` exclusively as an auxiliary modifier of `--upgrade`, leaving every other argument combination to the existing dispatch behavior.
-- **REQ-039**: MUST list every implemented command flag in the `--help` screen under Management Commands or Configuration Commands, each with a one-line English description.
+- **REQ-039**: MUST list every implemented command flag in the `--help` screen under Service Commands, Management Commands, or Configuration Commands, each with a one-line English description.
 - **REQ-040**: MUST hold every notification color name and its ANSI SGR prefix in one embedded JSON document inside the dedicated file `src/cli/colors.json`.
 - **REQ-041**: MUST assign the embedded JSON new-version color `bright_green` and error color `bright_red`, exposing both ANSI prefixes via the embedded notification palette.
 - **REQ-042**: MUST define the canonical schema parameter `version_check:disable-version-check` as a Selection parameter with allowed values `no` and `yes` and schema default `no`.
@@ -287,16 +331,36 @@ Options:
 - **REQ-051**: MUST omit every section left without persisted members after default-value pruning, reducing an all-default configuration to an empty JSON object.
 - **REQ-052**: MUST create an absent configuration file during storage bootstrap as an empty JSON object containing no configuration member.
 - **REQ-053**: MUST treat a persisted configuration with absent schema members as valid, applying schema defaults, while rejecting unknown members.
+- **REQ-054**: MUST define canonical section `service` with `pid-file` (String, default `""`), `syslog-enabled` (Selection `yes`/`no`, default `yes`), and `shutdown-timeout-sec` (Integer `1..300`, default `15`).
+- **REQ-055**: MUST define in section `service` parameters `syslog-tag` (String, default `systemmonitor`) and `syslog-facility` (Selection `daemon`, `user`, `local0` through `local7`, default `daemon`).
+- **REQ-056**: MUST define canonical section `http_server` with `host` (String, default `127.0.0.1`) and `port` (Integer `1024..65535`, default `8080`).
+- **REQ-057**: MUST define canonical section `rest_server` with `host` (String, default `127.0.0.1`), `port` (Integer `1024..65535`, default `8081`), and `cors-origin` (String, default `""`).
+- **REQ-058**: MUST resolve an empty `service:pid-file` to `$XDG_RUNTIME_DIR/systemmonitor.pid` when `XDG_RUNTIME_DIR` is set, or `$HOME/.local/state/systemmonitor/systemmonitor.pid` otherwise.
+- **REQ-059**: MUST resolve an empty `rest_server:cors-origin` automatically to `http://<http_host>:<http_port>`.
+- **REQ-060**: MUST start the supervised service when invoked with `--serve`, returning exit code `0` on graceful stop, `75` on hard restart, and `1` on startup or fatal runtime error.
+- **REQ-061**: MUST launch and track four named service workers (`http-server`, `rest-server`, `data-capture`, `alerting`), keeping unimplemented `data-capture` and `alerting` workers in structured standby until canceled.
+- **REQ-062**: MUST prevent concurrent duplicate service instances on the same PID file by rejecting startup with a non-zero exit when the exclusive lock is already held.
+- **REQ-063**: MUST log service startup, worker state transitions, configuration reloads, soft and hard restarts, shutdowns, and errors to syslog when enabled.
+- **REQ-064**: MUST reload and validate `$HOME/.config/systemmonitor/config.json` on `SIGHUP`, keeping active settings unchanged on error and applying valid changes with targeted server restarts when bind endpoints change.
+- **REQ-065**: MUST perform an in-process soft restart on `SIGUSR1` by gracefully stopping all four workers within `shutdown-timeout-sec`, reloading valid configuration, and restarting all workers under the same PID.
+- **REQ-066**: MUST perform a graceful shutdown of all four workers within `shutdown-timeout-sec` on `SIGTERM` or `SIGINT`, removing the PID file and exiting `0`; a second `SIGTERM` aborts immediately.
+- **REQ-067**: MUST perform a hard restart on `SIGUSR2` by logging to syslog, immediately closing listeners without draining, removing the PID file, and exiting with code `75`.
+- **REQ-068**: MUST serve the embedded web application assets at `/` and runtime configuration JSON (`restBaseUrl`, `refreshIntervalMs`) at `GET /config.json` on the HTTP server.
+- **REQ-069**: MUST expose REST JSON endpoints `GET /api/v1/health`, `GET /api/v1/status`, `GET /api/v1/threads`, and `GET /api/v1/system` on the REST server with configured CORS headers.
+- **REQ-070**: MUST collect Linux CPU load averages, differential CPU usage percentages, memory and swap statistics, uptime, hostname, and CPU count from `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime`.
+- **REQ-071**: MUST render in the embedded web application the current application status, all four worker thread states, current date and time, and CPU and memory metrics polled from `/api/v1/status`.
+- **REQ-072**: MUST install, reload, enable, and start `systemmonitor.service` via `systemctl --user` when `scripts/systemctl_install.sh` executes.
+- **REQ-073**: MUST idempotently stop, disable, and remove `systemmonitor.service` and reload `systemctl --user` when `scripts/systemctl_uninstall.sh` executes while preserving user configuration and Go binaries.
 
 ## 4. Test Requirements
-- **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
+- **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
 - **TST-002**: MUST verify REQ-002 by invoking `--ver` and asserting the three-row aligned report prints and the fetches execute even with an unexpired cache file.
 - **TST-003**: MUST verify exact Linux upgrade commands and environments for both channels and force modes plus removal of both installed commands.
 - **TST-004**: MUST verify non-Linux warnings and manual commands without executing upgrades or removing binaries.
 - **TST-005**: MUST verify REQ-007, REQ-008, and REQ-009 with a mocked Go proxy endpoint: absent cache triggers one request; unexpired cache triggers none; timeout equals 2 seconds.
 - **TST-006**: MUST verify REQ-010, REQ-011, REQ-012, and REQ-013 by mocking a newer-release response; pass iff bright green output prints and the cache holds four fields with idle-time equal to check time plus 3600.
 - **TST-007**: MUST verify REQ-014 and REQ-015 by mocking an HTTP 503 response; pass iff a bright red error message prints and cache idle-time equals attempt time plus 86400.
-- **TST-008**: MUST verify `--print` and `--info` against complete golden outputs of the schema-shaped tree: the `Application_Configuration` root with every schema section and stale-schema tolerance.
+- **TST-008**: MUST verify `--print` and `--info` against complete golden outputs covering `version_check`, `service`, `http_server`, and `rest_server` under `Application_Configuration` with stale-schema tolerance.
 - **TST-009**: MUST verify tree structural invariants and table alignment: real-node edges match schema topology and every detail line carries its owner prefix.
 - **TST-010**: MUST exercise all six configuration commands with isolated HOME, verifying round trips, schema output and unknown path diagnostics with status 1.
 - **TST-011**: MUST verify REQ-026 and REQ-041 by asserting the version-check notifications render with the hardcoded bright green and bright red ANSI prefixes from the embedded color JSON.
@@ -330,3 +394,14 @@ Options:
 - **TST-041**: MUST verify DES-100 by scanning README.md outside fenced code blocks, headings, and HTML element lines; pass iff no sentence-continuation line break (line-wrap) remains.
 - **TST-042**: MUST verify isolated empty bootstrap, default reads, sparse validation, non-default persistence, default pruning and unset operations yielding an empty object.
 - **TST-043**: MUST verify DES-039, DES-103, and DES-104 by executing `scripts/pre-release-check.sh` with a `cli-usereq`-less `PATH` and with a non-zero-exiting stub: pass iff both runs abort non-zero naming the static-source-check phase.
+- **TST-044**: MUST verify REQ-054 through REQ-059 and DES-108 through DES-109 by testing CLI `--get`, `--set`, `--unset`, `--print`, and `--info` for Selection, String, and bounded Integer parameters and boundary rejections.
+- **TST-045**: MUST verify DES-110 and REQ-062 by testing PID file creation, decimal PID content, concurrent lock rejection, stale PID overwrite, and `os.SameFile`-checked removal on exit.
+- **TST-046**: MUST verify DES-111 and REQ-063 by testing syslog logger creation and structured fallback logging when syslog is disabled or unavailable.
+- **TST-047**: MUST verify DES-106 and REQ-070 by reading synthetic `/proc` fixtures for `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime` and asserting computed CPU and memory metrics.
+- **TST-048**: MUST verify DES-112, DES-119, REQ-060, and REQ-061 by running the supervisor on ephemeral loopback ports, verifying all four worker states, panic recovery, and bind-conflict rejection.
+- **TST-049**: MUST verify REQ-064 by sending `SIGHUP` with invalid and valid configuration updates and asserting error resilience, active-config preservation, and live reload application.
+- **TST-050**: MUST verify REQ-065 by sending `SIGUSR1` and asserting all four workers stop and restart under the same PID with incremented restart counters.
+- **TST-051**: MUST verify REQ-066 and REQ-067 by testing graceful shutdown on `SIGTERM` (exit `0`, PID removed) and hard restart on `SIGUSR2` (exit `75`, PID removed).
+- **TST-052**: MUST verify DES-107, DES-113, DES-114, REQ-068, REQ-069, and REQ-071 by querying HTTP `/`, `/app.js`, `/style.css`, `/config.json` and REST `/api/v1/{health,status,threads,system}` including CORS preflight headers.
+- **TST-053**: MUST verify REQ-007 for `--serve` by asserting service startup skips the interactive stdout automatic version check.
+- **TST-054**: MUST verify PRJ-011, CTN-015, DES-115 through DES-118, REQ-072, and REQ-073 in an isolated sandbox with mocked `systemctl` and temporary `XDG_CONFIG_HOME`, testing unit content, install, and idempotent uninstall.

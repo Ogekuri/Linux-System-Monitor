@@ -111,7 +111,7 @@ func TestHelpAndStandaloneModifiers(t *testing.T) {
 	}
 }
 
-// @satisfies TST-008 TST-009 TST-024 REQ-019 REQ-020 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056
+// @satisfies TST-008 TST-009 TST-024 REQ-019 REQ-020 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
 func TestConfigurationTrees(t *testing.T) {
 	config := gated(t)
 	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
@@ -119,7 +119,18 @@ func TestConfigurationTrees(t *testing.T) {
 		for _, cmd := range []string{"print", "info"} {
 			tree := invoke(t, 0, "--"+cmd)
 			equal(t, tree, read(t, "testdata/"+cmd+".txt"))
-			contains(t, tree, "└── version_check - [Path: version_check]", "\n    └── disable-version-check", "\n        ╭", "\n        ╞", "\n        ├", "\n        ╰")
+			contains(t, tree,
+				"├── version_check - [Path: version_check]",
+				"├── service - [Path: service]",
+				"├── http_server - [Path: http_server]",
+				"└── rest_server - [Path: rest_server]",
+				"\n│   └── disable-version-check",
+				"\n    └── cors-origin",
+				"\n        ╭",
+				"\n        ╞",
+				"\n        ├",
+				"\n        ╰",
+			)
 			section := invoke(t, 0, "--"+cmd, "version_check")
 			param := invoke(t, 0, "--"+cmd, setting)
 			if !strings.HasPrefix(section, "version_check - ") || !strings.HasPrefix(param, "disable-version-check ") {
@@ -278,4 +289,100 @@ func TestCacheWriteFailure(t *testing.T) {
 	write(t, filepath.Dir(cache), "occupied")
 	mockSources(t, proxyReply(cli.Version))
 	equal(t, invoke(t, 0), help(t))
+}
+
+// @satisfies TST-044 DES-108 DES-109 DES-119 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 CTN-017
+func TestServiceConfigurationSchemaAndBounds(t *testing.T) {
+	config := gated(t)
+
+	// Default reads across all new sections.
+	equal(t, invoke(t, 0, "--get", "service:pid-file"), "\"\"\n")
+	equal(t, invoke(t, 0, "--get", "service:syslog-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "service:syslog-tag"), "\"systemmonitor\"\n")
+	equal(t, invoke(t, 0, "--get", "service:syslog-facility"), "\"daemon\"\n")
+	equal(t, invoke(t, 0, "--get", "service:shutdown-timeout-sec"), "15\n")
+	equal(t, invoke(t, 0, "--get", "http_server:host"), "\"127.0.0.1\"\n")
+	equal(t, invoke(t, 0, "--get", "http_server:port"), "8080\n")
+	equal(t, invoke(t, 0, "--get", "rest_server:host"), "\"127.0.0.1\"\n")
+	equal(t, invoke(t, 0, "--get", "rest_server:port"), "8081\n")
+	equal(t, invoke(t, 0, "--get", "rest_server:cors-origin"), "\"\"\n")
+
+	// Set non-default Selection, String, and Integer values and verify persistence.
+	equal(t, invoke(t, 0, "--set", "service:syslog-enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "service:syslog-facility", "local3"), "")
+	equal(t, invoke(t, 0, "--set", "service:syslog-tag", "sysmon-custom"), "")
+	equal(t, invoke(t, 0, "--set", "service:shutdown-timeout-sec", "30"), "")
+	equal(t, invoke(t, 0, "--set", "http_server:port", "9080"), "")
+	equal(t, invoke(t, 0, "--set", "rest_server:port", "9081"), "")
+	equal(t, invoke(t, 0, "--set", "rest_server:cors-origin", "http://localhost:9080"), "")
+
+	equal(t, invoke(t, 0, "--get", "service:shutdown-timeout-sec"), "30\n")
+	equal(t, invoke(t, 0, "--get", "http_server:port"), "9080\n")
+	contains(t, invoke(t, 0, "--print", "http_server:port"), "port = 9080 (custom | default: 8080)")
+	contains(t, invoke(t, 0, "--info", "http_server:port"), "[Integer: 1024..65535]", "Set cmd : --set http_server:port 8080")
+	contains(t, invoke(t, 0, "--info", "service:pid-file"), "[String]", `Set cmd : --set service:pid-file ""`)
+
+	// Boundary rejections preserve configuration.
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "service:shutdown-timeout-sec", "0"},
+		{"--set", "service:shutdown-timeout-sec", "301"},
+		{"--set", "service:shutdown-timeout-sec", "abc"},
+		{"--set", "service:syslog-facility", "kern"},
+		{"--set", "http_server:port", "80"},
+		{"--set", "http_server:port", "70000"},
+		{"--set", "rest_server:port", "1023"},
+		{"--set", "http_server", `{"port":8080.5}`},
+		{"--set", "http_server", `{"host":123}`},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	// Default pruning back to {}.
+	for _, reset := range [][]string{
+		{"--set", "service:syslog-enabled", "yes"},
+		{"--set", "service:syslog-facility", "daemon"},
+		{"--set", "service:syslog-tag", "systemmonitor"},
+		{"--set", "service:shutdown-timeout-sec", "15"},
+		{"--set", "http_server:port", "8080"},
+		{"--set", "rest_server:port", "8081"},
+		{"--set", "rest_server:cors-origin", ""},
+	} {
+		equal(t, invoke(t, 0, reset...), "")
+	}
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+
+	// Resolve defaults via LoadServiceConfig (XDG_RUNTIME_DIR vs fallback, auto CORS, bind conflict).
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+	cfg1, err := cli.LoadServiceConfig(config, home, "/run/user/1000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, cfg1.PIDFile, "/run/user/1000/systemmonitor.pid")
+	equal(t, cfg1.CORSOrigin, "http://127.0.0.1:8080")
+
+	cfg2, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, cfg2.PIDFile, filepath.Join(home, ".local", "state", "systemmonitor", "systemmonitor.pid"))
+
+	write(t, config, `{"http_server":{"port":9090},"rest_server":{"port":9090}}`)
+	if _, err := cli.LoadServiceConfig(config, home, ""); err == nil || !strings.Contains(err.Error(), "same address") {
+		t.Fatalf("expected bind conflict error, got %v", err)
+	}
+}
+
+// @satisfies TST-053 REQ-007 REQ-060
+func TestServeSkipsAutomaticVersionCheck(t *testing.T) {
+	config, cache := isolate(t)
+	// isolate() fails the test if any HTTP request is made via http.DefaultTransport.
+	// Configure an identical HTTP/REST bind address so --serve exits 1 immediately after config validation.
+	write(t, config, `{"http_server":{"port":9090},"rest_server":{"port":9090}}`)
+	errOut := invoke(t, 1, "--serve")
+	contains(t, errOut, "same address")
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("expected --serve to skip version check and not create cache %s", cache)
+	}
 }

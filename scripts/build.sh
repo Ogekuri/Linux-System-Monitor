@@ -31,7 +31,7 @@ mkdir -p "$stage/$bundle/bin" "$stage/$source" "$stage/dist"
 
 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o "$stage/$bundle/bin/" ./cmd/systemmonitor ./cmd/sysmon
 cp README.md LICENSE "$stage/$bundle/"
-cp -R go.mod go.sum cmd src tests scripts .github .gitignore .galias.conf README.md LICENSE "$stage/$source/"
+cp -R go.mod go.sum eslint.config.mjs cmd src tests scripts .github .gitignore .galias.conf README.md LICENSE "$stage/$source/"
 (
     cd -- "$stage"
     for folder in "$bundle" "$source"; do

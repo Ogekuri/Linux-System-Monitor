@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linux System Monitor</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Linux System Monitor</h1>
+      <span id="app-version" class="badge">v--</span>
+    </div>
+    <div class="status-cluster">
+      <span id="connection-status" class="pill pill-pending">Connecting...</span>
+      <div class="clock-box">
+        <div id="clock-local" class="clock-primary">--</div>
+        <div id="clock-utc" class="clock-secondary">UTC --</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="error-banner" class="banner hidden" role="alert"></div>
+
+    <section class="card" aria-labelledby="app-status-title">
+      <h2 id="app-status-title">Application Status</h2>
+      <dl class="kv-grid">
+        <div><dt>Program</dt><dd id="app-program">--</dd></div>
+        <div><dt>PID</dt><dd id="app-pid">--</dd></div>
+        <div><dt>PID File</dt><dd id="app-pid-file">--</dd></div>
+        <div><dt>Service Uptime</dt><dd id="app-uptime">--</dd></div>
+        <div><dt>Config Reloads (SIGHUP)</dt><dd id="app-reloads">--</dd></div>
+        <div><dt>Soft Restarts (SIGUSR1)</dt><dd id="app-soft-restarts">--</dd></div>
+        <div><dt>HTTP Endpoint</dt><dd id="app-http-addr">--</dd></div>
+        <div><dt>REST Endpoint</dt><dd id="app-rest-addr">--</dd></div>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="threads-title">
+      <h2 id="threads-title">Managed Threads (4 Supervised Workers)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Worker ID</th>
+              <th>Role</th>
+              <th>Module</th>
+              <th>State</th>
+              <th>Restarts</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody id="threads-body">
+            <tr><td colspan="6" class="muted">Loading worker status...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="system-title">
+      <h2 id="system-title">Linux System Metrics</h2>
+      <dl class="kv-grid">
+        <div><dt>Hostname</dt><dd id="sys-hostname">--</dd></div>
+        <div><dt>CPU Cores</dt><dd id="sys-cores">--</dd></div>
+        <div><dt>Load Average (1m / 5m / 15m)</dt><dd id="sys-load">--</dd></div>
+        <div><dt>Host Uptime</dt><dd id="sys-uptime">--</dd></div>
+      </dl>
+
+      <div class="meters">
+        <div class="meter">
+          <div class="meter-header">
+            <span>CPU Usage</span>
+            <span id="cpu-summary">--%</span>
+          </div>
+          <div class="bar"><div id="cpu-bar" class="bar-fill"></div></div>
+          <div id="cpu-breakdown" class="meter-sub">user --% | system --% | idle --%</div>
+        </div>
+
+        <div class="meter">
+          <div class="meter-header">
+            <span>Memory Usage</span>
+            <span id="mem-summary">--%</span>
+          </div>
+          <div class="bar"><div id="mem-bar" class="bar-fill"></div></div>
+          <div id="mem-breakdown" class="meter-sub">-- / -- (available: --)</div>
+        </div>
+
+        <div class="meter">
+          <div class="meter-header">
+            <span>Swap Usage</span>
+            <span id="swap-summary">--%</span>
+          </div>
+          <div class="bar"><div id="swap-bar" class="bar-fill"></div></div>
+          <div id="swap-breakdown" class="meter-sub">-- / --</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Embedded local UI (no external assets)</span>
+    <span id="last-updated">Last poll: --</span>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

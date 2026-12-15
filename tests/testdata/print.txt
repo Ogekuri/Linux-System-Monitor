@@ -1,10 +1,131 @@
 Application_Configuration - Current configuration
-└── version_check - [Path: version_check] Online version check executed before argument parsing.
-    └── disable-version-check = "no" (default)
-        ╭─────┬───────╮
-        │ Sel │ Value │
-        ╞═════╪═══════╡
-        │ [*] │ "no"  │
-        ├─────┼───────┤
-        │ [ ] │ "yes" │
-        ╰─────┴───────╯
+├── version_check - [Path: version_check] Online version check executed before argument parsing.
+│   └── disable-version-check = "no" (default)
+│       ╭─────┬───────╮
+│       │ Sel │ Value │
+│       ╞═════╪═══════╡
+│       │ [*] │ "no"  │
+│       ├─────┼───────┤
+│       │ [ ] │ "yes" │
+│       ╰─────┴───────╯
+├── service - [Path: service] Background service supervision, PID file, syslog, and shutdown settings.
+│   ├── pid-file = "" (default)
+│   │   ╭──────────┬────────╮
+│   │   │ Property │ Value  │
+│   │   ╞══════════╪════════╡
+│   │   │ Type     │ String │
+│   │   ├──────────┼────────┤
+│   │   │ Current  │ ""     │
+│   │   ├──────────┼────────┤
+│   │   │ Default  │ ""     │
+│   │   ╰──────────┴────────╯
+│   ├── syslog-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── syslog-tag = "systemmonitor" (default)
+│   │   ╭──────────┬─────────────────╮
+│   │   │ Property │ Value           │
+│   │   ╞══════════╪═════════════════╡
+│   │   │ Type     │ String          │
+│   │   ├──────────┼─────────────────┤
+│   │   │ Current  │ "systemmonitor" │
+│   │   ├──────────┼─────────────────┤
+│   │   │ Default  │ "systemmonitor" │
+│   │   ╰──────────┴─────────────────╯
+│   ├── syslog-facility = "daemon" (default)
+│   │   ╭─────┬──────────╮
+│   │   │ Sel │ Value    │
+│   │   ╞═════╪══════════╡
+│   │   │ [*] │ "daemon" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "user"   │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local0" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local1" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local2" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local3" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local4" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local5" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local6" │
+│   │   ├─────┼──────────┤
+│   │   │ [ ] │ "local7" │
+│   │   ╰─────┴──────────╯
+│   └── shutdown-timeout-sec = 15 (default)
+│       ╭──────────┬─────────╮
+│       │ Property │ Value   │
+│       ╞══════════╪═════════╡
+│       │ Type     │ Integer │
+│       ├──────────┼─────────┤
+│       │ Range    │ 1..300  │
+│       ├──────────┼─────────┤
+│       │ Current  │ 15      │
+│       ├──────────┼─────────┤
+│       │ Default  │ 15      │
+│       ╰──────────┴─────────╯
+├── http_server - [Path: http_server] Embedded HTTP server serving the local web application.
+│   ├── host = "127.0.0.1" (default)
+│   │   ╭──────────┬─────────────╮
+│   │   │ Property │ Value       │
+│   │   ╞══════════╪═════════════╡
+│   │   │ Type     │ String      │
+│   │   ├──────────┼─────────────┤
+│   │   │ Current  │ "127.0.0.1" │
+│   │   ├──────────┼─────────────┤
+│   │   │ Default  │ "127.0.0.1" │
+│   │   ╰──────────┴─────────────╯
+│   └── port = 8080 (default)
+│       ╭──────────┬─────────────╮
+│       │ Property │ Value       │
+│       ╞══════════╪═════════════╡
+│       │ Type     │ Integer     │
+│       ├──────────┼─────────────┤
+│       │ Range    │ 1024..65535 │
+│       ├──────────┼─────────────┤
+│       │ Current  │ 8080        │
+│       ├──────────┼─────────────┤
+│       │ Default  │ 8080        │
+│       ╰──────────┴─────────────╯
+└── rest_server - [Path: rest_server] REST API server exposing service status, threads, and Linux metrics.
+    ├── host = "127.0.0.1" (default)
+    │   ╭──────────┬─────────────╮
+    │   │ Property │ Value       │
+    │   ╞══════════╪═════════════╡
+    │   │ Type     │ String      │
+    │   ├──────────┼─────────────┤
+    │   │ Current  │ "127.0.0.1" │
+    │   ├──────────┼─────────────┤
+    │   │ Default  │ "127.0.0.1" │
+    │   ╰──────────┴─────────────╯
+    ├── port = 8081 (default)
+    │   ╭──────────┬─────────────╮
+    │   │ Property │ Value       │
+    │   ╞══════════╪═════════════╡
+    │   │ Type     │ Integer     │
+    │   ├──────────┼─────────────┤
+    │   │ Range    │ 1024..65535 │
+    │   ├──────────┼─────────────┤
+    │   │ Current  │ 8081        │
+    │   ├──────────┼─────────────┤
+    │   │ Default  │ 8081        │
+    │   ╰──────────┴─────────────╯
+    └── cors-origin = "" (default)
+        ╭──────────┬────────╮
+        │ Property │ Value  │
+        ╞══════════╪════════╡
+        │ Type     │ String │
+        ├──────────┼────────┤
+        │ Current  │ ""     │
+        ├──────────┼────────┤
+        │ Default  │ ""     │
+        ╰──────────┴────────╯
