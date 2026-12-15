@@ -1,4 +1,4 @@
-// Package alerting implements alert hysteresis, anti-flood controls, and exclusive Pushover delivery.
+// Package alerting implements alert hysteresis, anti-flood controls, and parallel Pushover and Web Push delivery.
 package alerting
 
 import (
@@ -86,8 +86,19 @@ func (c *PushoverClient) Endpoint() string {
 // @return Sanitized text guaranteed not to contain token or user values.
 // @satisfies CTN-020 DES-123 REQ-086
 func RedactSecrets(text, token, user string) string {
+	return RedactSecretList(text, token, user)
+}
+
+// RedactSecretList replaces any raw or URL-encoded secret values in text with [REDACTED].
+// @brief Scrub Pushover tokens, VAPID private keys, and Web Push subscription secrets from text.
+// @details Complexity: O(N*S) over text length N and secret count S. Side effects: none.
+// @param text Input diagnostic or error message.
+// @param secrets Variadic list of secret strings to redact.
+// @return Sanitized text guaranteed not to contain any non-empty secret value.
+// @satisfies CTN-020 DES-123 DES-129 REQ-086
+func RedactSecretList(text string, secrets ...string) string {
 	sanitized := text
-	for _, secret := range []string{token, user} {
+	for _, secret := range secrets {
 		s := strings.TrimSpace(secret)
 		if s == "" {
 			continue

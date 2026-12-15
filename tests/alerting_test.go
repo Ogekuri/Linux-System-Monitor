@@ -2,10 +2,26 @@ package tests
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -392,5 +408,422 @@ func TestPushoverClientPayloadPriority2MissingCredsErrorsAndRedaction(t *testing
 		if strings.Contains(surface, tok) || strings.Contains(surface, usr) {
 			t.Fatalf("secret leaked in failure surface: %s", surface)
 		}
+	}
+}
+
+func makeTestSubscriber(t *testing.T, endpoint string) (*ecdh.PrivateKey, []byte, alerting.WebPushSubscription) {
+	t.Helper()
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := make([]byte, 16)
+	if _, err := rand.Read(auth); err != nil {
+		t.Fatal(err)
+	}
+	return priv, auth, alerting.WebPushSubscription{
+		Endpoint: endpoint,
+		Keys: alerting.WebPushKeys{
+			P256DH: base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
+			Auth:   base64.RawURLEncoding.EncodeToString(auth),
+		},
+	}
+}
+
+func testHKDFSHA256(salt, ikm, info []byte, length int) []byte {
+	ex := hmac.New(sha256.New, salt)
+	_, _ = ex.Write(ikm)
+	prk := ex.Sum(nil)
+	out := make([]byte, 0, length)
+	var prev []byte
+	for c := byte(1); len(out) < length; c++ {
+		m := hmac.New(sha256.New, prk)
+		_, _ = m.Write(prev)
+		_, _ = m.Write(info)
+		_, _ = m.Write([]byte{c})
+		prev = m.Sum(nil)
+		out = append(out, prev...)
+	}
+	return out[:length]
+}
+
+func decryptAES128GCM(t *testing.T, uaPriv *ecdh.PrivateKey, authSecret, body []byte) []byte {
+	t.Helper()
+	if len(body) < 86+17 {
+		t.Fatalf("aes128gcm body too short: %d", len(body))
+	}
+	salt := body[0:16]
+	rs := binary.BigEndian.Uint32(body[16:20])
+	if rs < 18 {
+		t.Fatalf("invalid aes128gcm record size: %d", rs)
+	}
+	idLen := int(body[20])
+	if idLen != 65 {
+		t.Fatalf("expected 65-byte P-256 keyid, got %d", idLen)
+	}
+	asPubBytes := body[21:86]
+	ciphertext := body[86:]
+
+	asPub, err := ecdh.P256().NewPublicKey(asPubBytes)
+	if err != nil {
+		t.Fatalf("parse ephemeral sender public key: %v", err)
+	}
+	ecdhSecret, err := uaPriv.ECDH(asPub)
+	if err != nil {
+		t.Fatalf("compute ECDH: %v", err)
+	}
+	uaPubBytes := uaPriv.PublicKey().Bytes()
+	keyInfo := append([]byte("WebPush: info\x00"), uaPubBytes...)
+	keyInfo = append(keyInfo, asPubBytes...)
+	ikm := testHKDFSHA256(authSecret, ecdhSecret, keyInfo, 32)
+	cek := testHKDFSHA256(salt, ikm, []byte("Content-Encoding: aes128gcm\x00"), 16)
+	nonce := testHKDFSHA256(salt, ikm, []byte("Content-Encoding: nonce\x00"), 12)
+
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainRecord, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		t.Fatalf("AES-128-GCM decrypt failed: %v", err)
+	}
+	// Strip trailing 0x00 padding and final 0x02 delimiter per RFC 8188.
+	end := len(plainRecord) - 1
+	for end >= 0 && plainRecord[end] == 0x00 {
+		end--
+	}
+	if end < 0 || plainRecord[end] != 0x02 {
+		t.Fatalf("missing RFC 8188 0x02 final record delimiter")
+	}
+	return plainRecord[:end]
+}
+
+// @satisfies TST-064 DES-127 REQ-090 REQ-091
+func TestWebPushStoreLifecyclePermissionsAndDeduplication(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state", "webpush.json")
+
+	store1, err := alerting.NewWebPushStore(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub1 := store1.PublicKey()
+	if pub1 == "" {
+		t.Fatal("expected generated VAPID public key")
+	}
+
+	// File permissions must be 0600 and parent dir 0700.
+	fi, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected webpush.json permissions 0600, got %o", fi.Mode().Perm())
+	}
+	di, err := os.Stat(filepath.Dir(statePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode().Perm() != 0o700 {
+		t.Fatalf("expected parent dir permissions 0700, got %o", di.Mode().Perm())
+	}
+
+	// Add subscription and verify deduplication by endpoint.
+	_, _, subA := makeTestSubscriber(t, "https://push.example/a")
+	created, err := store1.Subscribe(subA)
+	if err != nil || !created {
+		t.Fatalf("first subscribe failed: created=%v err=%v", created, err)
+	}
+	_, _, subAUpdated := makeTestSubscriber(t, "https://push.example/a")
+	created, err = store1.Subscribe(subAUpdated)
+	if err != nil || created {
+		t.Fatalf("duplicate endpoint must update without creating new entry: created=%v err=%v", created, err)
+	}
+	if store1.SubscriberCount() != 1 {
+		t.Fatalf("expected subscriber count 1 after dedup, got %d", store1.SubscriberCount())
+	}
+
+	// Reload from disk: VAPID keypair and updated subscription must persist verbatim.
+	store2, err := alerting.NewWebPushStore(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, store2.PublicKey(), pub1)
+	if store2.SubscriberCount() != 1 {
+		t.Fatalf("expected 1 persisted subscriber, got %d", store2.SubscriberCount())
+	}
+	equal(t, store2.Subscriptions()[0].Keys.Auth, subAUpdated.Keys.Auth)
+
+	// Unsubscribe removes endpoint and persists.
+	removed, err := store2.Unsubscribe("https://push.example/a")
+	if err != nil || !removed {
+		t.Fatalf("unsubscribe failed: removed=%v err=%v", removed, err)
+	}
+	if store2.SubscriberCount() != 0 {
+		t.Fatalf("expected 0 subscribers after unsubscribe, got %d", store2.SubscriberCount())
+	}
+}
+
+// @satisfies TST-065 CTN-018 CTN-020 DES-128 REQ-094
+func TestWebPushProtocolVAPIDSignatureAES128GCMRoundTripAndPruning(t *testing.T) {
+	store, err := alerting.NewWebPushStore(filepath.Join(t.TempDir(), "webpush.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		gotAuthHeader string
+		gotEncoding   string
+		gotTTL        string
+		gotUrgency    string
+		gotBody       []byte
+	)
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			gotAuthHeader = r.Header.Get("Authorization")
+			gotEncoding = r.Header.Get("Content-Encoding")
+			gotTTL = r.Header.Get("TTL")
+			gotUrgency = r.Header.Get("Urgency")
+			gotBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated)
+		case "/gone":
+			w.WriteHeader(http.StatusGone)
+		case "/echo-secrets":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprintf(w, "leaked=%s", strings.Join(store.Secrets(), ","))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer pushSrv.Close()
+
+	uaPriv, uaAuth, subOK := makeTestSubscriber(t, pushSrv.URL+"/ok")
+	if _, err := store.Subscribe(subOK); err != nil {
+		t.Fatal(err)
+	}
+
+	wpClient := alerting.NewWebPushClient(pushSrv.Client())
+	wantPayload := alerting.WebPushPayload{
+		Title:     "[ALERT] host-1 (systemctl:system)",
+		Body:      "Host: host-1\nState: degraded",
+		Tag:       "systemmonitor:systemctl:system",
+		EventType: alerting.EventFiring,
+		Key:       "systemctl:system",
+		State:     monitoring.StateDegraded,
+		Timestamp: "2026-12-15T12:00:00Z",
+		URL:       "/",
+	}
+	if err := wpClient.Send(context.Background(), store, "mailto:ops@example.com", subOK, wantPayload); err != nil {
+		t.Fatalf("WebPushClient.Send failed: %v", err)
+	}
+
+	// Verify RFC 8291/8188 headers and full decryption round-trip.
+	equal(t, gotEncoding, "aes128gcm")
+	equal(t, gotTTL, "86400")
+	equal(t, gotUrgency, "high")
+
+	decrypted := decryptAES128GCM(t, uaPriv, uaAuth, gotBody)
+	var gotPayload alerting.WebPushPayload
+	if err := json.Unmarshal(decrypted, &gotPayload); err != nil {
+		t.Fatalf("unmarshal decrypted Web Push JSON: %v", err)
+	}
+	equal(t, gotPayload.Title, wantPayload.Title)
+	equal(t, gotPayload.Body, wantPayload.Body)
+	equal(t, gotPayload.Tag, wantPayload.Tag)
+
+	// Verify RFC 8292 Authorization header format and ES256 signature.
+	if !strings.HasPrefix(gotAuthHeader, "vapid t=") || !strings.Contains(gotAuthHeader, ", k=") {
+		t.Fatalf("unexpected Authorization header: %s", gotAuthHeader)
+	}
+	parts := strings.Split(strings.TrimPrefix(gotAuthHeader, "vapid t="), ", k=")
+	if len(parts) != 2 {
+		t.Fatalf("malformed vapid header: %s", gotAuthHeader)
+	}
+	jwtStr, pubB64 := parts[0], parts[1]
+	equal(t, pubB64, store.PublicKey())
+
+	jwtParts := strings.Split(jwtStr, ".")
+	if len(jwtParts) != 3 {
+		t.Fatalf("expected 3 JWT segments, got %d", len(jwtParts))
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(jwtParts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsBytes, err := base64.RawURLEncoding.DecodeString(jwtParts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(jwtParts[2])
+	if err != nil || len(sigBytes) != 64 {
+		t.Fatalf("invalid ES256 signature bytes: len=%d err=%v", len(sigBytes), err)
+	}
+
+	var hdr map[string]string
+	_ = json.Unmarshal(headerBytes, &hdr)
+	equal(t, hdr["alg"], "ES256")
+	equal(t, hdr["typ"], "JWT")
+
+	var claims map[string]any
+	_ = json.Unmarshal(claimsBytes, &claims)
+	parsedSrv, _ := url.Parse(pushSrv.URL)
+	equal(t, claims["aud"].(string), parsedSrv.Scheme+"://"+parsedSrv.Host)
+	equal(t, claims["sub"].(string), "mailto:ops@example.com")
+
+	pubBytes, _ := base64.RawURLEncoding.DecodeString(pubB64)
+	pubKey := &ecdsa.PublicKey{
+		Curve: elliptic.P256(),
+		X:     new(big.Int).SetBytes(pubBytes[1:33]),
+		Y:     new(big.Int).SetBytes(pubBytes[33:65]),
+	}
+	digest := sha256.Sum256([]byte(jwtParts[0] + "." + jwtParts[1]))
+	rVal := new(big.Int).SetBytes(sigBytes[0:32])
+	sVal := new(big.Int).SetBytes(sigBytes[32:64])
+	if !ecdsa.Verify(pubKey, digest[:], rVal, sVal) {
+		t.Fatal("VAPID ES256 signature verification failed")
+	}
+
+	// Verify HTTP 410 and 404 return ErrSubscriptionGone.
+	_, _, subGone := makeTestSubscriber(t, pushSrv.URL+"/gone")
+	err = wpClient.Send(context.Background(), store, alerting.DefaultWebPushSubject, subGone, wantPayload)
+	if !errors.Is(err, alerting.ErrSubscriptionGone) {
+		t.Fatalf("expected ErrSubscriptionGone on 410, got %v", err)
+	}
+	_, _, subNotFound := makeTestSubscriber(t, pushSrv.URL+"/missing")
+	err = wpClient.Send(context.Background(), store, alerting.DefaultWebPushSubject, subNotFound, wantPayload)
+	if !errors.Is(err, alerting.ErrSubscriptionGone) {
+		t.Fatalf("expected ErrSubscriptionGone on 404, got %v", err)
+	}
+
+	// Verify secret redaction when server echoes VAPID private key, auth, or p256dh.
+	_, _, subEcho := makeTestSubscriber(t, pushSrv.URL+"/echo-secrets")
+	_, _ = store.Subscribe(subEcho)
+	err = wpClient.Send(context.Background(), store, alerting.DefaultWebPushSubject, subEcho, wantPayload)
+	if err == nil {
+		t.Fatal("expected error from HTTP 500 push endpoint")
+	}
+	contains(t, err.Error(), "[REDACTED]")
+	for _, secret := range store.Secrets() {
+		if secret != "" && strings.Contains(err.Error(), secret) {
+			t.Fatalf("web push secret leaked in returned error: %s", err.Error())
+		}
+	}
+}
+
+// @satisfies TST-066 DES-129 CTN-020 REQ-085 REQ-086 REQ-094
+func TestAlertingParallelPushoverAndWebPushFaultIsolationAndPruning(t *testing.T) {
+	const (
+		tok = "tok-parallel-secret"
+		usr = "usr-parallel-secret"
+	)
+
+	var (
+		mu             sync.Mutex
+		pushoverHits   int
+		webPushHits    int
+		pushoverStatus = http.StatusOK
+		webPushStatus  = http.StatusCreated
+	)
+
+	pushoverSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		pushoverHits++
+		code := pushoverStatus
+		mu.Unlock()
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			_, _ = fmt.Fprintf(w, `{"status":0,"errors":["failed for %s %s"]}`, tok, usr)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushoverSrv.Close()
+
+	webPushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		webPushHits++
+		code := webPushStatus
+		mu.Unlock()
+		w.WriteHeader(code)
+	}))
+	defer webPushSrv.Close()
+
+	store, err := alerting.NewWebPushStore(filepath.Join(t.TempDir(), "webpush.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, sub := makeTestSubscriber(t, webPushSrv.URL+"/sub1")
+	if _, err := store.Subscribe(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := newFakeClock(time.Date(2026, 12, 15, 14, 0, 0, 0, time.UTC))
+	logs := &alertingLogCapture{}
+	engine := alerting.NewEngine(alerting.EngineOptions{
+		Config: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			Cooldown:                0,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			PushoverToken:           tok,
+			PushoverUser:            usr,
+			WebPushEnabled:          true,
+			WebPushSubject:          alerting.DefaultWebPushSubject,
+		},
+		Client:        alerting.NewPushoverClient(pushoverSrv.URL, pushoverSrv.Client()),
+		WebPushClient: alerting.NewWebPushClient(webPushSrv.Client()),
+		WebPushStore:  store,
+		Hostname:      "node-parallel",
+		Now:           clk.Now,
+		Logger:        logs,
+	})
+
+	// 1) Both Pushover and Web Push deliver in parallel on firing.
+	engine.ProcessSample(context.Background(), sampleDegraded())
+	if pushoverHits != 1 || webPushHits != 1 {
+		t.Fatalf("expected parallel delivery (pushover=1, webpush=1), got (%d, %d)", pushoverHits, webPushHits)
+	}
+	snap := engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	equal(t, snap.RecentEvents[0].Channels, "pushover,webpush")
+	if !snap.WebPushEnabled || snap.WebPushSubscribers != 1 {
+		t.Fatalf("unexpected web push snapshot fields: enabled=%v subs=%d", snap.WebPushEnabled, snap.WebPushSubscribers)
+	}
+
+	// 2) Fault isolation: Pushover returns 500 while Web Push succeeds on recovery.
+	mu.Lock()
+	pushoverStatus = http.StatusInternalServerError
+	mu.Unlock()
+	clk.Advance(time.Minute)
+	engine.ProcessSample(context.Background(), sampleRunning())
+	if pushoverHits != 2 || webPushHits != 2 {
+		t.Fatalf("expected both channels attempted on recovery, got (%d, %d)", pushoverHits, webPushHits)
+	}
+	snap = engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	equal(t, snap.RecentEvents[0].Channels, "webpush")
+	contains(t, snap.LastDeliveryError, "[REDACTED]")
+	if strings.Contains(snap.LastDeliveryError, tok) || strings.Contains(logs.Joined(), tok) {
+		t.Fatalf("Pushover secret leaked during partial failure")
+	}
+
+	// 3) Fault isolation + 410 pruning: Web Push returns 410 Gone while Pushover succeeds.
+	mu.Lock()
+	pushoverStatus = http.StatusOK
+	webPushStatus = http.StatusGone
+	mu.Unlock()
+	clk.Advance(time.Minute)
+	engine.ProcessSample(context.Background(), sampleDegraded())
+	snap = engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	equal(t, snap.RecentEvents[0].Channels, "pushover")
+	if snap.WebPushSubscribers != 0 || store.SubscriberCount() != 0 {
+		t.Fatalf("expected 410 subscription to be pruned automatically, remaining=%d", store.SubscriberCount())
 	}
 }

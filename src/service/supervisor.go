@@ -85,6 +85,7 @@ type Options struct {
 	CommandRunner      monitoring.CommandRunner
 	PushoverEndpoint   string
 	PushoverHTTPClient *http.Client
+	WebPushHTTPClient  *http.Client
 	Now                func() time.Time
 	ProbeTimeout       time.Duration
 	MonitoringModules  []monitoring.Module
@@ -221,10 +222,12 @@ func NewSupervisor(opts Options) *Supervisor {
 		Now:      opts.Now,
 	})
 	pushClient := alerting.NewPushoverClient(opts.PushoverEndpoint, opts.PushoverHTTPClient)
+	webPushClient := alerting.NewWebPushClient(opts.WebPushHTTPClient)
 	alertEng := alerting.NewEngine(alerting.EngineOptions{
-		Config: opts.Config.Alerting,
-		Client: pushClient,
-		Now:    opts.Now,
+		Config:        opts.Config.Alerting,
+		Client:        pushClient,
+		WebPushClient: webPushClient,
+		Now:           opts.Now,
 	})
 
 	return &Supervisor{
@@ -393,11 +396,40 @@ func (s *Supervisor) MonitoringStatus() monitoring.Snapshot {
 
 // AlertingStatus implements web.StatusProvider returning the latest credential-free alerting snapshot.
 // @brief Return a thread-safe snapshot of alerting hysteresis states and recent delivery events.
-// @details Delegates to alerting.Engine.Snapshot; never exposes Pushover credentials.
+// @details Delegates to alerting.Engine.Snapshot; never exposes Pushover or Web Push secrets.
 // @return alerting.Snapshot copy.
 // @satisfies PRJ-015 CTN-020 DES-122 DES-126 REQ-088
 func (s *Supervisor) AlertingStatus() alerting.Snapshot {
 	return s.alertEngine.Snapshot()
+}
+
+// WebPushConfig implements web.StatusProvider returning public Web Push VAPID configuration.
+// @brief Return secret-free Web Push configuration and subscriber count.
+// @details Delegates to alerting.Engine.WebPushConfig.
+// @return alerting.WebPushConfigSnapshot copy.
+// @satisfies CTN-020 REQ-092
+func (s *Supervisor) WebPushConfig() alerting.WebPushConfigSnapshot {
+	return s.alertEngine.WebPushConfig()
+}
+
+// SubscribeWebPush implements web.StatusProvider validating and persisting one Web Push subscription.
+// @brief Register or update a browser Web Push subscription via the alerting engine.
+// @details Delegates to alerting.Engine.SubscribeWebPush.
+// @param sub Candidate browser WebPushSubscription.
+// @return Updated alerting.WebPushConfigSnapshot and any error.
+// @satisfies CTN-020 DES-127 REQ-093
+func (s *Supervisor) SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error) {
+	return s.alertEngine.SubscribeWebPush(sub)
+}
+
+// UnsubscribeWebPush implements web.StatusProvider removing one Web Push subscription by endpoint.
+// @brief Remove a browser Web Push subscription via the alerting engine.
+// @details Delegates to alerting.Engine.UnsubscribeWebPush.
+// @param endpoint Exact subscription endpoint URL to remove.
+// @return Removed flag, updated alerting.WebPushConfigSnapshot, and any error.
+// @satisfies DES-127 REQ-093
+func (s *Supervisor) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPushConfigSnapshot, error) {
+	return s.alertEngine.UnsubscribeWebPush(endpoint)
 }
 
 // CORSOrigin implements web.StatusProvider returning the active CORS origin.
@@ -529,7 +561,7 @@ func (s *Supervisor) writeServiceUnavailable(w http.ResponseWriter, workerID str
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -823,7 +855,7 @@ func monitoringWorkerDetail(cfg monitoring.Config) string {
 }
 
 // @brief Format a concise credential-free status detail string for the alerting worker.
-// @satisfies CTN-020 DES-124 REQ-075 REQ-077
+// @satisfies CTN-020 DES-124 REQ-075 REQ-077 REQ-089
 func alertingWorkerDetail(cfg alerting.Config) string {
 	mode := "disabled"
 	if cfg.Enabled {
@@ -833,7 +865,11 @@ func alertingWorkerDetail(cfg alerting.Config) string {
 	if cfg.PushoverConfigured() {
 		pushover = "configured"
 	}
-	return fmt.Sprintf("alerting %s (pushover: %s)", mode, pushover)
+	webPush := "disabled"
+	if cfg.WebPushEnabled {
+		webPush = "enabled"
+	}
+	return fmt.Sprintf("alerting %s (pushover: %s, web-push: %s)", mode, pushover, webPush)
 }
 
 // @brief Propagate updated monitoring and alerting configuration to active workers and refresh worker details.

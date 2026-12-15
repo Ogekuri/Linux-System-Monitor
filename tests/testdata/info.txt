@@ -156,10 +156,10 @@ Application_Configuration - Configuration schema and command reference
 │       ├───────┼─────────┼─────────┤
 │       │ no    │         │ -       │
 │       ╰───────┴─────────┴─────────╯
-└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, and Pushover notification settings.
-    Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600}'
+└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
+    Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'
     Reset block : --unset alerting
-    ├── enabled - [Selection: 2 allowed values] Enable alert state evaluation and Pushover notification dispatch in the alerting worker.
+    ├── enabled - [Selection: 2 allowed values] Enable alert state evaluation and notification dispatch in the alerting worker.
     │   Default : "yes" (restored via: --unset alerting:enabled)
     │   Set cmd : --set alerting:enabled yes
     │   Allowed Values:
@@ -260,17 +260,48 @@ Application_Configuration - Configuration schema and command reference
     │   ├────────────┼────────┤
     │   │ Default    │ ""     │
     │   ╰────────────┴────────╯
-    └── pushover-priority - [Integer: -2..2] Pushover message priority (-2 lowest to 2 emergency with retry=60 and expire=1800).
-        Default : 0 (restored via: --unset alerting:pushover-priority)
-        Set cmd : --set alerting:pushover-priority 0
-        ╭────────────┬─────────╮
-        │ Constraint │ Value   │
-        ╞════════════╪═════════╡
-        │ Type       │ Integer │
-        ├────────────┼─────────┤
-        │ Minimum    │ -2      │
-        ├────────────┼─────────┤
-        │ Maximum    │ 2       │
-        ├────────────┼─────────┤
-        │ Default    │ 0       │
-        ╰────────────┴─────────╯
+    ├── pushover-priority - [Integer: -2..2] Pushover message priority (-2 lowest to 2 emergency with retry=60 and expire=1800).
+    │   Default : 0 (restored via: --unset alerting:pushover-priority)
+    │   Set cmd : --set alerting:pushover-priority 0
+    │   ╭────────────┬─────────╮
+    │   │ Constraint │ Value   │
+    │   ╞════════════╪═════════╡
+    │   │ Type       │ Integer │
+    │   ├────────────┼─────────┤
+    │   │ Minimum    │ -2      │
+    │   ├────────────┼─────────┤
+    │   │ Maximum    │ 2       │
+    │   ├────────────┼─────────┤
+    │   │ Default    │ 0       │
+    │   ╰────────────┴─────────╯
+    ├── web-push-enabled - [Selection: 2 allowed values] Enable background Web Push notifications delivered in parallel with Pushover.
+    │   Default : "yes" (restored via: --unset alerting:web-push-enabled)
+    │   Set cmd : --set alerting:web-push-enabled yes
+    │   Allowed Values:
+    │   ╭───────┬─────────┬─────────╮
+    │   │ Value │ Default │ Meaning │
+    │   ╞═══════╪═════════╪═════════╡
+    │   │ yes   │ default │ -       │
+    │   ├───────┼─────────┼─────────┤
+    │   │ no    │         │ -       │
+    │   ╰───────┴─────────┴─────────╯
+    ├── web-push-subject - [String] VAPID contact URI (mailto: or https://) included in RFC 8292 Web Push JWT claims.
+    │   Default : "mailto:systemmonitor@localhost" (restored via: --unset alerting:web-push-subject)
+    │   Set cmd : --set alerting:web-push-subject mailto:systemmonitor@localhost
+    │   ╭────────────┬──────────────────────────────────╮
+    │   │ Constraint │ Value                            │
+    │   ╞════════════╪══════════════════════════════════╡
+    │   │ Type       │ String                           │
+    │   ├────────────┼──────────────────────────────────┤
+    │   │ Default    │ "mailto:systemmonitor@localhost" │
+    │   ╰────────────┴──────────────────────────────────╯
+    └── web-push-state-file - [String] Web Push VAPID key and subscription state file; empty uses $HOME/.local/state/systemmonitor/webpush.json.
+        Default : "" (restored via: --unset alerting:web-push-state-file)
+        Set cmd : --set alerting:web-push-state-file ""
+        ╭────────────┬────────╮
+        │ Constraint │ Value  │
+        ╞════════════╪════════╡
+        │ Type       │ String │
+        ├────────────┼────────┤
+        │ Default    │ ""     │
+        ╰────────────┴────────╯

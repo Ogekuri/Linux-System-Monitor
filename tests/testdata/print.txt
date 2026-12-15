@@ -128,7 +128,7 @@ Application_Configuration - Current configuration
 │       ├─────┼───────┤
 │       │ [ ] │ "no"  │
 │       ╰─────┴───────╯
-└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, and Pushover notification settings.
+└── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
     ├── enabled = "yes" (default)
     │   ╭─────┬───────╮
     │   │ Sel │ Value │
@@ -217,15 +217,43 @@ Application_Configuration - Current configuration
     │   ├──────────┼────────┤
     │   │ Default  │ ""     │
     │   ╰──────────┴────────╯
-    └── pushover-priority = 0 (default)
-        ╭──────────┬─────────╮
-        │ Property │ Value   │
-        ╞══════════╪═════════╡
-        │ Type     │ Integer │
-        ├──────────┼─────────┤
-        │ Range    │ -2..2   │
-        ├──────────┼─────────┤
-        │ Current  │ 0       │
-        ├──────────┼─────────┤
-        │ Default  │ 0       │
-        ╰──────────┴─────────╯
+    ├── pushover-priority = 0 (default)
+    │   ╭──────────┬─────────╮
+    │   │ Property │ Value   │
+    │   ╞══════════╪═════════╡
+    │   │ Type     │ Integer │
+    │   ├──────────┼─────────┤
+    │   │ Range    │ -2..2   │
+    │   ├──────────┼─────────┤
+    │   │ Current  │ 0       │
+    │   ├──────────┼─────────┤
+    │   │ Default  │ 0       │
+    │   ╰──────────┴─────────╯
+    ├── web-push-enabled = "yes" (default)
+    │   ╭─────┬───────╮
+    │   │ Sel │ Value │
+    │   ╞═════╪═══════╡
+    │   │ [*] │ "yes" │
+    │   ├─────┼───────┤
+    │   │ [ ] │ "no"  │
+    │   ╰─────┴───────╯
+    ├── web-push-subject = "mailto:systemmonitor@localhost" (default)
+    │   ╭──────────┬──────────────────────────────────╮
+    │   │ Property │ Value                            │
+    │   ╞══════════╪══════════════════════════════════╡
+    │   │ Type     │ String                           │
+    │   ├──────────┼──────────────────────────────────┤
+    │   │ Current  │ "mailto:systemmonitor@localhost" │
+    │   ├──────────┼──────────────────────────────────┤
+    │   │ Default  │ "mailto:systemmonitor@localhost" │
+    │   ╰──────────┴──────────────────────────────────╯
+    └── web-push-state-file = "" (default)
+        ╭──────────┬────────╮
+        │ Property │ Value  │
+        ╞══════════╪════════╡
+        │ Type     │ String │
+        ├──────────┼────────┤
+        │ Current  │ ""     │
+        ├──────────┼────────┤
+        │ Default  │ ""     │
+        ╰──────────┴────────╯

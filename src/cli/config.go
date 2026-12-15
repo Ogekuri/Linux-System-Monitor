@@ -45,7 +45,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -155,11 +155,11 @@ var schema = []section{
 	},
 	{
 		name:        "alerting",
-		description: "Alert evaluation hysteresis, anti-flood controls, and Pushover notification settings.",
+		description: "Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.",
 		params: []parameter{
 			{
 				name:        "enabled",
-				description: "Enable alert state evaluation and Pushover notification dispatch in the alerting worker.",
+				description: "Enable alert state evaluation and notification dispatch in the alerting worker.",
 				kind:        kindSelection,
 				def:         "yes",
 				choices:     []string{"yes", "no"},
@@ -223,6 +223,25 @@ var schema = []section{
 				def:         0,
 				min:         -2,
 				max:         2,
+			},
+			{
+				name:        "web-push-enabled",
+				description: "Enable background Web Push notifications delivered in parallel with Pushover.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "web-push-subject",
+				description: "VAPID contact URI (mailto: or https://) included in RFC 8292 Web Push JWT claims.",
+				kind:        kindString,
+				def:         alerting.DefaultWebPushSubject,
+			},
+			{
+				name:        "web-push-state-file",
+				description: "Web Push VAPID key and subscription state file; empty uses $HOME/.local/state/systemmonitor/webpush.json.",
+				kind:        kindString,
+				def:         "",
 			},
 		},
 	},
@@ -567,7 +586,7 @@ func checkDisabled(path string) bool {
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 // @return Validated service.Config or a descriptive error.
-// @satisfies DES-058 DES-108 DES-119 DES-124 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077
+// @satisfies DES-058 DES-108 DES-119 DES-124 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090
 func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
 	root := object{}
 	data, err := os.ReadFile(path)
@@ -624,6 +643,9 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 			PushoverToken:           alertVals["pushover-token"].(string),
 			PushoverUser:            alertVals["pushover-user"].(string),
 			PushoverPriority:        alertVals["pushover-priority"].(int),
+			WebPushEnabled:          alertVals["web-push-enabled"].(string) == "yes",
+			WebPushSubject:          alertVals["web-push-subject"].(string),
+			WebPushStateFile:        service.ResolveWebPushStateFile(alertVals["web-push-state-file"].(string), home),
 		},
 	}
 	if err := cfg.Validate(); err != nil {

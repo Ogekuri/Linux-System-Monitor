@@ -33,11 +33,13 @@ type Config struct {
 // DefaultConfig returns a Config populated with safe local-only defaults.
 // @brief Construct default service settings.
 // @details Binds the single shared TCP/IP entry-point listener to 127.0.0.1:8080 with 15s shutdown timeout and canonical monitoring/alerting defaults.
-// @param home User home directory for fallback PID path resolution.
+// @param home User home directory for fallback PID and Web Push state path resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment value.
 // @return Default Config instance.
-// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077
+// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090
 func DefaultConfig(home, xdgRuntimeDir string) Config {
+	alertCfg := alerting.DefaultConfig()
+	alertCfg.WebPushStateFile = ResolveWebPushStateFile("", home)
 	return Config{
 		PIDFile:         ResolvePIDFile("", home, xdgRuntimeDir),
 		SyslogEnabled:   true,
@@ -48,8 +50,22 @@ func DefaultConfig(home, xdgRuntimeDir string) Config {
 		HTTPPort:        8080,
 		CORSOrigin:      "",
 		Monitoring:      monitoring.DefaultConfig(),
-		Alerting:        alerting.DefaultConfig(),
+		Alerting:        alertCfg,
 	}
+}
+
+// ResolveWebPushStateFile resolves an empty configured path to $HOME/.local/state/systemmonitor/webpush.json.
+// @brief Resolve the effective Web Push VAPID and subscription state file path.
+// @details Complexity: O(1). Side effects: none.
+// @param configured Explicit web-push-state-file value from configuration (may be empty).
+// @param home User home directory path.
+// @return Resolved Web Push state file path.
+// @satisfies REQ-090
+func ResolveWebPushStateFile(configured, home string) string {
+	if strings.TrimSpace(configured) != "" {
+		return strings.TrimSpace(configured)
+	}
+	return filepath.Join(home, ".local", "state", "systemmonitor", "webpush.json")
 }
 
 // ResolvePIDFile resolves an empty configured path using XDG_RUNTIME_DIR or $HOME fallback.
@@ -135,6 +151,11 @@ func (c Config) Validate() error {
 	}
 	if c.Alerting.PushoverPriority < -2 || c.Alerting.PushoverPriority > 2 {
 		return fmt.Errorf("alerting:pushover-priority must be between -2 and 2")
+	}
+	if sub := strings.TrimSpace(c.Alerting.WebPushSubject); sub != "" {
+		if !strings.HasPrefix(sub, "mailto:") && !strings.HasPrefix(sub, "https://") {
+			return fmt.Errorf("alerting:web-push-subject must start with mailto: or https://")
+		}
 	}
 	return nil
 }

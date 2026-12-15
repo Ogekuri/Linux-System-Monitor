@@ -2,6 +2,7 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -61,10 +62,10 @@ type LogSink interface {
 	Error(format string, args ...any)
 }
 
-// Config holds validated runtime settings for the alerting engine and Pushover delivery.
-// @brief Carry hysteresis thresholds, anti-flood intervals, rate caps, and Pushover settings.
+// Config holds validated runtime settings for the alerting engine, Pushover, and Web Push delivery.
+// @brief Carry hysteresis thresholds, anti-flood intervals, rate caps, Pushover, and Web Push settings.
 // @details PushoverToken and PushoverUser are strictly internal and never serialized into snapshots or logs.
-// @satisfies PRJ-015 CTN-020 DES-122 REQ-075 REQ-076 REQ-077 REQ-087
+// @satisfies PRJ-015 CTN-020 DES-122 REQ-075 REQ-076 REQ-077 REQ-087 REQ-089 REQ-090 REQ-091
 type Config struct {
 	Enabled                 bool
 	FailThreshold           int
@@ -75,13 +76,16 @@ type Config struct {
 	PushoverToken           string
 	PushoverUser            string
 	PushoverPriority        int
+	WebPushEnabled          bool
+	WebPushSubject          string
+	WebPushStateFile        string
 }
 
 // DefaultConfig returns a Config initialized with canonical schema defaults.
 // @brief Construct default alerting runtime settings.
-// @details Sets fail=3, recovery=2, cooldown=300s, repeat=3600s, rate=20/h, priority=0, empty credentials.
+// @details Sets fail=3, recovery=2, cooldown=300s, repeat=3600s, rate=20/h, priority=0, empty credentials, and Web Push enabled with default subject.
 // @return Default Config value.
-// @satisfies REQ-075 REQ-076 REQ-077
+// @satisfies REQ-075 REQ-076 REQ-077 REQ-089
 func DefaultConfig() Config {
 	return Config{
 		Enabled:                 true,
@@ -93,6 +97,9 @@ func DefaultConfig() Config {
 		PushoverToken:           "",
 		PushoverUser:            "",
 		PushoverPriority:        0,
+		WebPushEnabled:          true,
+		WebPushSubject:          DefaultWebPushSubject,
+		WebPushStateFile:        "",
 	}
 }
 
@@ -105,8 +112,8 @@ func (c Config) PushoverConfigured() bool {
 	return strings.TrimSpace(c.PushoverToken) != "" && strings.TrimSpace(c.PushoverUser) != ""
 }
 
-// @brief Normalize unset positive-only numeric fields to safe schema defaults.
-// @satisfies REQ-075 REQ-076 REQ-077
+// @brief Normalize unset positive-only numeric fields and default Web Push subject to safe schema defaults.
+// @satisfies REQ-075 REQ-076 REQ-077 REQ-089
 func (c Config) normalized() Config {
 	if c.FailThreshold <= 0 {
 		c.FailThreshold = defaultFailThreshold
@@ -129,6 +136,12 @@ func (c Config) normalized() Config {
 	if c.PushoverPriority > 2 {
 		c.PushoverPriority = 2
 	}
+	if strings.TrimSpace(c.WebPushSubject) == "" {
+		c.WebPushSubject = DefaultWebPushSubject
+	} else {
+		c.WebPushSubject = strings.TrimSpace(c.WebPushSubject)
+	}
+	c.WebPushStateFile = strings.TrimSpace(c.WebPushStateFile)
 	return c
 }
 
@@ -160,18 +173,21 @@ type Event struct {
 	Type           string `json:"type"`
 	SampleState    string `json:"sample_state"`
 	DeliveryStatus string `json:"delivery_status"`
+	Channels       string `json:"channels,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 	Detail         string `json:"detail,omitempty"`
 }
 
 // Snapshot captures the complete credential-free state of the alerting subsystem.
 // @brief Represent point-in-time alerting configuration summary, active alerts, and recent events.
-// @details Exposes pushover_configured boolean only and never contains token or user strings.
+// @details Exposes pushover_configured, web_push_enabled, and web_push_subscribers only and never contains secret strings.
 // @satisfies CTN-020 DES-122 DES-126 REQ-088
 type Snapshot struct {
 	Enabled                 bool               `json:"enabled"`
 	PushoverConfigured      bool               `json:"pushover_configured"`
 	PushoverPriority        int                `json:"pushover_priority"`
+	WebPushEnabled          bool               `json:"web_push_enabled"`
+	WebPushSubscribers      int                `json:"web_push_subscribers"`
 	FailThreshold           int                `json:"fail_threshold"`
 	RecoveryThreshold       int                `json:"recovery_threshold"`
 	CooldownSec             int                `json:"cooldown_sec"`
@@ -187,12 +203,14 @@ type Snapshot struct {
 }
 
 // EngineOptions configures an alerting Engine instance.
-// @brief Configure alerting rules, Pushover client, event buffer capacity, and test hooks.
-// @details Optional Now callback, Hostname, and Client support fully deterministic tests.
-// @satisfies DES-122 DES-123
+// @brief Configure alerting rules, Pushover client, Web Push client/store, event buffer capacity, and test hooks.
+// @details Optional Now callback, Hostname, Client, WebPushClient, and WebPushStore support fully deterministic tests.
+// @satisfies DES-122 DES-123 DES-127 DES-128
 type EngineOptions struct {
 	Config        Config
 	Client        *PushoverClient
+	WebPushClient *WebPushClient
+	WebPushStore  *WebPushStore
 	Hostname      string
 	Now           func() time.Time
 	Logger        LogSink
@@ -213,18 +231,20 @@ type keyState struct {
 	lastNotifiedAt        time.Time
 }
 
-// Engine evaluates monitoring samples with hysteresis and anti-flood rules and delivers Pushover notifications.
-// @brief Execute alert state evaluation and exclusive Pushover delivery inside THR:main#alerting.
-// @details Thread-safe; supports live SIGHUP configuration updates and exposes credential-free snapshots.
-// @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-122 DES-123 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087
+// Engine evaluates monitoring samples with hysteresis and anti-flood rules and delivers Pushover and Web Push notifications in parallel.
+// @brief Execute alert state evaluation and parallel Pushover + Web Push delivery inside THR:main#alerting.
+// @details Thread-safe; supports live SIGHUP configuration updates and exposes credential-free snapshots and Web Push subscription management.
+// @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-122 DES-123 DES-127 DES-128 DES-129 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087 REQ-091 REQ-092 REQ-093 REQ-094
 type Engine struct {
-	client   *PushoverClient
-	hostname string
-	now      func() time.Time
-	eventCap int
+	client        *PushoverClient
+	webPushClient *WebPushClient
+	hostname      string
+	now           func() time.Time
+	eventCap      int
 
 	mu                 sync.RWMutex
 	cfg                Config
+	webPushStore       *WebPushStore
 	logger             LogSink
 	keyOrder           []string
 	states             map[string]*keyState
@@ -236,11 +256,11 @@ type Engine struct {
 }
 
 // NewEngine constructs an alerting Engine initialized with the provided options.
-// @brief Create a new alerting Engine.
-// @details Defaults to DefaultPushoverEndpoint client, OS hostname, UTC clock, and 50-event ring buffer.
-// @param opts EngineOptions specifying configuration, Pushover client, and optional test hooks.
+// @brief Create a new alerting Engine with Pushover and Web Push support.
+// @details Defaults to DefaultPushoverEndpoint client, pure-stdlib WebPushClient, auto-generated WebPushStore when enabled, OS hostname, UTC clock, and 50-event ring buffer.
+// @param opts EngineOptions specifying configuration, Pushover/Web Push clients, store, and optional test hooks.
 // @return Initialized Engine pointer.
-// @satisfies DES-122 DES-123
+// @satisfies DES-122 DES-123 DES-127 DES-128 REQ-091
 func NewEngine(opts EngineOptions) *Engine {
 	client := opts.Client
 	if client == nil {
@@ -249,6 +269,13 @@ func NewEngine(opts EngineOptions) *Engine {
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	wpClient := opts.WebPushClient
+	if wpClient == nil {
+		wpClient = NewWebPushClient(nil)
+		wpClient.now = nowFn
+	} else if opts.Now != nil {
+		wpClient.now = nowFn
 	}
 	host := strings.TrimSpace(opts.Hostname)
 	if host == "" {
@@ -262,15 +289,29 @@ func NewEngine(opts EngineOptions) *Engine {
 	if capEvents <= 0 {
 		capEvents = defaultEventRingCapacity
 	}
+
+	normCfg := opts.Config.normalized()
+	wpStore := opts.WebPushStore
+	if wpStore == nil && normCfg.WebPushEnabled {
+		store, err := NewWebPushStore(normCfg.WebPushStateFile)
+		if err != nil {
+			emitLog(opts.Logger, "error", "alerting web push store initialization failed: %v", err)
+		} else {
+			wpStore = store
+		}
+	}
+
 	return &Engine{
-		client:   client,
-		hostname: host,
-		now:      nowFn,
-		eventCap: capEvents,
-		cfg:      opts.Config.normalized(),
-		logger:   opts.Logger,
-		states:   make(map[string]*keyState),
-		events:   make([]Event, 0, capEvents),
+		client:        client,
+		webPushClient: wpClient,
+		hostname:      host,
+		now:           nowFn,
+		eventCap:      capEvents,
+		cfg:           normCfg,
+		webPushStore:  wpStore,
+		logger:        opts.Logger,
+		states:        make(map[string]*keyState),
+		events:        make([]Event, 0, capEvents),
 	}
 }
 
@@ -285,16 +326,125 @@ func (e *Engine) SetLogger(logger LogSink) {
 	e.mu.Unlock()
 }
 
-// UpdateConfig applies new alerting thresholds, anti-flood intervals, and Pushover settings live.
+// UpdateConfig applies new alerting thresholds, anti-flood intervals, Pushover, and Web Push settings live.
 // @brief Update alerting configuration without restarting the process.
-// @details Thread-safe; preserves active per-key alert states and sliding hourly window.
+// @details Thread-safe; preserves active per-key alert states and sliding hourly window, and initializes or reloads WebPushStore when Web Push is enabled or its state file changes.
 // @param cfg Updated alerting Config.
-// @satisfies DES-122 REQ-075 REQ-076 REQ-077 REQ-087
+// @satisfies DES-122 DES-127 REQ-075 REQ-076 REQ-077 REQ-087 REQ-089 REQ-090 REQ-091
 func (e *Engine) UpdateConfig(cfg Config) {
 	norm := cfg.normalized()
+
+	e.mu.RLock()
+	curStore := e.webPushStore
+	logger := e.logger
+	e.mu.RUnlock()
+
+	var newStore *WebPushStore
+	var loadErr error
+	if norm.WebPushEnabled {
+		needStore := curStore == nil || (norm.WebPushStateFile != "" && curStore.StatePath() != norm.WebPushStateFile)
+		if needStore {
+			newStore, loadErr = NewWebPushStore(norm.WebPushStateFile)
+		}
+	}
+
 	e.mu.Lock()
 	e.cfg = norm
+	if newStore != nil {
+		e.webPushStore = newStore
+	}
 	e.mu.Unlock()
+
+	if loadErr != nil {
+		emitLog(logger, "error", "alerting web push store reload failed: %v", loadErr)
+	}
+}
+
+// WebPushConfig returns public, secret-free Web Push configuration for browser clients.
+// @brief Return active Web Push enabled state, VAPID public key, subject, and subscriber count.
+// @details Never exposes VAPID private key or subscriber secret material.
+// @return WebPushConfigSnapshot copy.
+// @satisfies CTN-020 REQ-092
+func (e *Engine) WebPushConfig() WebPushConfigSnapshot {
+	e.mu.RLock()
+	cfg := e.cfg
+	store := e.webPushStore
+	e.mu.RUnlock()
+
+	if cfg.WebPushEnabled && store == nil {
+		if created, err := NewWebPushStore(cfg.WebPushStateFile); err == nil {
+			e.mu.Lock()
+			if e.webPushStore == nil {
+				e.webPushStore = created
+			}
+			store = e.webPushStore
+			e.mu.Unlock()
+		}
+	}
+
+	snap := WebPushConfigSnapshot{
+		Enabled: cfg.WebPushEnabled,
+		Subject: cfg.WebPushSubject,
+	}
+	if store != nil {
+		snap.PublicKey = store.PublicKey()
+		snap.SubscriberCount = store.SubscriberCount()
+	}
+	return snap
+}
+
+// SubscribeWebPush validates and persists a browser Web Push subscription.
+// @brief Register or update a Web Push subscription in the engine's store.
+// @details Rejects subscriptions with ErrWebPushDisabled when Web Push is disabled in configuration.
+// @param sub Candidate browser WebPushSubscription.
+// @return Updated WebPushConfigSnapshot and any validation/persistence error.
+// @satisfies CTN-020 DES-127 REQ-093
+func (e *Engine) SubscribeWebPush(sub WebPushSubscription) (WebPushConfigSnapshot, error) {
+	e.mu.RLock()
+	cfg := e.cfg
+	store := e.webPushStore
+	e.mu.RUnlock()
+
+	if !cfg.WebPushEnabled {
+		return e.WebPushConfig(), ErrWebPushDisabled
+	}
+	if store == nil {
+		created, err := NewWebPushStore(cfg.WebPushStateFile)
+		if err != nil {
+			return e.WebPushConfig(), err
+		}
+		e.mu.Lock()
+		if e.webPushStore == nil {
+			e.webPushStore = created
+		}
+		store = e.webPushStore
+		e.mu.Unlock()
+	}
+	if _, err := store.Subscribe(sub); err != nil {
+		return e.WebPushConfig(), err
+	}
+	return e.WebPushConfig(), nil
+}
+
+// UnsubscribeWebPush removes a browser Web Push subscription matching endpoint.
+// @brief Unregister a Web Push subscription by endpoint URL.
+// @details Safe and idempotent when endpoint is absent.
+// @param endpoint Exact subscription endpoint URL to remove.
+// @return Removed flag, updated WebPushConfigSnapshot, and any error.
+// @satisfies DES-127 REQ-093
+func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapshot, error) {
+	e.mu.RLock()
+	store := e.webPushStore
+	e.mu.RUnlock()
+
+	if strings.TrimSpace(endpoint) == "" {
+		return false, e.WebPushConfig(), fmt.Errorf("subscription endpoint must not be empty")
+	}
+	if store == nil {
+		return false, e.WebPushConfig(), nil
+	}
+	removed, err := store.Unsubscribe(endpoint)
+	return removed, e.WebPushConfig(), err
 }
 
 // Run consumes monitoring samples from samples until ctx is canceled or the channel closes.
@@ -318,13 +468,17 @@ func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample) {
 }
 
 type pendingNotification struct {
-	key       string
-	module    string
-	eventType string
-	sample    monitoring.Sample
-	cfg       Config
-	ts        time.Time
-	msg       PushoverMessage
+	key           string
+	module        string
+	eventType     string
+	sample        monitoring.Sample
+	cfg           Config
+	ts            time.Time
+	msg           PushoverMessage
+	pushoverReady bool
+	webPushReady  bool
+	webPushStore  *WebPushStore
+	webPushSubs   []WebPushSubscription
 }
 
 // ProcessSample evaluates one monitoring sample against hysteresis and anti-flood rules and dispatches Pushover notifications if warranted.
@@ -444,8 +598,15 @@ func (e *Engine) planNotificationLocked(
 		return nil, "warning", "alerting suppressed %s for key=%s: %s", []any{eventType, st.key, reason}
 	}
 
-	if !cfg.PushoverConfigured() {
-		reason := "pushover credentials not configured"
+	pushoverReady := cfg.PushoverConfigured()
+	var wpSubs []WebPushSubscription
+	if cfg.WebPushEnabled && e.webPushStore != nil {
+		wpSubs = e.webPushStore.Subscriptions()
+	}
+	webPushReady := cfg.WebPushEnabled && e.webPushStore != nil && len(wpSubs) > 0
+
+	if !pushoverReady && !webPushReady {
+		reason := "pushover credentials not configured and no web push subscribers"
 		e.recordEventLocked(Event{
 			Timestamp:      ts.Format(time.RFC3339),
 			Key:            st.key,
@@ -481,29 +642,121 @@ func (e *Engine) planNotificationLocked(
 
 	msg := e.formatMessage(st.key, eventType, sample, cfg.PushoverPriority, ts)
 	return &pendingNotification{
-		key:       st.key,
-		module:    st.module,
-		eventType: eventType,
-		sample:    sample,
-		cfg:       cfg,
-		ts:        ts,
-		msg:       msg,
+		key:           st.key,
+		module:        st.module,
+		eventType:     eventType,
+		sample:        sample,
+		cfg:           cfg,
+		ts:            ts,
+		msg:           msg,
+		pushoverReady: pushoverReady,
+		webPushReady:  webPushReady,
+		webPushStore:  e.webPushStore,
+		webPushSubs:   wpSubs,
 	}, "", "", nil
 }
 
-// @brief Perform outbound Pushover HTTP delivery outside the mutex and record sanitized outcome.
-// @satisfies CTN-020 DES-123 REQ-084 REQ-085 REQ-086
+// @brief Perform parallel outbound Pushover and Web Push delivery outside the mutex with fault isolation and secret redaction.
+// @satisfies CTN-020 DES-123 DES-128 DES-129 REQ-084 REQ-085 REQ-086 REQ-094
 func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification) {
 	sendCtx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 	defer cancel()
 
-	err := e.client.Send(sendCtx, p.cfg.PushoverToken, p.cfg.PushoverUser, p.msg)
+	var (
+		wg               sync.WaitGroup
+		pushoverErr      error
+		webPushSent      int
+		webPushErrs      []string
+		expiredEndpoints []string
+	)
+
+	if p.pushoverReady {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pushoverErr = e.client.Send(sendCtx, p.cfg.PushoverToken, p.cfg.PushoverUser, p.msg)
+		}()
+	}
+
+	if p.webPushReady && p.webPushStore != nil && len(p.webPushSubs) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payload := WebPushPayload{
+				Title:     p.msg.Title,
+				Body:      p.msg.Message,
+				Tag:       "systemmonitor:" + p.key,
+				EventType: p.eventType,
+				Key:       p.key,
+				State:     p.sample.State,
+				Timestamp: p.ts.UTC().Format(time.RFC3339),
+				URL:       "/",
+			}
+			for _, sub := range p.webPushSubs {
+				err := e.webPushClient.Send(sendCtx, p.webPushStore, p.cfg.WebPushSubject, sub, payload)
+				if err == nil {
+					webPushSent++
+					continue
+				}
+				if errors.Is(err, ErrSubscriptionGone) {
+					expiredEndpoints = append(expiredEndpoints, sub.Endpoint)
+				}
+				webPushErrs = append(webPushErrs, err.Error())
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	// Automatically prune expired HTTP 404/410 subscriptions outside the engine mutex.
+	prunedCount := 0
+	if len(expiredEndpoints) > 0 && p.webPushStore != nil {
+		if removed, pruneErr := p.webPushStore.RemoveEndpoints(expiredEndpoints); pruneErr != nil {
+			webPushErrs = append(webPushErrs, "prune expired subscriptions failed: "+pruneErr.Error())
+		} else {
+			prunedCount = removed
+		}
+	}
+
+	secrets := []string{p.cfg.PushoverToken, p.cfg.PushoverUser}
+	if p.webPushStore != nil {
+		secrets = append(secrets, p.webPushStore.Secrets()...)
+	}
+	for _, sub := range p.webPushSubs {
+		secrets = append(secrets, sub.Keys.Auth, sub.Keys.P256DH)
+	}
+
+	pushoverOK := p.pushoverReady && pushoverErr == nil
+	webPushOK := p.webPushReady && webPushSent > 0
+
+	var errParts []string
+	if p.pushoverReady && pushoverErr != nil {
+		errParts = append(errParts, "pushover: "+pushoverErr.Error())
+	}
+	if p.webPushReady && len(webPushErrs) > 0 {
+		errParts = append(errParts, "webpush: "+strings.Join(webPushErrs, "; "))
+	}
+	sanitizedErr := RedactSecretList(strings.Join(errParts, " | "), secrets...)
+
+	var succeededChannels []string
+	if pushoverOK {
+		succeededChannels = append(succeededChannels, "pushover")
+	}
+	if webPushOK {
+		succeededChannels = append(succeededChannels, "webpush")
+	}
+	var attemptedChannels []string
+	if p.pushoverReady {
+		attemptedChannels = append(attemptedChannels, "pushover")
+	}
+	if p.webPushReady {
+		attemptedChannels = append(attemptedChannels, "webpush")
+	}
 
 	e.mu.Lock()
 	logger := e.logger
 	st := e.ensureKeyLocked(p.key, p.module)
-	if err != nil {
-		sanitized := RedactSecrets(err.Error(), p.cfg.PushoverToken, p.cfg.PushoverUser)
+	if !pushoverOK && !webPushOK {
 		e.recordEventLocked(Event{
 			Timestamp:      p.ts.Format(time.RFC3339),
 			Key:            p.key,
@@ -511,14 +764,18 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 			Type:           p.eventType,
 			SampleState:    p.sample.State,
 			DeliveryStatus: DeliveryFailed,
-			Reason:         sanitized,
+			Channels:       strings.Join(attemptedChannels, ","),
+			Reason:         sanitizedErr,
 			Detail:         sampleDetail(p.sample),
 		})
 		e.lastDeliveryStatus = DeliveryFailed
 		e.lastDeliveryAt = p.ts
-		e.lastDeliveryError = sanitized
+		e.lastDeliveryError = sanitizedErr
 		e.mu.Unlock()
-		emitLog(logger, "error", "alerting pushover delivery failed for key=%s type=%s: %s", p.key, p.eventType, sanitized)
+		if prunedCount > 0 {
+			emitLog(logger, "warning", "alerting pruned %d expired web push subscription(s)", prunedCount)
+		}
+		emitLog(logger, "error", "alerting notification delivery failed for key=%s type=%s channels=%s: %s", p.key, p.eventType, strings.Join(attemptedChannels, ","), sanitizedErr)
 		return
 	}
 
@@ -538,13 +795,23 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 		Type:           p.eventType,
 		SampleState:    p.sample.State,
 		DeliveryStatus: DeliverySent,
+		Channels:       strings.Join(succeededChannels, ","),
+		Reason:         sanitizedErr,
 		Detail:         sampleDetail(p.sample),
 	})
 	e.lastDeliveryStatus = DeliverySent
 	e.lastDeliveryAt = p.ts
-	e.lastDeliveryError = ""
+	e.lastDeliveryError = sanitizedErr
 	e.mu.Unlock()
-	emitLog(logger, "info", "alerting pushover notification sent for key=%s type=%s state=%s", p.key, p.eventType, p.sample.State)
+
+	if prunedCount > 0 {
+		emitLog(logger, "warning", "alerting pruned %d expired web push subscription(s)", prunedCount)
+	}
+	if sanitizedErr != "" {
+		emitLog(logger, "warning", "alerting notification sent with partial channel errors for key=%s type=%s channels=%s: %s", p.key, p.eventType, strings.Join(succeededChannels, ","), sanitizedErr)
+		return
+	}
+	emitLog(logger, "info", "alerting notification sent for key=%s type=%s state=%s channels=%s", p.key, p.eventType, p.sample.State, strings.Join(succeededChannels, ","))
 }
 
 // Snapshot returns a thread-safe, credential-free copy of alerting state and recent events.
@@ -596,10 +863,16 @@ func (e *Engine) Snapshot() Snapshot {
 	if !e.lastDeliveryAt.IsZero() {
 		lastDeliveryAt = e.lastDeliveryAt.UTC().Format(time.RFC3339)
 	}
+	wpSubscribers := 0
+	if e.webPushStore != nil {
+		wpSubscribers = e.webPushStore.SubscriberCount()
+	}
 	snap := Snapshot{
 		Enabled:                 cfg.Enabled,
 		PushoverConfigured:      cfg.PushoverConfigured(),
 		PushoverPriority:        cfg.PushoverPriority,
+		WebPushEnabled:          cfg.WebPushEnabled,
+		WebPushSubscribers:      wpSubscribers,
 		FailThreshold:           cfg.FailThreshold,
 		RecoveryThreshold:       cfg.RecoveryThreshold,
 		CooldownSec:             int(cfg.Cooldown / time.Second),

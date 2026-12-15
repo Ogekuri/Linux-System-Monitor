@@ -8,7 +8,7 @@ import (
 	"net/http"
 )
 
-//go:embed assets/*
+//go:embed assets
 var assetsFS embed.FS
 
 // HTTPConfig describes runtime UI settings exposed at GET /config.json.
@@ -20,12 +20,12 @@ type HTTPConfig struct {
 	RefreshIntervalMs int    `json:"refreshIntervalMs"`
 }
 
-// NewHTTPHandler builds the HTTP handler serving embedded web assets and /config.json.
+// NewHTTPHandler builds the HTTP handler serving embedded web assets, PWA manifest, service worker, icons, and /config.json.
 // @brief Construct the embedded HTTP server handler.
-// @details Uses Go 1.22 ServeMux routing with no-store caching on /config.json and embedded static files at /.
+// @details Uses Go 1.22 ServeMux routing with no-store caching on /config.json, manifest MIME type on /manifest.webmanifest, Service-Worker-Allowed header on /sw.js, and embedded static files at /.
 // @param cfgFn Callback returning the current runtime HTTPConfig snapshot.
 // @return Configured http.Handler.
-// @satisfies PRJ-005 PRJ-013 CTN-005 CTN-014 CTN-016 DES-107 DES-114 REQ-068 REQ-071
+// @satisfies PRJ-005 PRJ-013 CTN-005 CTN-014 CTN-016 DES-107 DES-114 DES-130 DES-131 DES-132 REQ-068 REQ-071 REQ-097 REQ-098
 func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 	sub, err := fs.Sub(assetsFS, "assets")
 	if err != nil {
@@ -43,6 +43,29 @@ func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 			cfg.RefreshIntervalMs = 2000
 		}
 		writeJSON(w, http.StatusOK, cfg)
+	})
+	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		data, readErr := fs.ReadFile(sub, "manifest.webmanifest")
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		data, readErr := fs.ReadFile(sub, "sw.js")
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	})
 	mux.Handle("/", fileServer)
 	return mux

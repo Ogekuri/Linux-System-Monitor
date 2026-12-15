@@ -2,17 +2,41 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" id="meta-theme-color" content="#f2f6fa">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SysMon">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Linux System Monitor</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="16x16" href="/icons/icon-16x16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32x32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192x192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180x180.png">
+  <link rel="apple-touch-icon" sizes="167x167" href="/icons/apple-touch-icon-167x167.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="/icons/apple-touch-icon-152x152.png">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <h1>Linux System Monitor</h1>
-      <span id="app-version" class="badge">v--</span>
+      <span class="brand-icon-wrap" aria-hidden="true">
+        <img class="brand-icon" src="/icons/icon-72x72.png" alt="" width="34" height="34">
+      </span>
+      <div class="brand-text">
+        <h1>Linux System Monitor</h1>
+        <span id="app-version" class="badge">v--</span>
+      </div>
     </div>
     <div class="status-cluster">
+      <div id="theme-controls" class="theme-switcher" role="group" aria-label="Color theme">
+        <button type="button" id="theme-auto" class="theme-btn" data-theme-mode="auto" aria-pressed="true">Auto</button>
+        <button type="button" id="theme-light" class="theme-btn" data-theme-mode="light" aria-pressed="false">Light</button>
+        <button type="button" id="theme-dark" class="theme-btn" data-theme-mode="dark" aria-pressed="false">Dark</button>
+      </div>
       <span id="connection-status" class="pill pill-pending">Connecting...</span>
       <div class="clock-box">
         <div id="clock-local" class="clock-primary">--</div>
@@ -125,14 +149,22 @@
     </section>
 
     <section class="card" aria-labelledby="alerting-title">
-      <h2 id="alerting-title">Alerting &amp; Pushover Notifications</h2>
+      <h2 id="alerting-title">Alerting &amp; Notifications</h2>
       <dl class="kv-grid">
         <div><dt>Alerting Engine</dt><dd id="alerting-enabled">--</dd></div>
         <div><dt>Pushover</dt><dd id="alerting-pushover-status">--</dd></div>
+        <div><dt>Web Push</dt><dd id="alerting-webpush-status">--</dd></div>
         <div><dt>Active Alerts</dt><dd id="alerting-active-count">0</dd></div>
         <div><dt>Hourly Rate</dt><dd id="alerting-rate-usage">--</dd></div>
         <div><dt>Last Delivery</dt><dd id="alerting-last-delivery">--</dd></div>
       </dl>
+
+      <div id="webpush-controls" class="push-bar">
+        <button type="button" id="push-toggle-btn" class="btn-primary">Enable Web Push</button>
+        <span id="push-client-status" class="push-status muted">Browser notifications idle</span>
+      </div>
+      <p id="push-ios-guide" class="push-guide hidden"></p>
+
       <div class="table-wrap section-table">
         <table>
           <thead>
@@ -170,7 +202,7 @@
   </main>
 
   <footer class="footer">
-    <span>Embedded local UI (no external assets)</span>
+    <span>Embedded local PWA (no external assets)</span>
     <span id="last-updated">Last poll: --</span>
   </footer>
 

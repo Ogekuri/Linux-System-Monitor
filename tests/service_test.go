@@ -875,3 +875,183 @@ func TestSupervisorMonitoringAlertingEndToEndAndReload(t *testing.T) {
 		t.Fatal("timed out waiting for SIGTERM exit")
 	}
 }
+
+// @satisfies TST-066 TST-067 TST-068 PRJ-013 PRJ-015 CTN-020 DES-129 DES-130 REQ-068 REQ-069 REQ-085 REQ-091 REQ-092 REQ-093 REQ-094
+func TestSupervisorWebPushEndToEndAndSIGHUP(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		pushoverGot int
+		webPushGot  int
+		webPushAuth string
+	)
+	pushoverSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		pushoverGot++
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushoverSrv.Close()
+
+	webPushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		webPushGot++
+		webPushAuth = r.Header.Get("Authorization")
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer webPushSrv.Close()
+
+	var degraded atomic.Bool
+	degraded.Store(false)
+	mockRunner := func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+		if name == "systemctl" && len(args) > 0 && args[0] == "is-system-running" {
+			if degraded.Load() {
+				return []byte("degraded\n"), nil, 1, errors.New("exit 1")
+			}
+			return []byte("running\n"), nil, 0, nil
+		}
+		if name == "systemctl" && len(args) > 0 && args[0] == "--failed" {
+			return []byte("redis.service loaded failed failed Redis\n"), nil, 0, nil
+		}
+		return nil, nil, 0, nil
+	}
+
+	tmpDir := t.TempDir()
+	stateFile := filepath.Join(tmpDir, "webpush.json")
+	baseCfg := service.Config{
+		PIDFile:         filepath.Join(tmpDir, "webpush-e2e.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 5 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:     50 * time.Millisecond,
+			SystemctlEnabled: true,
+			ProbeTimeout:     time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			Cooldown:                0,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			PushoverToken:           "tok-e2e-wp",
+			PushoverUser:            "usr-e2e-wp",
+			WebPushEnabled:          true,
+			WebPushSubject:          "mailto:e2e@example.com",
+			WebPushStateFile:        stateFile,
+		},
+	}
+
+	var cfgMu sync.Mutex
+	reloadCfg := baseCfg
+	sigCh := make(chan os.Signal, 8)
+	ready := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Version:            "0.2.0",
+		Config:             baseCfg,
+		ProcRoot:           syntheticProc(t),
+		Stdout:             &outBuf,
+		Stderr:             &logBuf,
+		Signals:            sigCh,
+		CommandRunner:      mockRunner,
+		PushoverEndpoint:   pushoverSrv.URL,
+		PushoverHTTPClient: pushoverSrv.Client(),
+		WebPushHTTPClient:  webPushSrv.Client(),
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return reloadCfg, nil
+		},
+		OnReady: func(s *service.Supervisor) { ready <- s },
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	s := <-ready
+	defer func() {
+		sigCh <- syscall.SIGTERM
+		<-exitCh
+	}()
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	base := "http://" + s.ListenAddress()
+
+	// Verify PWA manifest and Service Worker through the shared listener.
+	for _, check := range []struct {
+		path, header, want string
+	}{
+		{"/manifest.webmanifest", "Content-Type", "application/manifest+json; charset=utf-8"},
+		{"/sw.js", "Service-Worker-Allowed", "/"},
+	} {
+		resp, err := client.Get(base + check.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s returned %d", check.path, resp.StatusCode)
+		}
+		equal(t, resp.Header.Get(check.header), check.want)
+	}
+
+	// Verify /api/v1/push/config auto-generated and persisted VAPID keys at stateFile.
+	cfgResp, err := client.Get(base + "/api/v1/push/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wpCfg alerting.WebPushConfigSnapshot
+	if err := json.NewDecoder(cfgResp.Body).Decode(&wpCfg); err != nil {
+		t.Fatal(err)
+	}
+	_ = cfgResp.Body.Close()
+	if !wpCfg.Enabled || wpCfg.PublicKey == "" {
+		t.Fatalf("expected enabled web push with generated public key, got %+v", wpCfg)
+	}
+	if fi, statErr := os.Stat(stateFile); statErr != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected persisted 0600 webpush.json at %s, err=%v", stateFile, statErr)
+	}
+
+	// Subscribe one browser endpoint via POST /api/v1/push/subscribe.
+	_, _, sub := makeTestSubscriber(t, webPushSrv.URL+"/device")
+	subBytes, _ := json.Marshal(sub)
+	subResp, err := client.Post(base+"/api/v1/push/subscribe", "application/json", bytes.NewReader(subBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = subResp.Body.Close()
+	if subResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/push/subscribe returned %d", subResp.StatusCode)
+	}
+
+	// Trigger degraded sample and wait for parallel Pushover + Web Push delivery.
+	degraded.Store(true)
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return pushoverGot >= 1 && webPushGot >= 1
+	}, "parallel Pushover and Web Push alert delivery")
+
+	mu.Lock()
+	gotAuth := webPushAuth
+	mu.Unlock()
+	contains(t, gotAuth, "vapid t=", ", k="+wpCfg.PublicKey)
+
+	// SIGHUP reloads alerting:web-push-enabled=false and updates subject live without PID change.
+	cfgMu.Lock()
+	reloadCfg = baseCfg
+	reloadCfg.Alerting.WebPushEnabled = false
+	reloadCfg.Alerting.WebPushSubject = "mailto:reloaded@example.com"
+	cfgMu.Unlock()
+
+	sigCh <- syscall.SIGHUP
+	waitUntil(t, 3*time.Second, func() bool {
+		c := s.WebPushConfig()
+		return s.AppStatus().ReloadCount == 1 && !c.Enabled && c.Subject == "mailto:reloaded@example.com"
+	}, "SIGHUP live reload of Web Push settings")
+}

@@ -129,7 +129,7 @@ func TestConfigurationTrees(t *testing.T) {
 				"\n│   └── disable-version-check",
 				"\n│   └── cors-origin",
 				"\n│   └── systemctl-enabled",
-				"\n    └── pushover-priority",
+				"\n    └── web-push-state-file",
 				"\n        ╭",
 				"\n        ╞",
 				"\n        ├",
@@ -482,6 +482,60 @@ func TestMonitoringAndAlertingConfigurationSchema(t *testing.T) {
 
 	// Unset both sections and verify default pruning collapses file to {}.
 	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
+	equal(t, invoke(t, 0, "--unset", "alerting"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-063 REQ-089 REQ-090 DES-108 DES-109
+func TestWebPushConfigurationSchema(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	// Verify Web Push defaults via CLI and LoadServiceConfig.
+	equal(t, invoke(t, 0, "--get", "alerting:web-push-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "alerting:web-push-subject"), "\"mailto:systemmonitor@localhost\"\n")
+	equal(t, invoke(t, 0, "--get", "alerting:web-push-state-file"), "\"\"\n")
+
+	defCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !defCfg.Alerting.WebPushEnabled {
+		t.Fatal("expected WebPushEnabled=true by default")
+	}
+	equal(t, defCfg.Alerting.WebPushSubject, "mailto:systemmonitor@localhost")
+	equal(t, defCfg.Alerting.WebPushStateFile, filepath.Join(home, ".local", "state", "systemmonitor", "webpush.json"))
+
+	// Set custom Web Push overrides and verify --print, --info, and LoadServiceConfig mapping.
+	customState := filepath.Join(home, "custom-webpush.json")
+	equal(t, invoke(t, 0, "--set", "alerting:web-push-enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:web-push-subject", "mailto:ops@example.com"), "")
+	equal(t, invoke(t, 0, "--set", "alerting:web-push-state-file", customState), "")
+
+	contains(t, invoke(t, 0, "--print", "alerting:web-push-enabled"), `web-push-enabled = "no" (custom | default: "yes")`)
+	contains(t, invoke(t, 0, "--info", "alerting:web-push-state-file"), "webpush.json")
+
+	customCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customCfg.Alerting.WebPushEnabled {
+		t.Fatal("expected WebPushEnabled=false after override")
+	}
+	equal(t, customCfg.Alerting.WebPushSubject, "mailto:ops@example.com")
+	equal(t, customCfg.Alerting.WebPushStateFile, customState)
+
+	// Invalid selection rejected without corrupting config; invalid subject scheme rejected by LoadServiceConfig.
+	before := read(t, config)
+	invoke(t, 1, "--set", "alerting:web-push-enabled", "maybe")
+	equal(t, read(t, config), before)
+
+	equal(t, invoke(t, 0, "--set", "alerting:web-push-subject", "ftp://invalid.example"), "")
+	if _, err := cli.LoadServiceConfig(config, home, ""); err == nil {
+		t.Fatal("expected LoadServiceConfig error for invalid web-push-subject scheme")
+	}
+
+	// Unsetting restores schema defaults and prunes config back to empty object.
 	equal(t, invoke(t, 0, "--unset", "alerting"), "")
 	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
 }

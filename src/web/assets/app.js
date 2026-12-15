@@ -1,7 +1,124 @@
+/**
+ * @brief Embedded responsive web dashboard, theme manager, and Web Push client.
+ * @details Polls same-origin /api/v1/status, manages prefers-color-scheme light/dark themes with localStorage persistence, registers /sw.js for background Web Push notifications, and emits deduplicated foreground fallback alerts.
+ * @satisfies PRJ-013 CTN-016 CTN-020 DES-114 DES-126 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098
+ */
 (function () {
   "use strict";
 
+  const THEME_STORAGE_KEY = "systemmonitor-theme-mode";
+  const THEME_COLORS = {
+    light: "#f2f6fa",
+    dark: "#03142a",
+  };
+  const VALID_THEME_MODES = ["auto", "light", "dark"];
+
   const byId = (id) => document.getElementById(id);
+
+  let currentThemeMode = "auto";
+  let themeMediaQuery = null;
+  let restBaseUrl = "";
+  let pushState = {
+    supported: false,
+    serverEnabled: false,
+    publicKey: "",
+    subscribed: false,
+    busy: false,
+    registration: null,
+  };
+  let initialEventsSeeded = false;
+  const seenEventKeys = new Set();
+
+  function safeReadStorage(key) {
+    try {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+        return localStorage.getItem(key);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  function safeWriteStorage(key, value) {
+    try {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+        localStorage.setItem(key, value);
+      }
+    } catch {
+      // Ignore private-browsing storage restrictions.
+    }
+  }
+
+  function resolveEffectiveTheme(mode) {
+    if (mode === "light" || mode === "dark") {
+      return mode;
+    }
+    if (themeMediaQuery && themeMediaQuery.matches) {
+      return "dark";
+    }
+    return "light";
+  }
+
+  function applyTheme(mode) {
+    currentThemeMode = VALID_THEME_MODES.includes(mode) ? mode : "auto";
+    const resolved = resolveEffectiveTheme(currentThemeMode);
+
+    if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
+      document.documentElement.setAttribute("data-theme", resolved);
+    }
+    const metaTheme = byId("meta-theme-color");
+    if (metaTheme && typeof metaTheme.setAttribute === "function") {
+      metaTheme.setAttribute("content", THEME_COLORS[resolved] || THEME_COLORS.light);
+    }
+
+    for (const candidate of VALID_THEME_MODES) {
+      const btn = byId("theme-" + candidate);
+      if (!btn) {
+        continue;
+      }
+      const isSelected = candidate === currentThemeMode;
+      if (btn.classList) {
+        if (isSelected) {
+          btn.classList.add("active");
+        } else {
+          btn.classList.remove("active");
+        }
+      }
+      if (typeof btn.setAttribute === "function") {
+        btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      }
+    }
+  }
+
+  function initTheme() {
+    if (typeof window !== "undefined" && window && typeof window.matchMedia === "function") {
+      themeMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      const onThemeChange = () => {
+        if (currentThemeMode === "auto") {
+          applyTheme("auto");
+        }
+      };
+      if (themeMediaQuery && typeof themeMediaQuery.addEventListener === "function") {
+        themeMediaQuery.addEventListener("change", onThemeChange);
+      } else if (themeMediaQuery && typeof themeMediaQuery.addListener === "function") {
+        themeMediaQuery.addListener(onThemeChange);
+      }
+    }
+
+    const saved = safeReadStorage(THEME_STORAGE_KEY);
+    applyTheme(VALID_THEME_MODES.includes(saved) ? saved : "auto");
+
+    for (const candidate of VALID_THEME_MODES) {
+      const btn = byId("theme-" + candidate);
+      if (btn && typeof btn.addEventListener === "function") {
+        btn.addEventListener("click", () => {
+          safeWriteStorage(THEME_STORAGE_KEY, candidate);
+          applyTheme(candidate);
+        });
+      }
+    }
+  }
 
   function formatBytes(bytes) {
     if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
@@ -36,8 +153,8 @@
 
   function updateClock() {
     const now = new Date();
-    byId("clock-local").textContent = now.toLocaleString();
-    byId("clock-utc").textContent = "UTC " + now.toISOString().replace("T", " ").slice(0, 19);
+    setText("clock-local", now.toLocaleString());
+    setText("clock-utc", "UTC " + now.toISOString().replace("T", " ").slice(0, 19));
   }
 
   function stateClass(state) {
@@ -82,6 +199,255 @@
     badge.textContent = label;
     td.appendChild(badge);
     tr.appendChild(td);
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; i += 1) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  function isIOSDevice() {
+    if (typeof navigator === "undefined" || !navigator) {
+      return false;
+    }
+    const ua = String(navigator.userAgent || "");
+    if (/iPhone|iPad|iPod/i.test(ua)) {
+      return true;
+    }
+    return navigator.platform === "MacIntel" && Number(navigator.maxTouchPoints || 0) > 1;
+  }
+
+  function isStandaloneMode() {
+    if (typeof navigator !== "undefined" && navigator && navigator.standalone === true) {
+      return true;
+    }
+    if (typeof window !== "undefined" && window && typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(display-mode: standalone)");
+      if (mq && mq.matches) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isSecureOrigin() {
+    if (typeof window === "undefined" || !window) {
+      return false;
+    }
+    if (typeof window.isSecureContext === "boolean") {
+      return window.isSecureContext;
+    }
+    return false;
+  }
+
+  function showPushGuide(message) {
+    const guide = byId("push-ios-guide");
+    if (!guide) {
+      return;
+    }
+    if (message) {
+      guide.textContent = message;
+      if (guide.classList) {
+        guide.classList.remove("hidden");
+      }
+    } else {
+      guide.textContent = "";
+      if (guide.classList) {
+        guide.classList.add("hidden");
+      }
+    }
+  }
+
+  function updatePushControlsUI(statusText) {
+    const btn = byId("push-toggle-btn");
+    if (btn) {
+      btn.disabled = pushState.busy || !pushState.supported || !pushState.serverEnabled;
+      btn.textContent = pushState.subscribed ? "Disable Web Push" : "Enable Web Push";
+    }
+    if (statusText) {
+      setText("push-client-status", statusText);
+    }
+  }
+
+  function hasPushRuntime() {
+    return (
+      typeof window !== "undefined" &&
+      window &&
+      typeof navigator !== "undefined" &&
+      navigator &&
+      "serviceWorker" in navigator &&
+      navigator.serviceWorker &&
+      typeof navigator.serviceWorker.register === "function"
+    );
+  }
+
+  async function initWebPush() {
+    const btn = byId("push-toggle-btn");
+    if (btn && typeof btn.addEventListener === "function") {
+      btn.addEventListener("click", handlePushToggleClick);
+    }
+
+    const ios = isIOSDevice();
+    const standalone = isStandaloneMode();
+    if (ios && !standalone) {
+      showPushGuide(
+        "On iPhone and iPad, tap Share -> Add to Home Screen and open the installed app over a secure HTTPS connection to enable background Web Push notifications."
+      );
+    } else if (!isSecureOrigin() && typeof window !== "undefined" && window && window.isSecureContext === false) {
+      showPushGuide(
+        "Background Web Push requires a secure HTTPS context (or localhost). Serve the dashboard behind TLS to subscribe remote devices."
+      );
+    } else {
+      showPushGuide("");
+    }
+
+    if (!hasPushRuntime()) {
+      pushState.supported = false;
+      updatePushControlsUI(ios && !standalone ? "Install to Home Screen for Web Push" : "Web Push unavailable in this browser");
+      return;
+    }
+
+    try {
+      const cfgResp = await fetch(restBaseUrl + "/api/v1/push/config", { cache: "no-store" });
+      if (!cfgResp.ok) {
+        throw new Error("HTTP " + cfgResp.status);
+      }
+      const pushCfg = await cfgResp.json();
+      pushState.serverEnabled = Boolean(pushCfg.enabled);
+      pushState.publicKey = typeof pushCfg.publicKey === "string" ? pushCfg.publicKey : "";
+    } catch (err) {
+      pushState.supported = false;
+      updatePushControlsUI("Web Push config unavailable: " + err.message);
+      return;
+    }
+
+    if (!pushState.serverEnabled || !pushState.publicKey) {
+      pushState.supported = false;
+      updatePushControlsUI("Web Push disabled on server");
+      return;
+    }
+
+    try {
+      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      pushState.registration = reg;
+      const canPush = Boolean(reg && reg.pushManager && typeof reg.pushManager.getSubscription === "function");
+      pushState.supported = canPush;
+      if (!canPush) {
+        updatePushControlsUI(ios && !standalone ? "Add to Home Screen to enable Push" : "PushManager unsupported");
+        return;
+      }
+      const existing = await reg.pushManager.getSubscription();
+      pushState.subscribed = Boolean(existing);
+      updatePushControlsUI(
+        pushState.subscribed ? "Background Web Push active on this device" : "Ready to enable background Web Push"
+      );
+    } catch (err) {
+      pushState.supported = false;
+      updatePushControlsUI("Service Worker registration failed: " + err.message);
+    }
+  }
+
+  async function handlePushToggleClick() {
+    if (pushState.busy || !pushState.registration || !pushState.registration.pushManager) {
+      return;
+    }
+    pushState.busy = true;
+    updatePushControlsUI(pushState.subscribed ? "Disabling Web Push..." : "Enabling Web Push...");
+
+    try {
+      if (pushState.subscribed) {
+        const existing = await pushState.registration.pushManager.getSubscription();
+        if (existing) {
+          const endpoint = existing.endpoint;
+          await existing.unsubscribe();
+          await fetch(restBaseUrl + "/api/v1/push/unsubscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ endpoint }),
+          });
+        }
+        pushState.subscribed = false;
+        pushState.busy = false;
+        updatePushControlsUI("Web Push disabled on this device");
+        return;
+      }
+
+      if (typeof Notification !== "undefined" && Notification && typeof Notification.requestPermission === "function") {
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") {
+          pushState.busy = false;
+          updatePushControlsUI("Notification permission denied");
+          return;
+        }
+      }
+
+      const sub = await pushState.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(pushState.publicKey),
+      });
+      const subJSON = typeof sub.toJSON === "function" ? sub.toJSON() : sub;
+      const resp = await fetch(restBaseUrl + "/api/v1/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(subJSON),
+      });
+      if (!resp.ok) {
+        throw new Error("HTTP " + resp.status);
+      }
+      pushState.subscribed = true;
+      pushState.busy = false;
+      updatePushControlsUI("Background Web Push active on this device");
+    } catch (err) {
+      pushState.busy = false;
+      updatePushControlsUI("Web Push update failed: " + err.message);
+    }
+  }
+
+  function maybeEmitForegroundFallback(events) {
+    if (!Array.isArray(events) || events.length === 0) {
+      initialEventsSeeded = true;
+      return;
+    }
+    if (!initialEventsSeeded) {
+      for (const ev of events) {
+        seenEventKeys.add((ev.timestamp || "") + "|" + (ev.key || "") + "|" + (ev.type || ""));
+      }
+      initialEventsSeeded = true;
+      return;
+    }
+    const canNotify =
+      !pushState.subscribed &&
+      typeof Notification === "function" &&
+      Notification.permission === "granted";
+
+    for (const ev of events) {
+      const eventKey = (ev.timestamp || "") + "|" + (ev.key || "") + "|" + (ev.type || "");
+      if (seenEventKeys.has(eventKey)) {
+        continue;
+      }
+      seenEventKeys.add(eventKey);
+      if (seenEventKeys.size > 200) {
+        const first = seenEventKeys.values().next().value;
+        seenEventKeys.delete(first);
+      }
+      if (canNotify && (ev.type === "firing" || ev.type === "resolved" || ev.type === "repeat")) {
+        try {
+          new Notification("Linux System Monitor: " + String(ev.type || "alert").toUpperCase(), {
+            body: (ev.key || "system") + " — " + (ev.detail || ev.sample_state || "state changed"),
+            tag: "systemmonitor:" + (ev.key || "alert"),
+            icon: "/icons/icon-192x192.png",
+          });
+        } catch {
+          // Ignore environments where Notification constructor is restricted.
+        }
+      }
+    }
   }
 
   function renderMonitoring(mon) {
@@ -134,6 +500,10 @@
     }
     setText("alerting-enabled", alerting.enabled ? "enabled" : "disabled");
     setText("alerting-pushover-status", alerting.pushover_configured ? "configured" : "not configured");
+    const wpLabel = alerting.web_push_enabled
+      ? "enabled (" + String(alerting.web_push_subscribers || 0) + " subscribed)"
+      : "disabled";
+    setText("alerting-webpush-status", wpLabel);
     setText("alerting-active-count", String(alerting.active_alerts || 0));
     setText(
       "alerting-rate-usage",
@@ -167,9 +537,10 @@
     }
 
     const eventsBody = byId("alert-events-body");
+    const events = Array.isArray(alerting.recent_events) ? alerting.recent_events : [];
+    maybeEmitForegroundFallback(events);
     if (eventsBody) {
       eventsBody.textContent = "";
-      const events = Array.isArray(alerting.recent_events) ? alerting.recent_events : [];
       if (events.length === 0) {
         const tr = document.createElement("tr");
         appendCell(tr, "No recent alert events.");
@@ -180,7 +551,8 @@
           appendCell(tr, ev.timestamp || "--");
           appendCell(tr, ev.key || "--");
           appendCell(tr, ev.type || "--");
-          appendPillCell(tr, ev.delivery_status || "--", ev.delivery_status || "pending");
+          const deliveryLabel = ev.channels ? (ev.delivery_status || "--") + " (" + ev.channels + ")" : (ev.delivery_status || "--");
+          appendPillCell(tr, deliveryLabel, ev.delivery_status || "pending");
           const msg = ev.reason ? (ev.detail ? ev.reason + " — " + ev.detail : ev.reason) : (ev.detail || "-");
           appendCell(tr, msg);
           eventsBody.appendChild(tr);
@@ -190,56 +562,62 @@
   }
 
   function setBar(id, pct) {
+    const el = byId(id);
+    if (!el || !el.style) {
+      return;
+    }
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
-    byId(id).style.width = clamped.toFixed(1) + "%";
+    el.style.width = clamped.toFixed(1) + "%";
   }
 
   function renderStatus(data) {
     const app = data.application || {};
-    byId("app-version").textContent = "v" + (app.version || "--");
-    byId("app-program").textContent = app.program || "--";
-    byId("app-pid").textContent = app.pid != null ? String(app.pid) : "--";
-    byId("app-pid-file").textContent = app.pid_file || "--";
-    byId("app-uptime").textContent = formatDuration(app.uptime_seconds);
-    byId("app-reloads").textContent = String(app.reload_count || 0);
-    byId("app-soft-restarts").textContent = String(app.soft_restart_count || 0);
-    byId("app-listen-addr").textContent = app.listen_address || app.http_address || app.rest_address || "--";
-    byId("app-routes").textContent = "UI: / | REST: /api/v1/*";
+    setText("app-version", "v" + (app.version || "--"));
+    setText("app-program", app.program || "--");
+    setText("app-pid", app.pid != null ? String(app.pid) : "--");
+    setText("app-pid-file", app.pid_file || "--");
+    setText("app-uptime", formatDuration(app.uptime_seconds));
+    setText("app-reloads", String(app.reload_count || 0));
+    setText("app-soft-restarts", String(app.soft_restart_count || 0));
+    setText("app-listen-addr", app.listen_address || app.http_address || app.rest_address || "--");
+    setText("app-routes", "UI: / | REST: /api/v1/*");
 
     const tbody = byId("threads-body");
-    tbody.textContent = "";
-    const threads = Array.isArray(data.threads) ? data.threads : [];
-    for (const worker of threads) {
-      const tr = document.createElement("tr");
+    if (tbody) {
+      tbody.textContent = "";
+      const threads = Array.isArray(data.threads) ? data.threads : [];
+      for (const worker of threads) {
+        const tr = document.createElement("tr");
 
-      const tdId = document.createElement("td");
-      tdId.textContent = worker.id || "--";
-      tr.appendChild(tdId);
+        const tdId = document.createElement("td");
+        tdId.textContent = worker.id || "--";
+        tr.appendChild(tdId);
 
-      const tdName = document.createElement("td");
-      tdName.textContent = worker.name || "--";
-      tr.appendChild(tdName);
+        const tdName = document.createElement("td");
+        tdName.textContent = worker.name || "--";
+        tr.appendChild(tdName);
 
-      const tdMod = document.createElement("td");
-      tdMod.textContent = worker.implemented ? "active" : "future stub";
-      tr.appendChild(tdMod);
+        const tdMod = document.createElement("td");
+        tdMod.textContent = worker.implemented ? "active" : "future stub";
+        tr.appendChild(tdMod);
 
-      const tdState = document.createElement("td");
-      const badge = document.createElement("span");
-      badge.className = stateClass(worker.state);
-      badge.textContent = worker.state || "unknown";
-      tdState.appendChild(badge);
-      tr.appendChild(tdState);
+        const tdState = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = stateClass(worker.state);
+        badge.textContent = worker.state || "unknown";
+        tdState.appendChild(badge);
+        tr.appendChild(tdState);
 
-      const tdRestarts = document.createElement("td");
-      tdRestarts.textContent = String(worker.restarts || 0);
-      tr.appendChild(tdRestarts);
+        const tdRestarts = document.createElement("td");
+        tdRestarts.textContent = String(worker.restarts || 0);
+        tr.appendChild(tdRestarts);
 
-      const tdDetail = document.createElement("td");
-      tdDetail.textContent = worker.last_error || worker.detail || "-";
-      tr.appendChild(tdDetail);
+        const tdDetail = document.createElement("td");
+        tdDetail.textContent = worker.last_error || worker.detail || "-";
+        tr.appendChild(tdDetail);
 
-      tbody.appendChild(tr);
+        tbody.appendChild(tr);
+      }
     }
 
     const sys = data.system || {};
@@ -247,44 +625,52 @@
     const cpu = sys.cpu || {};
     const mem = sys.memory || {};
 
-    byId("sys-hostname").textContent = sys.hostname || "--";
-    byId("sys-cores").textContent = cpu.cores != null ? String(cpu.cores) : "--";
-    byId("sys-load").textContent =
-      [load.load1, load.load5, load.load15].map((v) => (typeof v === "number" ? v.toFixed(2) : "--")).join(" / ");
-    byId("sys-uptime").textContent = formatDuration(sys.uptime_seconds);
+    setText("sys-hostname", sys.hostname || "--");
+    setText("sys-cores", cpu.cores != null ? String(cpu.cores) : "--");
+    setText(
+      "sys-load",
+      [load.load1, load.load5, load.load15].map((v) => (typeof v === "number" ? v.toFixed(2) : "--")).join(" / ")
+    );
+    setText("sys-uptime", formatDuration(sys.uptime_seconds));
 
     const cpuPct = typeof cpu.usage_percent === "number" ? cpu.usage_percent : 0;
-    byId("cpu-summary").textContent = cpuPct.toFixed(1) + "%";
+    setText("cpu-summary", cpuPct.toFixed(1) + "%");
     setBar("cpu-bar", cpuPct);
-    byId("cpu-breakdown").textContent =
+    setText(
+      "cpu-breakdown",
       "user " + (cpu.user_percent || 0).toFixed(1) +
       "% | system " + (cpu.system_percent || 0).toFixed(1) +
-      "% | idle " + (cpu.idle_percent || 0).toFixed(1) + "%";
+      "% | idle " + (cpu.idle_percent || 0).toFixed(1) + "%"
+    );
 
     const memPct = typeof mem.used_percent === "number" ? mem.used_percent : 0;
-    byId("mem-summary").textContent = memPct.toFixed(1) + "%";
+    setText("mem-summary", memPct.toFixed(1) + "%");
     setBar("mem-bar", memPct);
-    byId("mem-breakdown").textContent =
+    setText(
+      "mem-breakdown",
       formatBytes(mem.used_bytes) + " / " + formatBytes(mem.total_bytes) +
-      " (available: " + formatBytes(mem.available_bytes) + ")";
+      " (available: " + formatBytes(mem.available_bytes) + ")"
+    );
 
     const swapPct = typeof mem.swap_used_percent === "number" ? mem.swap_used_percent : 0;
-    byId("swap-summary").textContent = swapPct.toFixed(1) + "%";
+    setText("swap-summary", swapPct.toFixed(1) + "%");
     setBar("swap-bar", swapPct);
-    byId("swap-breakdown").textContent =
-      formatBytes(mem.swap_used_bytes) + " / " + formatBytes(mem.swap_total_bytes);
+    setText(
+      "swap-breakdown",
+      formatBytes(mem.swap_used_bytes) + " / " + formatBytes(mem.swap_total_bytes)
+    );
 
     renderMonitoring(data.monitoring);
     renderAlerting(data.alerting);
 
-    byId("last-updated").textContent = "Last poll: " + (data.timestamp || new Date().toISOString());
+    setText("last-updated", "Last poll: " + (data.timestamp || new Date().toISOString()));
   }
 
   async function start() {
+    initTheme();
     updateClock();
     setInterval(updateClock, 1000);
 
-    let restBaseUrl = "";
     let refreshMs = 2000;
     try {
       const cfgResp = await fetch("/config.json", { cache: "no-store" });
@@ -299,10 +685,17 @@
       refreshMs = Math.max(500, Number(cfg.refreshIntervalMs) || 2000);
     } catch (err) {
       const banner = byId("error-banner");
-      banner.textContent = "Failed to load UI runtime config: " + err.message;
-      banner.classList.remove("hidden");
-      byId("connection-status").className = "pill pill-error";
-      byId("connection-status").textContent = "Config Error";
+      if (banner) {
+        banner.textContent = "Failed to load UI runtime config: " + err.message;
+        if (banner.classList) {
+          banner.classList.remove("hidden");
+        }
+      }
+      const pill = byId("connection-status");
+      if (pill) {
+        pill.className = "pill pill-error";
+        pill.textContent = "Config Error";
+      }
       return;
     }
 
@@ -317,18 +710,29 @@
         }
         const payload = await resp.json();
         renderStatus(payload);
-        banner.classList.add("hidden");
-        pill.className = "pill pill-ok";
-        pill.textContent = "Connected";
+        if (banner && banner.classList) {
+          banner.classList.add("hidden");
+        }
+        if (pill) {
+          pill.className = "pill pill-ok";
+          pill.textContent = "Connected";
+        }
       } catch (err) {
-        banner.textContent = "REST API unreachable (" + statusUrl + "): " + err.message;
-        banner.classList.remove("hidden");
-        pill.className = "pill pill-error";
-        pill.textContent = "Disconnected";
+        if (banner) {
+          banner.textContent = "REST API unreachable (" + statusUrl + "): " + err.message;
+          if (banner.classList) {
+            banner.classList.remove("hidden");
+          }
+        }
+        if (pill) {
+          pill.className = "pill pill-error";
+          pill.textContent = "Disconnected";
+        }
       }
     }
 
     await poll();
+    await initWebPush();
     setInterval(poll, refreshMs);
   }
 

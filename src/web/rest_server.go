@@ -1,13 +1,19 @@
 package web
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/sysinfo"
 )
+
+const maxPushRequestBodyBytes = 16384
 
 // ThreadSnapshot captures the observable lifecycle status of one supervised worker.
 // @brief Represent a point-in-time worker thread state snapshot.
@@ -45,26 +51,33 @@ type AppStatusSnapshot struct {
 	RESTAddress      string  `json:"rest_address"`
 }
 
-// StatusProvider supplies runtime snapshots and CORS policy to the REST server.
+// StatusProvider supplies runtime snapshots, Web Push subscription operations, and CORS policy to the REST server.
 // @brief Decouple REST handlers from the concrete supervisor implementation.
 // @details All methods must be safe for concurrent HTTP handler invocation.
-// @satisfies DES-107 DES-113 DES-126 REQ-069 REQ-088
+// @satisfies DES-107 DES-113 DES-126 REQ-069 REQ-088 REQ-092 REQ-093
 type StatusProvider interface {
 	AppStatus() AppStatusSnapshot
 	Threads() []ThreadSnapshot
 	SystemMetrics() (sysinfo.SystemMetrics, error)
 	MonitoringStatus() monitoring.Snapshot
 	AlertingStatus() alerting.Snapshot
+	WebPushConfig() alerting.WebPushConfigSnapshot
+	SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error)
+	UnsubscribeWebPush(endpoint string) (bool, alerting.WebPushConfigSnapshot, error)
 	CORSOrigin() string
 	Now() time.Time
 }
 
+type unsubscribeRequest struct {
+	Endpoint string `json:"endpoint"`
+}
+
 // NewRESTHandler constructs the Go 1.22 ServeMux REST API handler with CORS middleware.
 // @brief Build the REST API HTTP handler.
-// @details Registers GET /api/v1/health, /api/v1/status, /api/v1/threads, /api/v1/system, /api/v1/monitoring, and /api/v1/alerts with CORS and no-store headers.
-// @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, and alerting snapshots.
+// @details Registers GET /api/v1/{health,status,threads,system,monitoring,alerts,push/config} and POST /api/v1/push/{subscribe,unsubscribe} with CORS and no-store headers.
+// @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, alerting, and Web Push state.
 // @return Configured http.Handler.
-// @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 REQ-069 REQ-088
+// @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 REQ-069 REQ-088 REQ-092 REQ-093
 func NewRESTHandler(provider StatusProvider) http.Handler {
 	mux := http.NewServeMux()
 
@@ -131,6 +144,71 @@ func NewRESTHandler(provider StatusProvider) http.Handler {
 		writeJSON(w, http.StatusOK, resp)
 	})
 
+	mux.HandleFunc("GET /api/v1/push/config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, provider.WebPushConfig())
+	})
+
+	mux.HandleFunc("POST /api/v1/push/subscribe", func(w http.ResponseWriter, r *http.Request) {
+		var sub alerting.WebPushSubscription
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxPushRequestBodyBytes))
+		if err := dec.Decode(&sub); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid JSON subscription payload",
+			})
+			return
+		}
+		if sub.UserAgent == "" {
+			sub.UserAgent = r.UserAgent()
+		}
+		cfg, err := provider.SubscribeWebPush(sub)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, alerting.ErrWebPushDisabled) {
+				status = http.StatusConflict
+			}
+			writeJSON(w, status, map[string]any{
+				"error": alerting.RedactSecretList(err.Error(), sub.Keys.Auth, sub.Keys.P256DH),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "subscribed",
+			"enabled":         cfg.Enabled,
+			"subscriberCount": cfg.SubscriberCount,
+		})
+	})
+
+	handleUnsubscribe := func(w http.ResponseWriter, r *http.Request) {
+		var req unsubscribeRequest
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxPushRequestBodyBytes))
+		if err := dec.Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid JSON unsubscribe payload",
+			})
+			return
+		}
+		if strings.TrimSpace(req.Endpoint) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "subscription endpoint must not be empty",
+			})
+			return
+		}
+		removed, cfg, err := provider.UnsubscribeWebPush(req.Endpoint)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "unsubscribed",
+			"removed":         removed,
+			"subscriberCount": cfg.SubscriberCount,
+		})
+	}
+	mux.HandleFunc("POST /api/v1/push/unsubscribe", handleUnsubscribe)
+	mux.HandleFunc("DELETE /api/v1/push/subscribe", handleUnsubscribe)
+
 	return corsMiddleware(provider, mux)
 }
 
@@ -143,7 +221,7 @@ func corsMiddleware(provider StatusProvider, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodOptions {

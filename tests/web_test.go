@@ -1,7 +1,12 @@
 package tests
 
 import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +20,9 @@ import (
 )
 
 type fakeProvider struct {
-	origin string
+	origin       string
+	webPushStore *alerting.WebPushStore
+	webPushOff   bool
 }
 
 func (f fakeProvider) AppStatus() web.AppStatusSnapshot {
@@ -80,10 +87,16 @@ func (f fakeProvider) MonitoringStatus() monitoring.Snapshot {
 }
 
 func (f fakeProvider) AlertingStatus() alerting.Snapshot {
+	subs := 0
+	if f.webPushStore != nil {
+		subs = f.webPushStore.SubscriberCount()
+	}
 	return alerting.Snapshot{
 		Enabled:                 true,
 		PushoverConfigured:      true,
 		PushoverPriority:        1,
+		WebPushEnabled:          !f.webPushOff,
+		WebPushSubscribers:      subs,
 		FailThreshold:           3,
 		RecoveryThreshold:       2,
 		CooldownSec:             300,
@@ -116,6 +129,33 @@ func (f fakeProvider) AlertingStatus() alerting.Snapshot {
 			},
 		},
 	}
+}
+
+func (f fakeProvider) WebPushConfig() alerting.WebPushConfigSnapshot {
+	snap := alerting.WebPushConfigSnapshot{
+		Enabled: !f.webPushOff,
+		Subject: alerting.DefaultWebPushSubject,
+	}
+	if f.webPushStore != nil {
+		snap.PublicKey = f.webPushStore.PublicKey()
+		snap.SubscriberCount = f.webPushStore.SubscriberCount()
+	}
+	return snap
+}
+
+func (f fakeProvider) SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error) {
+	if f.webPushOff {
+		return f.WebPushConfig(), alerting.ErrWebPushDisabled
+	}
+	if _, err := f.webPushStore.Subscribe(sub); err != nil {
+		return f.WebPushConfig(), err
+	}
+	return f.WebPushConfig(), nil
+}
+
+func (f fakeProvider) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPushConfigSnapshot, error) {
+	removed, err := f.webPushStore.Unsubscribe(endpoint)
+	return removed, f.WebPushConfig(), err
 }
 
 func (f fakeProvider) CORSOrigin() string { return f.origin }
@@ -262,6 +302,201 @@ func TestRESTMonitoringAndAlertingEndpointsAndNoSecretLeak(t *testing.T) {
 			t.Fatalf("GET /config.json must not expose %q: %s", forbidden, cfgRec.Body.String())
 		}
 	}
+}
+
+// @satisfies TST-067 DES-114 DES-130 DES-131 REQ-068 REQ-069 REQ-097 REQ-098 CTN-016
+func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
+	httpHandler := web.NewHTTPHandler(nil)
+
+	// 1) /manifest.webmanifest MIME type and standalone PWA fields.
+	mRec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("GET /manifest.webmanifest returned %d", mRec.Code)
+	}
+	equal(t, mRec.Header().Get("Content-Type"), "application/manifest+json; charset=utf-8")
+	if containsAny(mRec.Body.String(), "http://", "https://") {
+		t.Fatalf("manifest.webmanifest must not contain external URLs")
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(mRec.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("invalid manifest JSON: %v", err)
+	}
+	equal(t, manifest["display"].(string), "standalone")
+
+	// 2) /sw.js Service-Worker-Allowed and Cache-Control headers.
+	swRec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("GET /sw.js returned %d", swRec.Code)
+	}
+	equal(t, swRec.Header().Get("Service-Worker-Allowed"), "/")
+	equal(t, swRec.Header().Get("Cache-Control"), "no-cache")
+	contains(t, swRec.Body.String(), "push", "notificationclick", "showNotification")
+	if containsAny(swRec.Body.String(), "http://", "https://") {
+		t.Fatalf("sw.js must not contain external URLs")
+	}
+
+	// 3) /favicon.ico and all bundled + generated PNG icons.
+	favRec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(favRec, httptest.NewRequest(http.MethodGet, "/favicon.ico", nil))
+	if favRec.Code != http.StatusOK || favRec.Body.Len() < 100 {
+		t.Fatalf("GET /favicon.ico failed: status=%d len=%d", favRec.Code, favRec.Body.Len())
+	}
+
+	for _, iconPath := range []string{
+		"/icons/icon-16x16.png",
+		"/icons/icon-32x32.png",
+		"/icons/icon-57x57.png",
+		"/icons/icon-72x72.png",
+		"/icons/icon-114x114.png",
+		"/icons/icon-144x144.png",
+		"/icons/icon-152x152.png",
+		"/icons/icon-192x192.png",
+		"/icons/icon-256x256.png",
+		"/icons/icon-400x400.png",
+		"/icons/icon-512x512.png",
+		"/icons/apple-touch-icon-180x180.png",
+		"/icons/apple-touch-icon-167x167.png",
+		"/icons/apple-touch-icon-152x152.png",
+		"/icons/icon-maskable-192x192.png",
+		"/icons/icon-maskable-512x512.png",
+	} {
+		rec := httptest.NewRecorder()
+		httpHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, iconPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", iconPath, rec.Code)
+		}
+		img, err := png.Decode(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("GET %s invalid PNG: %v", iconPath, err)
+		}
+		if strings.Contains(iconPath, "apple-touch-icon") || strings.Contains(iconPath, "maskable") {
+			_, _, _, a := img.At(0, 0).RGBA()
+			if a != 0xffff {
+				t.Fatalf("%s corner pixel must be opaque, got alpha=%d", iconPath, a)
+			}
+		}
+	}
+
+	// 4) REST CORS allows GET, POST, DELETE, OPTIONS.
+	store, err := alerting.NewWebPushStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restHandler := web.NewRESTHandler(fakeProvider{origin: "http://127.0.0.1:8080", webPushStore: store})
+	optRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(optRec, httptest.NewRequest(http.MethodOptions, "/api/v1/push/subscribe", nil))
+	if optRec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS /api/v1/push/subscribe returned %d", optRec.Code)
+	}
+	equal(t, optRec.Header().Get("Access-Control-Allow-Methods"), "GET, POST, DELETE, OPTIONS")
+}
+
+// @satisfies TST-068 CTN-020 REQ-088 REQ-092 REQ-093
+func TestRESTWebPushEndpointsValidationAndNoSecretLeak(t *testing.T) {
+	store, err := alerting.NewWebPushStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := fakeProvider{origin: "http://127.0.0.1:8080", webPushStore: store}
+	restHandler := web.NewRESTHandler(prov)
+
+	// GET /api/v1/push/config returns public VAPID key and zero secrets.
+	cfgRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(cfgRec, httptest.NewRequest(http.MethodGet, "/api/v1/push/config", nil))
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/push/config returned %d", cfgRec.Code)
+	}
+	var pushCfg alerting.WebPushConfigSnapshot
+	if err := json.Unmarshal(cfgRec.Body.Bytes(), &pushCfg); err != nil {
+		t.Fatal(err)
+	}
+	if !pushCfg.Enabled || pushCfg.PublicKey == "" || pushCfg.SubscriberCount != 0 {
+		t.Fatalf("unexpected push config: %+v", pushCfg)
+	}
+	pubBytes, err := base64.RawURLEncoding.DecodeString(pushCfg.PublicKey)
+	if err != nil || len(pubBytes) != 65 || pubBytes[0] != 0x04 {
+		t.Fatalf("publicKey must be 65-byte uncompressed base64url P-256 key, got len=%d err=%v", len(pubBytes), err)
+	}
+	for _, secret := range store.Secrets() {
+		if strings.Contains(cfgRec.Body.String(), secret) {
+			t.Fatalf("VAPID private secret leaked in /api/v1/push/config")
+		}
+	}
+
+	// Reject malformed subscribe payloads.
+	for _, badBody := range []string{
+		`not-json`,
+		`{"endpoint":"","keys":{"p256dh":"abc","auth":"def"}}`,
+		`{"endpoint":"ftp://invalid.example/push","keys":{"p256dh":"abc","auth":"def"}}`,
+		`{"endpoint":"https://push.example/sub1","keys":{"p256dh":"badkey","auth":"badauth"}}`,
+	} {
+		rec := httptest.NewRecorder()
+		restHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/push/subscribe", strings.NewReader(badBody)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for bad subscribe payload %s, got %d", badBody, rec.Code)
+		}
+	}
+
+	// Subscribe with a valid P-256 keypair and 16-byte auth secret.
+	subPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authRaw := make([]byte, 16)
+	_, _ = rand.Read(authRaw)
+	p256dh := base64.RawURLEncoding.EncodeToString(subPriv.PublicKey().Bytes())
+	auth := base64.RawURLEncoding.EncodeToString(authRaw)
+	subPayload := map[string]any{
+		"endpoint": "https://push.example.invalid/device-1",
+		"keys": map[string]string{
+			"p256dh": p256dh,
+			"auth":   auth,
+		},
+	}
+	bodyBytes, _ := json.Marshal(subPayload)
+
+	subRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(subRec, httptest.NewRequest(http.MethodPost, "/api/v1/push/subscribe", bytes.NewReader(bodyBytes)))
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/push/subscribe returned %d: %s", subRec.Code, subRec.Body.String())
+	}
+	contains(t, subRec.Body.String(), `"status":"subscribed"`, `"subscriberCount":1`)
+
+	// Duplicate subscribe deduplicates cleanly.
+	dupRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(dupRec, httptest.NewRequest(http.MethodPost, "/api/v1/push/subscribe", bytes.NewReader(bodyBytes)))
+	if dupRec.Code != http.StatusOK {
+		t.Fatalf("duplicate subscribe returned %d", dupRec.Code)
+	}
+	contains(t, dupRec.Body.String(), `"subscriberCount":1`)
+
+	// /api/v1/status and /api/v1/alerts expose web_push_enabled and web_push_subscribers with zero secret leak.
+	for _, ep := range []string{"/api/v1/status", "/api/v1/alerts", "/api/v1/push/config"} {
+		rec := httptest.NewRecorder()
+		restHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", ep, rec.Code)
+		}
+		text := rec.Body.String()
+		for _, secret := range append(store.Secrets(), p256dh, auth) {
+			if secret != "" && strings.Contains(text, secret) {
+				t.Fatalf("secret leaked in %s response", ep)
+			}
+		}
+		if ep != "/api/v1/push/config" {
+			contains(t, text, `"web_push_enabled":true`, `"web_push_subscribers":1`)
+		}
+	}
+
+	// Unsubscribe removes the endpoint cleanly.
+	unsubRec := httptest.NewRecorder()
+	restHandler.ServeHTTP(unsubRec, httptest.NewRequest(http.MethodPost, "/api/v1/push/unsubscribe", strings.NewReader(`{"endpoint":"https://push.example.invalid/device-1"}`)))
+	if unsubRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/push/unsubscribe returned %d: %s", unsubRec.Code, unsubRec.Body.String())
+	}
+	contains(t, unsubRec.Body.String(), `"status":"unsubscribed"`, `"removed":true`, `"subscriberCount":0`)
 }
 
 func containsAny(s string, subs ...string) bool {

@@ -8,10 +8,10 @@
 | `PROC:go-manage` | Process | `PROC:main` | Install both programs or locate installed executables on Linux | External Go toolchain | `src/cli/management.go` |
 | `PROC:systemctl` | Process | `PROC:main` | Report systemd running state and best-effort failed unit names on Linux | External `systemctl` executable | `src/monitoring/systemctl.go` |
 | `THR:main#tcp-entrypoint` | Thread (goroutine) | `PROC:main` | Accept all incoming TCP/HTTP traffic on the single configured listener (`http_server:host:port`) and dispatch requests via internal channels to `http-server` or `rest-server` | `startEntryPointWithListener`, `dispatchRequest` | `src/service/supervisor.go` |
-| `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded web interface and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
-| `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) including monitoring and alerting observability | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
+| `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded PWA (`index.html`, `app.js`, `style.css`, `sw.js`, `manifest.webmanifest`, icons) and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
+| `THR:main#rest-server` | Thread (goroutine) | `PROC:main` | Consume dispatched `/api` and `/api/*` jobs from its internal channel and serve versioned REST API endpoints (`/api/v1/*`) including monitoring, alerting, and Web Push subscription management | `startDispatchWorker`, `web.NewRESTHandler` | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/sysinfo/metrics.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go`, `src/alerting/webpush.go` |
 | `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Execute modular periodic monitoring probes (starting with `systemctl`), maintain mutex-protected snapshots, and publish samples non-blockingly to alerting | `startMonitoringWorker`, `monitoring.Runner.Run` | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/monitoring/systemctl.go` |
-| `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute Pushover HTTPS delivery exclusively | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go` |
+| `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute parallel Pushover and Web Push HTTPS delivery | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go`, `src/alerting/webpush.go` |
 
 ## Execution Units
 
@@ -46,6 +46,7 @@
         - `effective(...)`: `Resolve stored overrides against schema defaults` [`src/cli/config.go`]
         - `ResolveCORSOrigin(...)`: `Derive default CORS origin from shared bind host and port when unset` [`src/service/config.go`]
         - `ResolvePIDFile(...)`: `Derive default PID path from XDG_RUNTIME_DIR or home fallback when unset` [`src/service/config.go`]
+        - `ResolveWebPushStateFile(...)`: `Derive default Web Push state file path under $HOME/.local/state/systemmonitor/webpush.json when unset` [`src/service/config.go`]
         - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, syslog facility, monitoring, and alerting bounds` [`src/service/config.go`]
           - `ParseFacility(...)`: `Validate canonical syslog facility name` [`src/service/syslog.go`]
       - `NewSupervisor(...)`: `Construct the supervisor with four active worker slots, procfs collector, monitoring runner, alerting engine, and bounded sample channel` [`src/service/supervisor.go`]
@@ -54,7 +55,9 @@
         - `NewSystemctlModule(...)`: `Construct the systemctl system-state monitoring module` [`src/monitoring/systemctl.go`]
         - `NewRunner(...)`: `Construct the scheduled monitoring probe runner writing to the bounded sample channel` [`src/monitoring/monitoring.go`]
         - `NewPushoverClient(...)`: `Construct the Pushover v1 HTTPS delivery client` [`src/alerting/pushover.go`]
-        - `NewEngine(...)`: `Construct the hysteresis and anti-flood alerting engine` [`src/alerting/engine.go`]
+        - `NewWebPushClient(...)`: `Construct the pure-stdlib RFC 8291/8292 Web Push delivery client` [`src/alerting/webpush.go`]
+        - `NewEngine(...)`: `Construct the hysteresis and anti-flood alerting engine and initialize the WebPushStore when enabled` [`src/alerting/engine.go`]
+          - `NewWebPushStore(...)`: `Load existing VAPID keys and subscriptions or generate and persist a P-256 keypair with 0600 permissions` [`src/alerting/webpush.go`]
       - `Run(...)`: `Validate config, open syslog, acquire PID lock, start shared listener and workers, and dispatch OS signals` [`src/service/supervisor.go`]
         - `Validate(...)`: `Re-verify runtime service configuration invariants` [`src/service/config.go`]
         - `NewLogger(...)`: `Open Linux syslog writer or fall back to structured stderr logging` [`src/service/syslog.go`]
@@ -201,14 +204,14 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 - `startDispatchWorker(...)` (goroutine closure): `Consume HTTP UI dispatch jobs from internal channel until context cancellation` [`src/service/supervisor.go`]
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
   - `executeDispatchJob(...)`: `Execute HTTP handler for one job and close job.done in defer even on panic` [`src/service/supervisor.go`]
-    - `NewHTTPHandler(...)` (`GET /config.json` handler): `Return dynamic runtime UI configuration without caching` [`src/web/http_server.go`]
+    - `NewHTTPHandler(...)` (`GET /config.json`, `/manifest.webmanifest`, `/sw.js`, and static asset handlers): `Serve dynamic runtime UI config, PWA manifest MIME type, Service-Worker-Allowed script, and embedded static files` [`src/web/http_server.go`]
       - `httpRuntimeConfig(...)`: `Return empty same-origin restBaseUrl and polling interval for /config.json` [`src/service/supervisor.go`]
       - `writeJSON(...)`: `Serialize JSON response with UTF-8 content type and Cache-Control: no-store` [`src/web/http_server.go`]
   - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on normal shutdown` [`src/service/supervisor.go`]
   - `recoverWorkerPanic(...)`: `Catch panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Go `net/http` `http.FileServer`, embedded static assets (`src/web/assets/index.html`, `src/web/assets/app.js`, `src/web/assets/style.css` compiled via `embed.FS`), and Go runtime channel scheduler.
+**External boundaries** — Go `net/http` `http.FileServer`, embedded static assets (`src/web/assets/index.html`, `src/web/assets/app.js`, `src/web/assets/style.css`, `src/web/assets/sw.js`, `src/web/assets/manifest.webmanifest`, `src/web/assets/favicon.ico`, `src/web/assets/icons/*` compiled via `embed.FS`), and Go runtime channel scheduler.
 
 ### THR:main#rest-server
 
@@ -224,7 +227,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
     - `corsMiddleware(...)`: `Attach CORS and no-store headers and short-circuit OPTIONS preflight requests` [`src/web/rest_server.go`]
       - `CORSOrigin(...)`: `Resolve active Access-Control-Allow-Origin from config or bound shared address` [`src/service/supervisor.go`]
         - `ResolveCORSOrigin(...)`: `Derive fallback HTTP origin when explicit origin is empty` [`src/service/config.go`]
-      - `NewRESTHandler(...)` (`GET /api/v1/health`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`, `/api/v1/status` handlers): `Build JSON payloads from StatusProvider snapshots` [`src/web/rest_server.go`]
+      - `NewRESTHandler(...)` (`GET /api/v1/{health,threads,system,monitoring,alerts,status,push/config}`, `POST /api/v1/push/{subscribe,unsubscribe}`, `DELETE /api/v1/push/subscribe` handlers): `Build JSON payloads from StatusProvider snapshots and handle Web Push subscription lifecycle` [`src/web/rest_server.go`]
         - `AppStatus(...)`: `Return process metadata, PID, uptime, reload/restart counters, and shared listening address` [`src/service/supervisor.go`]
           - `PID(...)`: `Read locked PID value` [`src/service/pidfile.go`]
           - `Path(...)`: `Read locked PID file path` [`src/service/pidfile.go`]
@@ -233,8 +236,18 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
           - `Snapshot(...)`: `Copy per-module probe state, counters, and drop totals under read lock` [`src/monitoring/monitoring.go`]
             - `cloneSample(...)`: `Clone sample slices safely` [`src/monitoring/monitoring.go`]
         - `AlertingStatus(...)`: `Return credential-free alerting state and recent event snapshot` [`src/service/supervisor.go`]
-          - `Snapshot(...)`: `Prune hourly window and copy alert key states, pushover_configured flag, and recent events` [`src/alerting/engine.go`]
+          - `Snapshot(...)`: `Prune hourly window and copy alert key states, pushover_configured, web_push_enabled, web_push_subscribers, and recent events` [`src/alerting/engine.go`]
             - `pruneSentLocked(...)`: `Drop delivery timestamps older than one hour` [`src/alerting/engine.go`]
+        - `WebPushConfig(...)`: `Return secret-free Web Push enabled flag, public VAPID key, subject, and subscriber count` [`src/service/supervisor.go`]
+          - `WebPushConfig(...)`: `Read public VAPID key and subscriber count from alerting engine` [`src/alerting/engine.go`]
+        - `SubscribeWebPush(...)`: `Validate and persist a browser Web Push subscription via alerting engine` [`src/service/supervisor.go`]
+          - `SubscribeWebPush(...)`: `Delegate validated subscription registration to WebPushStore` [`src/alerting/engine.go`]
+            - `Subscribe(...)`: `Validate endpoint/p256dh/auth, deduplicate by endpoint, and persist webpush.json atomically with 0600 permissions` [`src/alerting/webpush.go`]
+              - `ValidateWebPushSubscription(...)`: `Verify endpoint URL and P-256/auth cryptographic key lengths` [`src/alerting/webpush.go`]
+              - `persistLocked(...)`: `Write webpush.json via temp file, chmod 0600, fsync, and atomic rename` [`src/alerting/webpush.go`]
+        - `UnsubscribeWebPush(...)`: `Remove a browser Web Push subscription by endpoint via alerting engine` [`src/service/supervisor.go`]
+          - `UnsubscribeWebPush(...)`: `Delegate endpoint removal to WebPushStore` [`src/alerting/engine.go`]
+            - `Unsubscribe(...)`: `Delete matching subscription and persist atomically` [`src/alerting/webpush.go`]
         - `SystemMetrics(...)`: `Collect live Linux host metrics from procfs` [`src/service/supervisor.go`]
           - `Collect(...)`: `Read loadavg, stat, meminfo, and uptime and compute differential CPU usage` [`src/sysinfo/metrics.go`]
             - `readLoadAvg(...)`: `Parse 1m, 5m, and 15m load averages from /proc/loadavg` [`src/sysinfo/metrics.go`]
@@ -283,7 +296,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **Entrypoint** — Worker goroutine spawned by `Supervisor.startAlertingWorker` executing `alerting.Engine.Run`.
 
-**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps, and exclusive Pushover v1 HTTPS notification delivery with credential redaction. Reloads settings live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
+**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps, and parallel Pushover v1 + RFC 8291/8292 Web Push notification delivery with fault isolation, automatic HTTP `404`/`410` subscription pruning, and full secret redaction. Reloads settings (including Web Push state) live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
 
 **Internal Call-Trace Tree**
 
@@ -294,20 +307,27 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
   - `Run(...)`: `Consume monitoring samples from sampleCh until context cancellation` [`src/alerting/engine.go`]
     - `ProcessSample(...)`: `Evaluate hysteresis and anti-flood transitions and plan notification dispatch` [`src/alerting/engine.go`]
       - `ensureKeyLocked(...)`: `Locate or initialize per-key alert state` [`src/alerting/engine.go`]
-      - `planNotificationLocked(...)`: `Enforce cooldown, Pushover credential presence, and hourly rate cap` [`src/alerting/engine.go`]
+      - `planNotificationLocked(...)`: `Enforce cooldown, Pushover/Web Push channel readiness, and hourly rate cap` [`src/alerting/engine.go`]
         - `PushoverConfigured(...)`: `Check whether both Pushover credentials are non-empty` [`src/alerting/engine.go`]
+        - `Subscriptions(...)`: `Copy active Web Push subscriptions under store read lock` [`src/alerting/webpush.go`]
         - `pruneSentLocked(...)`: `Prune sliding one-hour notification timestamp window` [`src/alerting/engine.go`]
         - `recordEventLocked(...)`: `Record skipped or suppressed event in bounded ring buffer` [`src/alerting/engine.go`]
-        - `formatMessage(...)`: `Build credential-free Pushover title and message body` [`src/alerting/engine.go`]
-      - `deliverNotification(...)`: `Execute outbound Pushover HTTP call outside lock and record redacted outcome` [`src/alerting/engine.go`]
+        - `formatMessage(...)`: `Build credential-free alert title and message body` [`src/alerting/engine.go`]
+      - `deliverNotification(...)`: `Execute parallel Pushover and Web Push HTTPS delivery via sync.WaitGroup outside lock, prune expired endpoints, and record redacted outcome` [`src/alerting/engine.go`]
         - `Send(...)`: `POST form-encoded Pushover v1 payload (adding retry=60 and expire=1800 for priority 2)` [`src/alerting/pushover.go`]
           - `RedactSecrets(...)`: `Scrub token and user values from any error string` [`src/alerting/pushover.go`]
-        - `RedactSecrets(...)`: `Ensure recorded failure reasons and logs contain zero secrets` [`src/alerting/pushover.go`]
+        - `Send(...)`: `Sign RFC 8292 ES256 VAPID JWT, encrypt RFC 8291/8188 aes128gcm payload, and POST to browser push service` [`src/alerting/webpush.go`]
+          - `BuildVAPIDAuthHeader(...)`: `Construct ES256-signed vapid Authorization header` [`src/alerting/webpush.go`]
+          - `EncryptWebPushPayload(...)`: `Encrypt JSON notification payload using P-256 ECDH, HKDF-SHA-256, and AES-128-GCM` [`src/alerting/webpush.go`]
+            - `deriveAES128GCMKeys(...)`: `Derive CEK and GCM nonce per RFC 8291` [`src/alerting/webpush.go`]
+          - `RedactSecretList(...)`: `Scrub VAPID private key and subscription secrets from any error string` [`src/alerting/pushover.go`]
+        - `RemoveEndpoints(...)`: `Batch-prune expired HTTP 404/410 subscriptions atomically` [`src/alerting/webpush.go`]
+        - `RedactSecretList(...)`: `Ensure recorded failure reasons and logs contain zero secrets` [`src/alerting/pushover.go`]
         - `recordEventLocked(...)`: `Record sent or failed delivery event in bounded ring buffer` [`src/alerting/engine.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on shutdown` [`src/service/supervisor.go`]
   - `recoverWorkerPanic(...)`: `Catch worker panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Pushover v1 HTTPS API (`https://api.pushover.net/1/messages.json`), Go `net/http` client, OS hostname lookup, Go runtime goroutine scheduler, and bounded Go channel `Supervisor.sampleCh`.
+**External boundaries** — Pushover v1 HTTPS API (`https://api.pushover.net/1/messages.json`), browser Push Service HTTPS endpoints (Apple, FCM, Mozilla), local `webpush.json` state file, Go `net/http` client, OS hostname lookup, Go runtime goroutine scheduler, and bounded Go channel `Supervisor.sampleCh`.
 
 ## Communication Edges
 
@@ -326,10 +346,12 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | PROC:go-manage -> PROC:main | Captured stdout and exit status | `go env` | JSON with GOBIN and GOPATH | `src/cli/management.go` |
 | PROC:main -> filesystem | Build metadata read and removal | GOBIN or first GOPATH bin directory | Verified installed binaries | `src/cli/management.go` |
 | PROC:main <-> THR:main#tcp-entrypoint, THR:main#http-server, THR:main#rest-server, THR:main#monitoring, THR:main#alerting | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup` | Entry-point listener lifecycle, worker lifecycle control, runtime config snapshots, and thread state updates | `src/service/supervisor.go` |
-| Browser / HTTP / REST client <-> THR:main#tcp-entrypoint | HTTP GET / OPTIONS over single TCP listener | Configured `http_server:host:port` (default `127.0.0.1:8080`) serving UI (`/`, `/config.json`, static assets) and REST (`/api`, `/api/v1/*`) | Embedded HTML/CSS/JS assets, `no-store` JSON payloads with CORS headers, or HTTP 503 on worker unavailability | `src/service/supervisor.go`, `src/web/http_server.go`, `src/web/rest_server.go` |
-| THR:main#tcp-entrypoint <-> THR:main#http-server | In-process Go channels (`slot.jobs`, `job.done`) | Non-`/api` HTTP routes (`/`, `/config.json`, `/app.js`, `/style.css`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/http_server.go` |
-| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go` |
+| Browser / HTTP / REST client <-> THR:main#tcp-entrypoint | HTTP GET / POST / DELETE / OPTIONS over single TCP listener | Configured `http_server:host:port` (default `127.0.0.1:8080`) serving PWA UI (`/`, `/config.json`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`) and REST (`/api`, `/api/v1/*`) | Embedded HTML/CSS/JS/PWA/icon assets, `no-store` JSON payloads with CORS headers (`GET, POST, DELETE, OPTIONS`), or HTTP 503 on worker unavailability | `src/service/supervisor.go`, `src/web/http_server.go`, `src/web/rest_server.go` |
+| THR:main#tcp-entrypoint <-> THR:main#http-server | In-process Go channels (`slot.jobs`, `job.done`) | Non-`/api` HTTP routes (`/`, `/config.json`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`, `/app.js`, `/style.css`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/http_server.go` |
+| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`, `/api/v1/push/config`, `/api/v1/push/subscribe`, `/api/v1/push/unsubscribe`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go` |
 | THR:main#rest-server -> Linux procfs | Read-only file I/O | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Host load averages, differential CPU percentages, RAM/swap bytes, and uptime seconds | `src/sysinfo/metrics.go`, `src/service/supervisor.go` |
 | THR:main#monitoring -> PROC:systemctl | Bounded child process (`os/exec.CommandContext`) | `systemctl is-system-running` and best-effort `systemctl --failed --no-legend --plain --no-pager` | Normalized canonical systemd state (`running`, `degraded`, etc.) and optional failed unit names | `src/monitoring/systemctl.go` |
 | THR:main#monitoring -> THR:main#alerting | Bounded non-blocking in-process Go channel | `Supervisor.sampleCh` (capacity 64) | Cloned `monitoring.Sample` observations (`module`, `key`, `healthy`, `state`, `failed_units`, `error`, `checked_at`) | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
-| THR:main#alerting -> Pushover API | Exclusive HTTPS POST (`application/x-www-form-urlencoded`) | `https://api.pushover.net/1/messages.json` (injectable in Go tests only) | `token`, `user`, `title`, `message`, `priority`, `timestamp` (plus `retry=60`, `expire=1800` when `priority == 2`) | `src/alerting/pushover.go`, `src/alerting/engine.go` |
+| PROC:main / THR:main#rest-server / THR:main#alerting -> filesystem | Atomic read/write (`0700` dir, `0600` file, fsync, rename) | Configured `alerting:web-push-state-file` or `$HOME/.local/state/systemmonitor/webpush.json` | JSON storing P-256 VAPID keypair and deduplicated browser Web Push subscriptions | `src/alerting/webpush.go`, `src/alerting/engine.go`, `src/service/config.go` |
+| THR:main#alerting -> Pushover API | Parallel HTTPS POST (`application/x-www-form-urlencoded`) | `https://api.pushover.net/1/messages.json` (injectable in Go tests only) | `token`, `user`, `title`, `message`, `priority`, `timestamp` (plus `retry=60`, `expire=1800` when `priority == 2`) | `src/alerting/pushover.go`, `src/alerting/engine.go` |
+| THR:main#alerting -> Browser Push Services | Parallel HTTPS POST (`Content-Encoding: aes128gcm`, RFC 8292 `vapid` Authorization) | Registered browser subscription endpoints | RFC 8291/8188 encrypted JSON notification payload (`title`, `body`, `tag`, `event_type`, `key`, `state`, `timestamp`, `url`) | `src/alerting/webpush.go`, `src/alerting/engine.go` |

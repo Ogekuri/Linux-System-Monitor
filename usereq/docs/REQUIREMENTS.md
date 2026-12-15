@@ -70,9 +70,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-010**: MUST provide a systemd user service mode (`--serve`) orchestrating four supervised threads for HTTP UI, REST API, monitoring, and alerting.
 - **PRJ-011**: MUST provide executable Bash scripts `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` to install, enable, start, disable, and remove the `systemmonitor.service` user unit.
 - **PRJ-012**: MUST expose a local REST API reporting service status, managed thread states, current time, and Linux CPU and memory metrics.
-- **PRJ-013**: MUST expose an embedded JavaScript web application served over HTTP that polls the REST API and renders application, thread, and system status.
+- **PRJ-013**: MUST expose a responsive embedded JavaScript PWA over HTTP with light and dark themes, iOS Home Screen icons, and Web Push notification controls.
 - **PRJ-014**: MUST provide a modular monitoring framework inside the supervised `monitoring` worker with a pluggable `systemctl` system-state monitoring module.
-- **PRJ-015**: MUST provide an alerting engine inside the supervised `alerting` worker with hysteresis, anti-flood controls, and exclusive Pushover notification delivery.
+- **PRJ-015**: MUST provide an alerting engine inside the supervised `alerting` worker with hysteresis, anti-flood controls, and parallel Pushover and Web Push notification delivery.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -92,9 +92,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-015**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/systemctl_install.sh` or `scripts/systemctl_uninstall.sh`.
 - **CTN-016**: MUST NOT require external network or CDN resources to load or operate the embedded HTTP web application.
 - **CTN-017**: MUST bind the single shared TCP/IP entry-point listener to `127.0.0.1` by default for safe local-only operation.
-- **CTN-018**: MUST implement the monitoring framework, `systemctl` module, alerting engine, and Pushover client using only Go standard library packages without third-party dependencies.
+- **CTN-018**: MUST implement the monitoring framework, `systemctl` module, alerting engine, Pushover client, and Web Push stack using only Go standard library packages without third-party dependencies.
 - **CTN-019**: MUST enforce strict separation forbidding `src/monitoring/` from importing `src/alerting/` or sending Pushover notifications directly.
-- **CTN-020**: MUST NOT expose `pushover-token` or `pushover-user` values in REST API responses, `/config.json`, embedded Web UI assets, or syslog and stderr logs.
+- **CTN-020**: MUST NOT expose `pushover-token`, `pushover-user`, VAPID private keys, or Web Push subscription `auth` and `p256dh` secrets in REST responses, `/config.json`, assets, or logs.
 - **CTN-021**: MUST hardcode the production Pushover API URL to `https://api.pushover.net/1/messages.json` without exposing a user configuration parameter, while allowing test-only Go option injection.
 
 ## 3. Requirements
@@ -250,7 +250,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-111**: MUST connect to Linux syslog via `log/syslog` using the configured facility and tag, falling back gracefully to structured stderr logging when disabled or unreachable.
 - **DES-112**: MUST manage the four service worker goroutines (`http-server`, `rest-server`, `monitoring`, `alerting`) with a mutex-protected state registry, `context.Context` cancellation, `sync.WaitGroup`, restart counters, and panic recovery.
 - **DES-113**: MUST route REST API requests through Go 1.22+ `http.ServeMux` method/path patterns with CORS headers, `OPTIONS` preflight support, and `Cache-Control: no-store`.
-- **DES-114**: MUST embed `index.html`, `app.js`, and `style.css` into the binary via `//go:embed` under `src/web/assets/` and serve runtime configuration from `GET /config.json`.
+- **DES-114**: MUST embed `index.html`, `app.js`, `style.css`, `sw.js`, `manifest.webmanifest`, `favicon.ico`, and `icons/` via `//go:embed` under `src/web/assets/` and serve `GET /config.json`.
 - **DES-115**: MUST implement `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` as executable Bash scripts with `set -euo pipefail`, `# VERSION:` matching `src/cli/core.go`, and `# AUTHORS: Ogekuri`, passing `bash -n` and `shellcheck`.
 - **DES-116**: MUST configure the installed systemd user unit at `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/systemmonitor.service` atomically with `Type=simple`, `ExecStart`, `ExecReload` (`SIGHUP`), `KillMode=process`, `KillSignal=SIGTERM`, `TimeoutStopSec=20`, `Restart=on-failure`, `RestartForceExitStatus=75`, `RestartSec=3`, and `WantedBy=default.target`.
 - **DES-117**: MUST set `SyslogIdentifier=systemmonitor`, `StandardOutput=journal`, `StandardError=journal`, and `NoNewPrivileges=true` in the installed systemd user unit.
@@ -258,11 +258,17 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-119**: MUST bind one TCP listener on `http_server:host:port` and dispatch `/api` and `/api/*` to supervised `rest-server` and other paths to `http-server` via internal channels, returning HTTP 503 if unavailable.
 - **DES-120**: MUST isolate the modular monitoring framework and pluggable `systemctl` module under `src/monitoring/` behind a `Module` interface with registry, runner, and injectable command execution.
 - **DES-121**: MUST isolate each monitoring module probe with a bounded per-probe timeout, panic recovery, mutex-protected snapshot storage, and bounded non-blocking delivery to alerting.
-- **DES-122**: MUST isolate the alerting state machine, hysteresis and anti-flood evaluator, bounded recent-event ring buffer, and exclusive Pushover client under `src/alerting/`.
+- **DES-122**: MUST isolate the alerting state machine, hysteresis and anti-flood evaluator, recent-event ring buffer, Pushover client, and Web Push store and client under `src/alerting/`.
 - **DES-123**: MUST design the Pushover client in `src/alerting/` with injectable endpoint URL and `http.Client`, bounded timeout, and credential redaction in all returned errors.
 - **DES-124**: MUST wire active `monitoring` and `alerting` worker loops (`Implemented: true`, `StateRunning`) in `src/service/` with injectable `CommandRunner`, Pushover endpoint, HTTP client, and clock options.
 - **DES-125**: MUST connect `THR:main#monitoring` to `THR:main#alerting` through a bounded in-process Go channel so monitoring drops excess samples without blocking when alerting lags.
 - **DES-126**: MUST extend `src/web/rest_server.go` and embedded `src/web/assets/` additively to expose monitoring and alerting observability without breaking existing JSON keys or DOM identifiers.
+- **DES-127**: MUST implement `WebPushStore` in `src/alerting/webpush.go` to auto-generate P-256 VAPID keys, deduplicate subscriptions, and persist state atomically with `0600` file permissions.
+- **DES-128**: MUST implement `WebPushClient` in `src/alerting/webpush.go` using Go standard library crypto for RFC 8292 ES256 VAPID JWT headers and RFC 8291/8188 `aes128gcm` payload encryption.
+- **DES-129**: MUST dispatch Pushover and Web Push notifications concurrently inside `THR:main#alerting` via `sync.WaitGroup` with isolated per-channel error capture and credential redaction.
+- **DES-130**: MUST serve `/manifest.webmanifest` as `application/manifest+json; charset=utf-8` and `/sw.js` with `Service-Worker-Allowed: /` and `Cache-Control: no-cache` headers from `src/web/http_server.go`.
+- **DES-131**: MUST bundle transparent PNG and ICO icons alongside opaque `#f4f8fb`-padded iOS `apple-touch-icon` and maskable PWA icons under `src/web/assets/` derived from `icon-400x400.png`.
+- **DES-132**: MUST style `src/web/assets/style.css` using CSS custom properties aligned to the icon palette (`#03142a`, `#7c9bb0`, `#c6d8e4`), responsive media breakpoints, safe-area insets, and 44px minimum tap targets.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -358,10 +364,10 @@ Options:
 - **REQ-065**: MUST perform an in-process soft restart on `SIGUSR1` by gracefully stopping all four workers within `shutdown-timeout-sec`, reloading valid configuration, and restarting all workers under the same PID.
 - **REQ-066**: MUST perform a graceful shutdown of all four workers within `shutdown-timeout-sec` on `SIGTERM` or `SIGINT`, removing the PID file and exiting `0`; a second `SIGTERM` aborts immediately.
 - **REQ-067**: MUST perform a hard restart on `SIGUSR2` by logging to syslog, immediately closing listeners without draining, removing the PID file, and exiting with code `75`.
-- **REQ-068**: MUST serve embedded web assets at `/` and runtime configuration JSON (`restBaseUrl` set to empty string `""` for same-origin `/api/v1/status` polling, `refreshIntervalMs`) at `GET /config.json` via `http-server` through the shared entry point.
-- **REQ-069**: MUST expose REST JSON endpoints `GET /api/v1/health`, `GET /api/v1/status`, `GET /api/v1/threads`, and `GET /api/v1/system` via the separate `rest-server` worker through the shared entry point with configured CORS headers.
+- **REQ-068**: MUST serve embedded assets at `/`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`, and runtime config (`restBaseUrl: ""`, `refreshIntervalMs`) at `/config.json` via `http-server` through the shared listener.
+- **REQ-069**: MUST expose REST endpoints `/api/v1/{health,status,threads,system,monitoring,alerts}` and `/api/v1/push/{config,subscribe,unsubscribe}` via `rest-server` through the shared listener with `GET, POST, DELETE, OPTIONS` CORS headers.
 - **REQ-070**: MUST collect Linux CPU load averages, differential CPU usage percentages, memory and swap statistics, uptime, hostname, and CPU count from `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime`.
-- **REQ-071**: MUST render in the embedded web application the current application status, all four worker thread states, current date and time, and CPU and memory metrics polled from `/api/v1/status`.
+- **REQ-071**: MUST render in the embedded web application the current application status, all four worker thread states, current date and time, CPU and memory metrics, and responsive theme and notification controls.
 - **REQ-072**: MUST install, reload, enable, and start `systemmonitor.service` via `systemctl --user` when `scripts/systemctl_install.sh` executes.
 - **REQ-073**: MUST idempotently stop, disable, and remove `systemmonitor.service` and reload `systemctl --user` when `scripts/systemctl_uninstall.sh` executes while preserving user configuration and Go binaries.
 - **REQ-074**: MUST define canonical section `monitoring` with `poll-interval-sec` (Integer `1..3600`, default `15`) and `systemctl-enabled` (Selection `yes`/`no`, default `yes`).
@@ -375,10 +381,20 @@ Options:
 - **REQ-082**: MUST transition a `firing` alert key to `resolved` only after `recovery-threshold` consecutive `running` samples, resetting the recovery counter on any unhealthy sample without duplicate firing alerts.
 - **REQ-083**: MUST suppress duplicate steady-state notifications, enforce per-key `cooldown-sec` flap suppression, and emit optional ongoing reminders every `repeat-interval-sec` (`0` disables repeats).
 - **REQ-084**: MUST enforce a global sliding-window notification rate cap of `max-notifications-per-hour` and emit recovery notifications only when a corresponding firing notification was previously sent.
-- **REQ-085**: MUST deliver Pushover v1 HTTPS form-encoded POST notifications exclusively from `THR:main#alerting` with `token`, `user`, `title`, `message`, `priority`, and `timestamp`, adding `retry=60` and `expire=1800` when `priority` equals `2`.
-- **REQ-086**: MUST skip Pushover delivery with a warning log and recorded `skipped` status when `pushover-token` or `pushover-user` is empty, and record sanitized errors without crashing on delivery failures.
+- **REQ-085**: MUST deliver Pushover v1 HTTPS POST notifications and Web Push notifications in parallel from `THR:main#alerting` with per-channel fault isolation, adding `retry=60` and `expire=1800` for Pushover priority `2`.
+- **REQ-086**: MUST record `skipped` with a warning log when neither Pushover nor Web Push is ready, and record sanitized delivery errors without crashing when any channel fails.
 - **REQ-087**: MUST propagate live `SIGHUP` configuration reloads to `monitoring` and `alerting` workers without changing process PID, and support clean `SIGUSR1` restart and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdown.
-- **REQ-088**: MUST expose additive REST endpoints `GET /api/v1/monitoring` and `GET /api/v1/alerts`, additive `monitoring` and `alerting` fields in `GET /api/v1/status` (with `pushover_configured` boolean only), and additive embedded Web UI cards.
+- **REQ-088**: MUST expose `GET /api/v1/monitoring`, `GET /api/v1/alerts`, additive `monitoring` and `alerting` fields in `GET /api/v1/status` (with `pushover_configured`, `web_push_enabled`, `web_push_subscribers` only), and additive Web UI cards.
+- **REQ-089**: MUST define in section `alerting` parameters `web-push-enabled` (Selection `yes`/`no`, default `yes`), `web-push-subject` (String, default `mailto:systemmonitor@localhost`), and `web-push-state-file` (String, default `""`).
+- **REQ-090**: MUST resolve an empty `alerting:web-push-state-file` to `$HOME/.local/state/systemmonitor/webpush.json`, creating missing parent directories with `0700` permissions and persisting state with `0600` permissions.
+- **REQ-091**: MUST auto-generate and persist a P-256 VAPID keypair on first startup when Web Push is enabled and reload `alerting:web-push-*` settings live on `SIGHUP`.
+- **REQ-092**: MUST expose `GET /api/v1/push/config` returning `enabled`, `publicKey` (base64url P-256 uncompressed key), `subject`, and `subscriberCount` without exposing private key or subscription secret material.
+- **REQ-093**: MUST expose `POST /api/v1/push/subscribe` and `POST /api/v1/push/unsubscribe` validating subscription `endpoint`, `keys.p256dh`, and `keys.auth` fields, persisting deduplicated subscriptions atomically, and returning JSON status responses.
+- **REQ-094**: MUST sign every Web Push request with RFC 8292 `vapid t=..., k=...` Authorization headers, encrypt JSON notification payloads with RFC 8291/8188 `aes128gcm`, and prune HTTP `404`/`410` subscriptions automatically.
+- **REQ-095**: MUST auto-detect light or dark theme from `prefers-color-scheme`, react live to OS theme changes, persist manual `auto`/`light`/`dark` overrides in `localStorage`, and update `<meta name="theme-color">`.
+- **REQ-096**: MUST provide a responsive layout across desktop, tablet, iPad, and iPhone viewports with `viewport-fit=cover`, safe-area padding, touch-scrollable tables, zero horizontal overflow, and preserved legacy DOM identifiers.
+- **REQ-097**: MUST support iPhone and iPad Home Screen installation via `manifest.webmanifest` (`display: standalone`), `apple-mobile-web-app-*` meta tags, opaque `apple-touch-icon` links, and standard favicons without external URLs.
+- **REQ-098**: MUST register `/sw.js` to handle background `push` and `notificationclick` events, provide UI controls for Web Push subscription with iOS standalone/HTTPS guidance, and support deduplicated foreground fallback alerts.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -441,3 +457,10 @@ Options:
 - **TST-060**: MUST verify `DES-124`, `DES-125`, and `REQ-087` by running supervised `monitoring` and `alerting` workers (`StateRunning`), verifying end-to-end sample-to-Pushover flow, live `SIGHUP` reload propagation, `SIGUSR1` restart, and clean shutdown.
 - **TST-061**: MUST verify `DES-126`, `CTN-020`, and `REQ-088` via REST tests on `/api/v1/monitoring`, `/api/v1/alerts`, `/api/v1/status`, and `/config.json` asserting schema fields, `pushover_configured` boolean, and zero secret leakage.
 - **TST-062**: MUST verify `DES-126`, `CTN-016`, and `REQ-088` via `node tests/web_ui_test.js` asserting embedded Web UI rendering of monitoring modules, alerting state, recent events, and absence of external URLs or secrets.
+- **TST-063**: MUST verify `REQ-089` and `REQ-090` by testing CLI `--get`, `--set`, `--unset`, `--print`, `--info`, state-path default resolution, and updated golden files for `alerting:web-push-*` parameters.
+- **TST-064**: MUST verify `DES-127`, `REQ-090`, and `REQ-091` by testing `WebPushStore` VAPID key generation, reload persistence, `0600` permissions, subscription deduplication, and endpoint removal in ephemeral temp directories.
+- **TST-065**: MUST verify `DES-128`, `CTN-018`, `CTN-020`, and `REQ-094` by verifying ES256 VAPID JWT signatures, `aes128gcm` payload decryption round-trip, `404`/`410` pruning, and secret redaction via `httptest.Server`.
+- **TST-066**: MUST verify `DES-129`, `REQ-085`, `REQ-086`, and `REQ-091` by testing parallel Pushover and Web Push dispatch, channel fault isolation, combined `skipped` behavior, and live `SIGHUP` Web Push reload.
+- **TST-067**: MUST verify `DES-114`, `DES-130`, `DES-131`, `REQ-068`, and `REQ-069` by requesting `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`, and `OPTIONS` CORS headers through the shared listener.
+- **TST-068**: MUST verify `REQ-088`, `REQ-092`, `REQ-093`, and `CTN-020` via REST tests on `/api/v1/push/{config,subscribe,unsubscribe}` and `/api/v1/status` checking validation, persistence, subscriber count, and zero secret exposure.
+- **TST-069**: MUST verify `DES-132`, `REQ-071`, `REQ-095` through `REQ-098`, and `CTN-016` via `node tests/web_ui_test.js` covering theme detection/override, responsive/safe-area CSS, PWA/iOS metadata, service worker push/click handlers, and Web Push controls.

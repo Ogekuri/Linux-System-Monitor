@@ -4,7 +4,8 @@
 └── src
     ├── alerting
     │   ├── engine.go
-    │   └── pushover.go
+    │   ├── pushover.go
+    │   └── webpush.go
     ├── cli
     │   ├── config.go
     │   ├── core.go
@@ -24,12 +25,13 @@
     │   └── metrics.go
     └── web
         ├── assets
-        │   └── app.js
+        │   ├── app.js
+        │   └── sw.js
         ├── http_server.go
         └── rest_server.go
 ```
 
-# engine.go | Go | 707L | 33 symbols | 1 imports | 97 comments
+# engine.go | Go | 980L | 42 symbols | 1 imports | 115 comments
 > Path: `src/alerting/engine.go`
 
 ## Imports
@@ -39,178 +41,213 @@ import (
 
 ## Definitions
 
-### mod `package alerting` `priv` (L1-62)
+### mod `package alerting` `priv` (L1-63)
 
-### iface `type LogSink interface` (L58-62)
+### iface `type LogSink interface` (L59-63)
 - @brief Decouple alerting logging from the concrete supervisor syslog logger.
 - @details Implementations must be safe for concurrent invocation.
 - @satisfies CTN-020 DES-122
 
-### struct `type Config struct` (L68-78)
-- @brief Carry hysteresis thresholds, anti-flood intervals, rate caps, and Pushover settings.
+### struct `type Config struct` (L69-82)
+- @brief Carry hysteresis thresholds, anti-flood intervals, rate caps, Pushover, and Web Push settings.
 - @details PushoverToken and PushoverUser are strictly internal and never serialized into snapshots or logs.
-- @satisfies PRJ-015 CTN-020 DES-122 REQ-075 REQ-076 REQ-077 REQ-087
+- @satisfies PRJ-015 CTN-020 DES-122 REQ-075 REQ-076 REQ-077 REQ-087 REQ-089 REQ-090 REQ-091
 
-### fn `func DefaultConfig() Config` (L85-97)
+### fn `func DefaultConfig() Config` (L89-104)
 - @brief Construct default alerting runtime settings.
-- @details Sets fail=3, recovery=2, cooldown=300s, repeat=3600s, rate=20/h, priority=0, empty credentials.
+- @details Sets fail=3, recovery=2, cooldown=300s, repeat=3600s, rate=20/h, priority=0, empty credentials, and Web Push enabled with default subject.
 - @return Default Config value.
-- @satisfies REQ-075 REQ-076 REQ-077
+- @satisfies REQ-075 REQ-076 REQ-077 REQ-089
 
-### method `func (c Config) PushoverConfigured() bool` (L104-106)
+### method `func (c Config) PushoverConfigured() bool` (L111-113)
 - @brief Indicate Pushover credential readiness without exposing secret values.
 - @details Complexity: O(1). Side effects: none.
 - @return True when both PushoverToken and PushoverUser are non-empty after trimming.
 - @satisfies CTN-020 REQ-086 REQ-088
 
-### method `func (c Config) normalized() Config` `priv` (L110-133)
-- @brief Normalize unset positive-only numeric fields to safe schema defaults.
-- @satisfies REQ-075 REQ-076 REQ-077
+### method `func (c Config) normalized() Config` `priv` (L117-146)
+- @brief Normalize unset positive-only numeric fields and default Web Push subject to safe schema defaults.
+- @satisfies REQ-075 REQ-076 REQ-077 REQ-089
 
-### struct `type AlertKeySnapshot struct` (L139-150)
+### struct `type AlertKeySnapshot struct` (L152-163)
 - @brief Expose per-key hysteresis counters and state without credentials.
 - @details Serialized into GET /api/v1/alerts and GET /api/v1/status.
 - @satisfies CTN-020 DES-122 REQ-088
 
-### struct `type Event struct` (L156-165)
+### struct `type Event struct` (L169-179)
 - @brief Capture one recent alert evaluation/delivery outcome for observability.
 - @details Contains zero credentials; error details are pre-redacted.
 - @satisfies CTN-020 DES-122 REQ-086 REQ-088
 
-### struct `type Snapshot struct` (L171-187)
+### struct `type Snapshot struct` (L185-203)
 - @brief Represent point-in-time alerting configuration summary, active alerts, and recent events.
-- @details Exposes pushover_configured boolean only and never contains token or user strings.
+- @details Exposes pushover_configured, web_push_enabled, and web_push_subscribers only and never contains secret strings.
 - @satisfies CTN-020 DES-122 DES-126 REQ-088
 
-### struct `type EngineOptions struct` (L193-200)
-- @brief Configure alerting rules, Pushover client, event buffer capacity, and test hooks.
-- @details Optional Now callback, Hostname, and Client support fully deterministic tests.
-- @satisfies DES-122 DES-123
+### struct `type EngineOptions struct` (L209-218)
+- @brief Configure alerting rules, Pushover client, Web Push client/store, event buffer capacity, and test hooks.
+- @details Optional Now callback, Hostname, Client, WebPushClient, and WebPushStore support fully deterministic tests.
+- @satisfies DES-122 DES-123 DES-127 DES-128
 
-### struct `type keyState struct` `priv` (L202-214)
+### struct `type keyState struct` `priv` (L220-232)
 
-### struct `type Engine struct` (L220-236)
-- @brief Execute alert state evaluation and exclusive Pushover delivery inside THR:main#alerting.
-- @details Thread-safe; supports live SIGHUP configuration updates and exposes credential-free snapshots.
-- @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-122 DES-123 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087
+### struct `type Engine struct` (L238-256)
+- @brief Execute alert state evaluation and parallel Pushover + Web Push delivery inside THR:main#alerting.
+- @details Thread-safe; supports live SIGHUP configuration updates and exposes credential-free snapshots and Web Push subscription management.
+- @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-122 DES-123 DES-127 DES-128 DES-129 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087 REQ-091 REQ-092 REQ-093 REQ-094
 
-### fn `func NewEngine(opts EngineOptions) *Engine` (L244-275)
-- @brief Create a new alerting Engine.
-- @details Defaults to DefaultPushoverEndpoint client, OS hostname, UTC clock, and 50-event ring buffer.
-- @param opts EngineOptions specifying configuration, Pushover client, and optional test hooks.
+### fn `func NewEngine(opts EngineOptions) *Engine` (L264-316)
+- @brief Create a new alerting Engine with Pushover and Web Push support.
+- @details Defaults to DefaultPushoverEndpoint client, pure-stdlib WebPushClient, auto-generated WebPushStore when enabled, OS hostname, UTC clock, and 50-event ring buffer.
+- @param opts EngineOptions specifying configuration, Pushover/Web Push clients, store, and optional test hooks.
 - @return Initialized Engine pointer.
-- @satisfies DES-122 DES-123
+- @satisfies DES-122 DES-123 DES-127 DES-128 REQ-091
 
-### method `func (e *Engine) SetLogger(logger LogSink)` (L282-286)
+### method `func (e *Engine) SetLogger(logger LogSink)` (L323-327)
 - @brief Replace the alerting engine log sink under mutex.
 - @details Complexity: O(1).
 - @param logger New LogSink implementation (may be nil).
 - @satisfies DES-122 REQ-087
 
-### method `func (e *Engine) UpdateConfig(cfg Config)` (L293-298)
+### method `func (e *Engine) UpdateConfig(cfg Config)` (L334-361)
 - @brief Update alerting configuration without restarting the process.
-- @details Thread-safe; preserves active per-key alert states and sliding hourly window.
+- @details Thread-safe; preserves active per-key alert states and sliding hourly window, and initializes or reloads WebPushStore when Web Push is enabled or its state file changes.
 - @param cfg Updated alerting Config.
-- @satisfies DES-122 REQ-075 REQ-076 REQ-077 REQ-087
+- @satisfies DES-122 DES-127 REQ-075 REQ-076 REQ-077 REQ-087 REQ-089 REQ-090 REQ-091
 
-### method `func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample)` (L306-318)
+- const `var newStore *WebPushStore` `priv` (L342)
+- const `var loadErr error` `priv` (L343)
+### method `func (e *Engine) WebPushConfig() WebPushConfigSnapshot` (L368-394)
+- @brief Return active Web Push enabled state, VAPID public key, subject, and subscriber count.
+- @details Never exposes VAPID private key or subscriber secret material.
+- @return WebPushConfigSnapshot copy.
+- @satisfies CTN-020 REQ-092
+
+### method `func (e *Engine) SubscribeWebPush(sub WebPushSubscription) (WebPushConfigSnapshot, error)` (L402-427)
+- @brief Register or update a Web Push subscription in the engine's store.
+- @details Rejects subscriptions with ErrWebPushDisabled when Web Push is disabled in configuration.
+- @param sub Candidate browser WebPushSubscription.
+- @return Updated WebPushConfigSnapshot and any validation/persistence error.
+- @satisfies CTN-020 DES-127 REQ-093
+
+### method `func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapshot, error)` (L435-448)
+- @brief Unregister a Web Push subscription by endpoint URL.
+- @details Safe and idempotent when endpoint is absent.
+- @param endpoint Exact subscription endpoint URL to remove.
+- @return Removed flag, updated WebPushConfigSnapshot, and any error.
+- @satisfies DES-127 REQ-093
+
+### method `func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample)` (L456-468)
 - @brief Run the supervised alerting consumer loop inside THR:main#alerting.
 - @details Processes each sample sequentially with hysteresis, anti-flood controls, and Pushover delivery.
 - @param ctx Cancellation context owned by the supervisor.
 - @param samples Read-only channel carrying monitoring.Sample values from THR:main#monitoring.
 - @satisfies PRJ-015 DES-122 DES-125 REQ-081 REQ-085 REQ-087
 
-### struct `type pendingNotification struct` `priv` (L320-328)
+### struct `type pendingNotification struct` `priv` (L470-482)
 
-### method `func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample)` (L336-418)
+### method `func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample)` (L490-572)
 - @brief Evaluate one monitoring sample and perform exclusive Pushover delivery when triggered.
 - @details Releases internal mutex before network I/O so REST snapshot queries never block on Pushover latency.
 - @param ctx Context bounding any outbound Pushover HTTP call.
 - @param sample Observed monitoring.Sample.
 - @satisfies PRJ-015 CTN-020 DES-122 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086
 
-- const `var toSend *pendingNotification` `priv` (L350)
-- const `var logLevel, logFmt string` `priv` (L351)
-- const `var logArgs []any` `priv` (L352)
-### method `func (e *Engine) planNotificationLocked(cfg Config, st *keyState, sample monitoring.Sample, eventType string, ts time.Time, checkCooldown bool,) (*pendingNotification, string, string, []any)` `priv` (L422-492)
+- const `var toSend *pendingNotification` `priv` (L504)
+- const `var logLevel, logFmt string` `priv` (L505)
+- const `var logArgs []any` `priv` (L506)
+### method `func (e *Engine) planNotificationLocked(cfg Config, st *keyState, sample monitoring.Sample, eventType string, ts time.Time, checkCooldown bool,) (*pendingNotification, string, string, []any)` `priv` (L576-657)
 - @brief Decide whether a notification should be sent, skipped, or suppressed under cooldown and hourly rate cap.
 - @satisfies CTN-020 REQ-083 REQ-084 REQ-086
 
-### method `func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification)` `priv` (L496-548)
-- @brief Perform outbound Pushover HTTP delivery outside the mutex and record sanitized outcome.
-- @satisfies CTN-020 DES-123 REQ-084 REQ-085 REQ-086
+- const `var wpSubs []WebPushSubscription` `priv` (L602)
+### method `func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification)` `priv` (L661-815)
+- @brief Perform parallel outbound Pushover and Web Push delivery outside the mutex with fault isolation and secret redaction.
+- @satisfies CTN-020 DES-123 DES-128 DES-129 REQ-084 REQ-085 REQ-086 REQ-094
 
-### method `func (e *Engine) Snapshot() Snapshot` (L555-618)
+- const `var errParts []string` `priv` (L732)
+- const `var succeededChannels []string` `priv` (L741)
+- const `var attemptedChannels []string` `priv` (L748)
+### method `func (e *Engine) Snapshot() Snapshot` (L822-891)
 - @brief Return point-in-time alerting status for REST API and Web UI consumers.
 - @details Exposes pushover_configured boolean only and returns recent events newest-first.
 - @return Credential-free Snapshot copy.
 - @satisfies CTN-020 DES-122 DES-126 REQ-088
 
-- const `var transAt, notifAt string` `priv` (L569)
-- const `var lastDeliveryAt string` `priv` (L595)
-### method `func (e *Engine) formatMessage(key, eventType string, sample monitoring.Sample, priority int, ts time.Time) PushoverMessage` `priv` (L622-645)
+- const `var transAt, notifAt string` `priv` (L836)
+- const `var lastDeliveryAt string` `priv` (L862)
+### method `func (e *Engine) formatMessage(key, eventType string, sample monitoring.Sample, priority int, ts time.Time) PushoverMessage` `priv` (L895-918)
 - @brief Build a structured Pushover title and message body without credentials.
 - @satisfies CTN-020 REQ-085
 
-- const `var b strings.Builder` `priv` (L631)
-### method `func (e *Engine) ensureKeyLocked(key, module string) *keyState` `priv` (L648-660)
+- const `var b strings.Builder` `priv` (L904)
+### method `func (e *Engine) ensureKeyLocked(key, module string) *keyState` `priv` (L921-933)
 - @brief Ensure a keyState entry exists in deterministic order while holding write lock.
 
-### method `func (e *Engine) recordEventLocked(ev Event)` `priv` (L664-671)
+### method `func (e *Engine) recordEventLocked(ev Event)` `priv` (L937-944)
 - @brief Append an Event to the bounded recent-events ring buffer while holding write lock.
 - @satisfies DES-122
 
-### method `func (e *Engine) pruneSentLocked(now time.Time)` `priv` (L675-684)
+### method `func (e *Engine) pruneSentLocked(now time.Time)` `priv` (L948-957)
 - @brief Remove delivery timestamps older than one hour from the sliding rate-limit window.
 - @satisfies REQ-084
 
-### fn `func sampleDetail(sample monitoring.Sample) string` `priv` (L687-692)
+### fn `func sampleDetail(sample monitoring.Sample) string` `priv` (L960-965)
 - @brief Return the best non-empty diagnostic description from a Sample.
 
-### fn `func emitLog(logger LogSink, level, format string, args ...any)` `priv` (L695-707)
+### fn `func emitLog(logger LogSink, level, format string, args ...any)` `priv` (L968-980)
 - @brief Emit a log line safely when a LogSink is configured.
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`alerting`|mod|priv|1-62||
-|`LogSink`|iface|pub|58-62|type LogSink interface|
-|`Config`|struct|pub|68-78|type Config struct|
-|`DefaultConfig`|fn|pub|85-97|func DefaultConfig() Config|
-|`PushoverConfigured`|method|pub|104-106|func (c Config) PushoverConfigured() bool|
-|`normalized`|method|priv|110-133|func (c Config) normalized() Config|
-|`AlertKeySnapshot`|struct|pub|139-150|type AlertKeySnapshot struct|
-|`Event`|struct|pub|156-165|type Event struct|
-|`Snapshot`|struct|pub|171-187|type Snapshot struct|
-|`EngineOptions`|struct|pub|193-200|type EngineOptions struct|
-|`keyState`|struct|priv|202-214|type keyState struct|
-|`Engine`|struct|pub|220-236|type Engine struct|
-|`NewEngine`|fn|pub|244-275|func NewEngine(opts EngineOptions) *Engine|
-|`SetLogger`|method|pub|282-286|func (e *Engine) SetLogger(logger LogSink)|
-|`UpdateConfig`|method|pub|293-298|func (e *Engine) UpdateConfig(cfg Config)|
-|`Run`|method|pub|306-318|func (e *Engine) Run(ctx context.Context, samples <-chan ...|
-|`pendingNotification`|struct|priv|320-328|type pendingNotification struct|
-|`ProcessSample`|method|pub|336-418|func (e *Engine) ProcessSample(ctx context.Context, sampl...|
-|`toSend`|const|priv|350||
-|`logLevel`|const|priv|351||
-|`logArgs`|const|priv|352||
-|`planNotificationLocked`|method|priv|422-492|func (e *Engine) planNotificationLocked(cfg Config, st *k...|
-|`deliverNotification`|method|priv|496-548|func (e *Engine) deliverNotification(ctx context.Context,...|
-|`Snapshot`|method|pub|555-618|func (e *Engine) Snapshot() Snapshot|
-|`transAt`|const|priv|569||
-|`lastDeliveryAt`|const|priv|595||
-|`formatMessage`|method|priv|622-645|func (e *Engine) formatMessage(key, eventType string, sam...|
-|`b`|const|priv|631||
-|`ensureKeyLocked`|method|priv|648-660|func (e *Engine) ensureKeyLocked(key, module string) *key...|
-|`recordEventLocked`|method|priv|664-671|func (e *Engine) recordEventLocked(ev Event)|
-|`pruneSentLocked`|method|priv|675-684|func (e *Engine) pruneSentLocked(now time.Time)|
-|`sampleDetail`|fn|priv|687-692|func sampleDetail(sample monitoring.Sample) string|
-|`emitLog`|fn|priv|695-707|func emitLog(logger LogSink, level, format string, args ....|
+|`alerting`|mod|priv|1-63||
+|`LogSink`|iface|pub|59-63|type LogSink interface|
+|`Config`|struct|pub|69-82|type Config struct|
+|`DefaultConfig`|fn|pub|89-104|func DefaultConfig() Config|
+|`PushoverConfigured`|method|pub|111-113|func (c Config) PushoverConfigured() bool|
+|`normalized`|method|priv|117-146|func (c Config) normalized() Config|
+|`AlertKeySnapshot`|struct|pub|152-163|type AlertKeySnapshot struct|
+|`Event`|struct|pub|169-179|type Event struct|
+|`Snapshot`|struct|pub|185-203|type Snapshot struct|
+|`EngineOptions`|struct|pub|209-218|type EngineOptions struct|
+|`keyState`|struct|priv|220-232|type keyState struct|
+|`Engine`|struct|pub|238-256|type Engine struct|
+|`NewEngine`|fn|pub|264-316|func NewEngine(opts EngineOptions) *Engine|
+|`SetLogger`|method|pub|323-327|func (e *Engine) SetLogger(logger LogSink)|
+|`UpdateConfig`|method|pub|334-361|func (e *Engine) UpdateConfig(cfg Config)|
+|`newStore`|const|priv|342||
+|`loadErr`|const|priv|343||
+|`WebPushConfig`|method|pub|368-394|func (e *Engine) WebPushConfig() WebPushConfigSnapshot|
+|`SubscribeWebPush`|method|pub|402-427|func (e *Engine) SubscribeWebPush(sub WebPushSubscription...|
+|`UnsubscribeWebPush`|method|pub|435-448|func (e *Engine) UnsubscribeWebPush(endpoint string) (boo...|
+|`Run`|method|pub|456-468|func (e *Engine) Run(ctx context.Context, samples <-chan ...|
+|`pendingNotification`|struct|priv|470-482|type pendingNotification struct|
+|`ProcessSample`|method|pub|490-572|func (e *Engine) ProcessSample(ctx context.Context, sampl...|
+|`toSend`|const|priv|504||
+|`logLevel`|const|priv|505||
+|`logArgs`|const|priv|506||
+|`planNotificationLocked`|method|priv|576-657|func (e *Engine) planNotificationLocked(cfg Config, st *k...|
+|`wpSubs`|const|priv|602||
+|`deliverNotification`|method|priv|661-815|func (e *Engine) deliverNotification(ctx context.Context,...|
+|`errParts`|const|priv|732||
+|`succeededChannels`|const|priv|741||
+|`attemptedChannels`|const|priv|748||
+|`Snapshot`|method|pub|822-891|func (e *Engine) Snapshot() Snapshot|
+|`transAt`|const|priv|836||
+|`lastDeliveryAt`|const|priv|862||
+|`formatMessage`|method|priv|895-918|func (e *Engine) formatMessage(key, eventType string, sam...|
+|`b`|const|priv|904||
+|`ensureKeyLocked`|method|priv|921-933|func (e *Engine) ensureKeyLocked(key, module string) *key...|
+|`recordEventLocked`|method|priv|937-944|func (e *Engine) recordEventLocked(ev Event)|
+|`pruneSentLocked`|method|priv|948-957|func (e *Engine) pruneSentLocked(now time.Time)|
+|`sampleDetail`|fn|priv|960-965|func sampleDetail(sample monitoring.Sample) string|
+|`emitLog`|fn|priv|968-980|func emitLog(logger LogSink, level, format string, args ....|
 
 
 ---
 
-# pushover.go | Go | 180L | 9 symbols | 1 imports | 42 comments
+# pushover.go | Go | 191L | 10 symbols | 1 imports | 49 comments
 > Path: `src/alerting/pushover.go`
 
 ## Imports
@@ -246,7 +283,7 @@ import (
 - @return Endpoint URL string.
 - @satisfies CTN-021 DES-123
 
-### fn `func RedactSecrets(text, token, user string) string` (L88-101)
+### fn `func RedactSecrets(text, token, user string) string` (L88-90)
 - @brief Scrub pushover-token and pushover-user values from error or log strings.
 - @details Complexity: O(N) over input length. Side effects: none.
 - @param text Input diagnostic or error message.
@@ -255,9 +292,17 @@ import (
 - @return Sanitized text guaranteed not to contain token or user values.
 - @satisfies CTN-020 DES-123 REQ-086
 
-### struct `type pushoverAPIResponse struct` `priv` (L103-107)
+### fn `func RedactSecretList(text string, secrets ...string) string` (L99-112)
+- @brief Scrub Pushover tokens, VAPID private keys, and Web Push subscription secrets from text.
+- @details Complexity: O(N*S) over text length N and secret count S. Side effects: none.
+- @param text Input diagnostic or error message.
+- @param secrets Variadic list of secret strings to redact.
+- @return Sanitized text guaranteed not to contain any non-empty secret value.
+- @satisfies CTN-020 DES-123 DES-129 REQ-086
 
-### method `func (c *PushoverClient) Send(ctx context.Context, token, user string, msg PushoverMessage) error` (L118-180)
+### struct `type pushoverAPIResponse struct` `priv` (L114-118)
+
+### method `func (c *PushoverClient) Send(ctx context.Context, token, user string, msg PushoverMessage) error` (L129-191)
 - @brief Deliver one alert notification over HTTPS POST application/x-www-form-urlencoded.
 - @details Sends token, user, title, message, priority, and timestamp; adds retry=60 and expire=1800 when priority == 2. Redacts credentials from any returned error.
 - @param ctx Context bounding the outbound HTTP request.
@@ -267,7 +312,7 @@ import (
 - @return Nil on Pushover status=1 HTTP 2xx delivery, or a credential-redacted error.
 - @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-123 REQ-085 REQ-086
 
-- const `var apiResp pushoverAPIResponse` `priv` (L156)
+- const `var apiResp pushoverAPIResponse` `priv` (L167)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
@@ -276,15 +321,240 @@ import (
 |`PushoverClient`|struct|pub|44-47|type PushoverClient struct|
 |`NewPushoverClient`|fn|pub|56-69|func NewPushoverClient(endpoint string, httpClient *http....|
 |`Endpoint`|method|pub|76-78|func (c *PushoverClient) Endpoint() string|
-|`RedactSecrets`|fn|pub|88-101|func RedactSecrets(text, token, user string) string|
-|`pushoverAPIResponse`|struct|priv|103-107|type pushoverAPIResponse struct|
-|`Send`|method|pub|118-180|func (c *PushoverClient) Send(ctx context.Context, token,...|
-|`apiResp`|const|priv|156||
+|`RedactSecrets`|fn|pub|88-90|func RedactSecrets(text, token, user string) string|
+|`RedactSecretList`|fn|pub|99-112|func RedactSecretList(text string, secrets ...string) string|
+|`pushoverAPIResponse`|struct|priv|114-118|type pushoverAPIResponse struct|
+|`Send`|method|pub|129-191|func (c *PushoverClient) Send(ctx context.Context, token,...|
+|`apiResp`|const|priv|167||
 
 
 ---
 
-# config.go | Go | 790L | 36 symbols | 1 imports | 54 comments
+# webpush.go | Go | 787L | 34 symbols | 1 imports | 137 comments
+> Path: `src/alerting/webpush.go`
+
+## Imports
+```
+import (
+```
+
+## Definitions
+
+### mod `package alerting` `priv` (L1-73)
+- const `var ErrSubscriptionGone = errors.New("web push subscription expired")` (L59)
+  - @brief Sentinel error identifying an expired or unregistered Web Push subscription.
+  - @details Returned by WebPushClient.Send on HTTP 404 or 410 responses to trigger automatic pruning.
+  - @satisfies DES-128 REQ-094
+- const `var ErrWebPushDisabled = errors.New("web push notifications are disabled")` (L64)
+  - @brief Sentinel error returned when attempting Web Push subscription management while disabled.
+  - @satisfies REQ-089 REQ-093
+
+### struct `type WebPushKeys struct` (L70-73)
+- @brief Store browser PushSubscription key material (p256dh and auth).
+- @details Never serialized into REST responses, status snapshots, or logs.
+- @satisfies CTN-020 DES-127 REQ-093
+
+### struct `type WebPushSubscription struct` (L79-84)
+- @brief Store one validated Web Push endpoint and its encryption keys.
+- @details Persisted atomically in webpush.json with 0600 permissions and deduplicated by Endpoint.
+- @satisfies CTN-020 DES-127 REQ-093
+
+### struct `type WebPushPayload struct` (L90-99)
+- @brief Carry structured alert title, body, tag, and metadata for Web Push delivery.
+- @details Encrypted with RFC 8291/8188 aes128gcm and rendered by sw.js.
+- @satisfies DES-128 REQ-094 REQ-098
+
+### struct `type WebPushConfigSnapshot struct` (L105-110)
+- @brief Expose enabled flag, VAPID public key, subject, and subscriber count without secrets.
+- @details Returned by GET /api/v1/push/config; omits VAPID private key and subscription key material.
+- @satisfies CTN-020 REQ-092
+
+### struct `type webPushStateDocument struct` `priv` (L112-116)
+
+### struct `type WebPushStore struct` (L122-128)
+- @brief Persist and manage VAPID P-256 keys and deduplicated Web Push subscriptions.
+- @details Thread-safe; auto-generates P-256 keys when absent and writes JSON atomically with 0600 mode.
+- @satisfies CTN-018 CTN-020 DES-122 DES-127 REQ-090 REQ-091 REQ-093
+
+### fn `func NewWebPushStore(statePath string) (*WebPushStore, error)` (L136-181)
+- @brief Create or load a WebPushStore backed by statePath (or in-memory when statePath is empty).
+- @details Creates parent directories with 0700 permissions and persists state files atomically with 0600 permissions.
+- @param statePath Filesystem path to webpush.json; empty string runs in-memory without disk I/O.
+- @return Initialized WebPushStore pointer or an error.
+- @satisfies CTN-018 DES-127 REQ-090 REQ-091
+
+- const `var doc webPushStateDocument` `priv` (L146)
+### method `func (s *WebPushStore) StatePath() string` (L188-192)
+- @brief Return the store's persistence path.
+- @details Complexity: O(1).
+- @return Configured state file path (empty for in-memory stores).
+- @satisfies DES-127 REQ-090
+
+### method `func (s *WebPushStore) PublicKey() string` (L199-203)
+- @brief Return the public VAPID applicationServerKey for browser PushManager.subscribe.
+- @details Complexity: O(1). Safe to expose in GET /api/v1/push/config.
+- @return Raw base64url-encoded P-256 public key string.
+- @satisfies DES-127 REQ-092
+
+### method `func (s *WebPushStore) SubscriberCount() int` (L210-214)
+- @brief Return the count of stored Web Push subscriptions.
+- @details Complexity: O(1).
+- @return Active subscriber count.
+- @satisfies DES-127 REQ-088 REQ-092
+
+### method `func (s *WebPushStore) Subscriptions() []WebPushSubscription` (L221-227)
+- @brief Copy stored Web Push subscriptions safely under read lock.
+- @details Complexity: O(N) over subscriber count.
+- @return Defensive slice copy of stored WebPushSubscription entries.
+- @satisfies DES-127 REQ-094
+
+### method `func (s *WebPushStore) Secrets() []string` (L234-250)
+- @brief Collect VAPID private key and subscription key secrets for log/error redaction.
+- @details Complexity: O(N) over subscriber count. Never logged directly.
+- @return Slice of secret strings to scrub via RedactSecretList.
+- @satisfies CTN-020 DES-127
+
+### method `func (s *WebPushStore) keyPair() (*ecdsa.PrivateKey, string, string, error)` `priv` (L255-282)
+- @brief Construct the ECDSA P-256 private key from stored bytes for ES256 JWT signing.
+- @satisfies CTN-018 DES-128
+
+### fn `func ValidateWebPushSubscription(sub WebPushSubscription) error` (L290-311)
+- @brief Validate a browser Web Push subscription payload before persistence or delivery.
+- @details Requires an http/https endpoint with host, a valid 65-byte uncompressed P-256 p256dh key, and a 16-byte auth secret.
+- @param sub Candidate WebPushSubscription to validate.
+- @return Nil if valid, or a descriptive validation error without echoing secret values.
+- @satisfies CTN-020 DES-127 REQ-093
+
+### fn `func normalizeSubscription(sub WebPushSubscription) WebPushSubscription` `priv` (L314-330)
+- @brief Normalize whitespace and canonical base64url encoding on a validated subscription.
+
+### method `func (s *WebPushStore) Subscribe(sub WebPushSubscription) (bool, error)` (L338-369)
+- @brief Register or update a Web Push subscription in the store.
+- @details Deduplicates by endpoint URL, replacing existing keys if already present, and persists atomically with 0600 permissions.
+- @param sub Candidate WebPushSubscription.
+- @return True if newly created (false if updated), plus any validation or persistence error.
+- @satisfies DES-127 REQ-090 REQ-093
+
+### method `func (s *WebPushStore) Unsubscribe(endpoint string) (bool, error)` (L377-406)
+- @brief Remove one Web Push subscription by endpoint URL.
+- @details Complexity: O(N) over stored subscriptions. Persists atomically only when an entry was removed.
+- @param endpoint Exact subscription endpoint URL to remove.
+- @return True if removed, false if not found, plus any persistence error.
+- @satisfies DES-127 REQ-093
+
+### method `func (s *WebPushStore) RemoveEndpoints(endpoints []string) (int, error)` (L414-452)
+- @brief Batch-remove expired Web Push subscriptions (e.g. HTTP 404/410 responses).
+- @details Complexity: O(N*M) over stored and target endpoints. Persists atomically only if any entry was removed.
+- @param endpoints Slice of expired endpoint URLs to prune.
+- @return Number of removed subscriptions and any persistence error.
+- @satisfies DES-127 REQ-094
+
+### method `func (s *WebPushStore) persistLocked() error` `priv` (L456-504)
+- @brief Persist VAPID keys and subscriptions atomically via temp file + chmod 0600 + fsync + rename.
+- @satisfies DES-127 REQ-090
+
+### fn `func BuildVAPIDAuthHeader(endpoint, subject string, privKey *ecdsa.PrivateKey, pubKeyB64 string, now time.Time) (string, error)` (L516-558)
+- @brief Generate an RFC 8292 "vapid t=<jwt>, k=<pub>" Authorization header.
+- @details Computes audience from endpoint scheme and host, sets 12h exp and sub claims, signs SHA-256 digest with P-256 ECDSA in 64-byte IEEE P1363 format.
+- @param endpoint Destination push service URL.
+- @param subject VAPID contact URI (mailto: or https:).
+- @param privKey VAPID ECDSA P-256 private key.
+- @param pubKeyB64 Raw base64url-encoded 65-byte uncompressed VAPID public key.
+- @param now Current UTC timestamp used to compute exp.
+- @return Formatted Authorization header value or an error.
+- @satisfies CTN-018 DES-128 REQ-094
+
+- const `var sig [64]byte` `priv` (L552)
+### fn `func EncryptWebPushPayload(p256dhB64, authB64 string, plaintext []byte) ([]byte, error)` (L568-627)
+- @brief Encrypt a Web Push payload into an RFC 8188 aes128gcm HTTP body using Go stdlib crypto.
+- @details Performs ephemeral P-256 ECDH, HKDF-SHA-256 key derivation with auth secret and 16-byte salt, and AES-128-GCM encryption of a single final record (0x02 delimiter).
+- @param p256dhB64 Base64url-encoded 65-byte uncompressed subscriber P-256 public key.
+- @param authB64 Base64url-encoded 16-byte subscriber authentication secret.
+- @param plaintext UTF-8 payload bytes to encrypt (<= 3993 bytes).
+- @return RFC 8188 aes128gcm binary body (86-byte header + GCM ciphertext) or an error.
+- @satisfies CTN-018 DES-128 REQ-094
+
+### fn `func deriveAES128GCMKeys(ecdhSecret, authSecret, salt, uaPubBytes, asPubBytes []byte) ([]byte, []byte)` `priv` (L631-643)
+- @brief Derive the 16-byte AES-128 CEK and 12-byte GCM nonce per RFC 8291 Section 3.3-3.4.
+- @satisfies CTN-018 DES-128
+
+### fn `func hkdfExtractSHA256(salt, ikm []byte) []byte` `priv` (L647-654)
+- @brief Compute RFC 5869 HKDF-Extract using HMAC-SHA-256.
+- @satisfies CTN-018 DES-128
+
+### fn `func hkdfExpandSHA256(prk, info []byte, length int) []byte` `priv` (L658-670)
+- @brief Compute RFC 5869 HKDF-Expand using HMAC-SHA-256.
+- @satisfies CTN-018 DES-128
+
+- const `var prev []byte` `priv` (L660)
+### fn `func decodeBase64URL(raw string) ([]byte, error)` `priv` (L673-683)
+- @brief Decode base64url (with or without '=' padding) and standard base64 fallback.
+
+### struct `type WebPushClient struct` (L689-692)
+- @brief Encapsulate RFC 8292 VAPID signing and RFC 8291 aes128gcm HTTP delivery.
+- @details Supports injectable http.Client and clock for deterministic testing and redacts all secrets from errors.
+- @satisfies PRJ-015 CTN-018 CTN-020 DES-122 DES-128 REQ-085 REQ-094
+
+### fn `func NewWebPushClient(httpClient *http.Client) *WebPushClient` (L700-709)
+- @brief Create a pure-stdlib WebPushClient.
+- @details Defaults to a 10-second timeout http.Client when httpClient is nil.
+- @param httpClient Optional HTTP client override for tests.
+- @return Initialized WebPushClient pointer.
+- @satisfies CTN-018 DES-128 REQ-094
+
+### method `func (c *WebPushClient) Send(ctx context.Context, store *WebPushStore, subject string, sub WebPushSubscription, payload WebPushPayload,) error` (L721-787)
+- @brief Deliver one encrypted Web Push notification to a single browser subscription.
+- @details Returns ErrSubscriptionGone (wrapped) on HTTP 404 or 410; redacts VAPID private key and subscription secrets from all returned errors.
+- @param ctx Context bounding the outbound HTTP request.
+- @param store Backing WebPushStore providing the VAPID keypair.
+- @param subject VAPID subject URI (mailto: or https:).
+- @param sub Destination browser WebPushSubscription.
+- @param payload Structured notification payload serialized as JSON before encryption.
+- @return Nil on HTTP 2xx, wrapped ErrSubscriptionGone on 404/410, or a secret-redacted error.
+- @satisfies PRJ-015 CTN-018 CTN-020 DES-128 REQ-085 REQ-094
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`alerting`|mod|priv|1-73||
+|`alerting.ErrSubscriptionGone`|const|pub|59||
+|`alerting.ErrWebPushDisabled`|const|pub|64||
+|`WebPushKeys`|struct|pub|70-73|type WebPushKeys struct|
+|`WebPushSubscription`|struct|pub|79-84|type WebPushSubscription struct|
+|`WebPushPayload`|struct|pub|90-99|type WebPushPayload struct|
+|`WebPushConfigSnapshot`|struct|pub|105-110|type WebPushConfigSnapshot struct|
+|`webPushStateDocument`|struct|priv|112-116|type webPushStateDocument struct|
+|`WebPushStore`|struct|pub|122-128|type WebPushStore struct|
+|`NewWebPushStore`|fn|pub|136-181|func NewWebPushStore(statePath string) (*WebPushStore, er...|
+|`doc`|const|priv|146||
+|`StatePath`|method|pub|188-192|func (s *WebPushStore) StatePath() string|
+|`PublicKey`|method|pub|199-203|func (s *WebPushStore) PublicKey() string|
+|`SubscriberCount`|method|pub|210-214|func (s *WebPushStore) SubscriberCount() int|
+|`Subscriptions`|method|pub|221-227|func (s *WebPushStore) Subscriptions() []WebPushSubscription|
+|`Secrets`|method|pub|234-250|func (s *WebPushStore) Secrets() []string|
+|`keyPair`|method|priv|255-282|func (s *WebPushStore) keyPair() (*ecdsa.PrivateKey, stri...|
+|`ValidateWebPushSubscription`|fn|pub|290-311|func ValidateWebPushSubscription(sub WebPushSubscription)...|
+|`normalizeSubscription`|fn|priv|314-330|func normalizeSubscription(sub WebPushSubscription) WebPu...|
+|`Subscribe`|method|pub|338-369|func (s *WebPushStore) Subscribe(sub WebPushSubscription)...|
+|`Unsubscribe`|method|pub|377-406|func (s *WebPushStore) Unsubscribe(endpoint string) (bool...|
+|`RemoveEndpoints`|method|pub|414-452|func (s *WebPushStore) RemoveEndpoints(endpoints []string...|
+|`persistLocked`|method|priv|456-504|func (s *WebPushStore) persistLocked() error|
+|`BuildVAPIDAuthHeader`|fn|pub|516-558|func BuildVAPIDAuthHeader(endpoint, subject string, privK...|
+|`sig`|const|priv|552||
+|`EncryptWebPushPayload`|fn|pub|568-627|func EncryptWebPushPayload(p256dhB64, authB64 string, pla...|
+|`deriveAES128GCMKeys`|fn|priv|631-643|func deriveAES128GCMKeys(ecdhSecret, authSecret, salt, ua...|
+|`hkdfExtractSHA256`|fn|priv|647-654|func hkdfExtractSHA256(salt, ikm []byte) []byte|
+|`hkdfExpandSHA256`|fn|priv|658-670|func hkdfExpandSHA256(prk, info []byte, length int) []byte|
+|`prev`|const|priv|660||
+|`decodeBase64URL`|fn|priv|673-683|func decodeBase64URL(raw string) ([]byte, error)|
+|`WebPushClient`|struct|pub|689-692|type WebPushClient struct|
+|`NewWebPushClient`|fn|pub|700-709|func NewWebPushClient(httpClient *http.Client) *WebPushCl...|
+|`Send`|method|pub|721-787|func (c *WebPushClient) Send(ctx context.Context, store *...|
+
+
+---
+
+# config.go | Go | 812L | 36 symbols | 1 imports | 54 comments
 > Path: `src/cli/config.go`
 
 ## Imports
@@ -302,109 +572,109 @@ import (
 ### struct `type section struct` `priv` (L38-41)
 
 - const `var schema = []section{` `priv` (L49)
-- @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 CTN-017 CTN-021
-### fn `func asInt(v any) (int, bool)` `priv` (L235-250)
+- @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 CTN-017 CTN-021
+### fn `func asInt(v any) (int, bool)` `priv` (L254-269)
 - @brief Convert an integer or integral float64 JSON value to int.
 - @satisfies DES-108
 
-### method `func (p parameter) isDefault(value any) bool` `priv` (L254-263)
+### method `func (p parameter) isDefault(value any) bool` `priv` (L273-282)
 - @brief Check whether a raw value equals the parameter schema default.
 - @satisfies DES-101 DES-108 REQ-049 REQ-050
 
-### method `func (p parameter) validateValue(sectionName string, value any) error` `priv` (L267-289)
+### method `func (p parameter) validateValue(sectionName string, value any) error` `priv` (L286-308)
 - @brief Validate one JSON-decoded parameter value against schema constraints.
 - @satisfies DES-108 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057
 
-### method `func (p parameter) parseCLIValue(raw string) (any, error)` `priv` (L293-311)
+### method `func (p parameter) parseCLIValue(raw string) (any, error)` `priv` (L312-330)
 - @brief Parse one CLI string value into the parameter schema type.
 - @satisfies DES-108 REQ-017 REQ-054 REQ-055 REQ-056 REQ-057
 
-### fn `func compact(v any) string` `priv` (L315-322)
+### fn `func compact(v any) string` `priv` (L334-341)
 - @brief Encode one JSON value without HTML escaping.
 - @satisfies REQ-016
 
-- const `var buf bytes.Buffer` `priv` (L316)
-### fn `func jsonType(v any) string` `priv` (L326-341)
+- const `var buf bytes.Buffer` `priv` (L335)
+### fn `func jsonType(v any) string` `priv` (L345-360)
 - @brief Name the JSON type in a validation error.
 - @satisfies REQ-023
 
-### fn `func sectionNames() []string` `priv` (L345-351)
+### fn `func sectionNames() []string` `priv` (L364-370)
 - @brief List valid configuration sections in schema order.
 - @satisfies DES-010
 
-- const `var names []string` `priv` (L346)
-### method `func (s section) names() []string` `priv` (L355-361)
+- const `var names []string` `priv` (L365)
+### method `func (s section) names() []string` `priv` (L374-380)
 - @brief List valid parameter names for a section.
 - @satisfies DES-010
 
-- const `var names []string` `priv` (L356)
-### fn `func unknown(obj object, valid []string) string` `priv` (L365-377)
+- const `var names []string` `priv` (L375)
+### fn `func unknown(obj object, valid []string) string` `priv` (L384-396)
 - @brief List unexpected JSON keys in lexical order.
 - @satisfies REQ-053
 
-- const `var extra []string` `priv` (L366)
-### fn `func validate(root object) error` `priv` (L381-406)
+- const `var extra []string` `priv` (L385)
+### fn `func validate(root object) error` `priv` (L400-425)
 - @brief Reject unknown members and invalid typed values.
 - @satisfies DES-108 REQ-053
 
-### fn `func prune(root object)` `priv` (L410-433)
+### fn `func prune(root object)` `priv` (L429-452)
 - @brief Remove default-valued parameters, normalize integers, and omit empty sections.
 - @satisfies REQ-049 REQ-050 REQ-051 DES-101 DES-108
 
-### method `func (s section) effective(root object) object` `priv` (L437-470)
+### method `func (s section) effective(root object) object` `priv` (L456-489)
 - @brief Resolve stored overrides against schema defaults.
 - @satisfies DES-108 REQ-016 REQ-053
 
-### fn `func resolve(path string) (*section, *parameter, error)` `priv` (L474-500)
+### fn `func resolve(path string) (*section, *parameter, error)` `priv` (L493-519)
 - @brief Resolve a colon-separated section or parameter path.
 - @satisfies REQ-022 DES-058
 
-### fn `func validSurrogates(data []byte) bool` `priv` (L506-526)
+### fn `func validSurrogates(data []byte) bool` `priv` (L525-545)
 - @brief Check paired UTF-16 escapes in syntactically valid JSON.
 - @satisfies REQ-023
 
-### fn `func load(path string, data []byte) (object, error)` `priv` (L530-546)
+### fn `func load(path string, data []byte) (object, error)` `priv` (L549-565)
 - @brief Decode a UTF-8 configuration document with an object root.
 - @satisfies REQ-023
 
-- const `var payload any` `priv` (L534)
-### fn `func checkDisabled(path string) bool` `priv` (L550-561)
+- const `var payload any` `priv` (L553)
+### fn `func checkDisabled(path string) bool` `priv` (L569-580)
 - @brief Read the check switch without initializing storage.
 - @satisfies REQ-043 REQ-044
 
-### fn `func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)` (L571-633)
+### fn `func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)` (L590-655)
 - @brief Load and validate service runtime settings from the canonical JSON file.
 - @details Treats a missing configuration file as an empty object with schema defaults; rejects invalid JSON, unknown keys, or invalid runtime settings.
 - @param path Path to $HOME/.config/systemmonitor/config.json.
 - @param home Resolved user home directory for fallback PID file resolution.
 - @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 - @return Validated service.Config or a descriptive error.
-- @satisfies DES-058 DES-108 DES-119 DES-124 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077
+- @satisfies DES-058 DES-108 DES-119 DES-124 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090
 
-### fn `func persist(path string, root object) error` `priv` (L637-667)
+### fn `func persist(path string, root object) error` `priv` (L659-689)
 - @brief Sync a temporary file before replacing the configuration.
 - @satisfies DES-014 REQ-017 REQ-018
 
-### fn `func bootstrap(path string) error` `priv` (L671-679)
+### fn `func bootstrap(path string) error` `priv` (L693-701)
 - @brief Create absent configuration storage as an empty object.
 - @satisfies REQ-052
 
-### fn `func usage(flag string) string` `priv` (L683-697)
+### fn `func usage(flag string) string` `priv` (L705-719)
 - @brief Generate command examples from the configuration schema.
 - @satisfies REQ-023
 
-### fn `func update(root object, s *section, p *parameter, values []string) error` `priv` (L701-728)
+### fn `func update(root object, s *section, p *parameter, values []string) error` `priv` (L723-750)
 - @brief Apply a set or reset operation and validate the sparse result.
 - @satisfies DES-101 DES-108
 
-- const `var replacement any` `priv` (L710)
-### fn `func configure(path, flag string, args []string, out io.Writer) error` `priv` (L732-790)
+- const `var replacement any` `priv` (L732)
+### fn `func configure(path, flag string, args []string, out io.Writer) error` `priv` (L754-812)
 - @brief Validate command arity and execute one configuration handler.
 - @satisfies REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-023
 
-- const `var s *section` `priv` (L762)
-- const `var p *parameter` `priv` (L763)
-- const `var fields []string` `priv` (L778)
+- const `var s *section` `priv` (L784)
+- const `var p *parameter` `priv` (L785)
+- const `var fields []string` `priv` (L800)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
@@ -413,37 +683,37 @@ import (
 |`parameter`|struct|priv|30-36|type parameter struct|
 |`section`|struct|priv|38-41|type section struct|
 |`schema`|const|priv|49||
-|`asInt`|fn|priv|235-250|func asInt(v any) (int, bool)|
-|`isDefault`|method|priv|254-263|func (p parameter) isDefault(value any) bool|
-|`validateValue`|method|priv|267-289|func (p parameter) validateValue(sectionName string, valu...|
-|`parseCLIValue`|method|priv|293-311|func (p parameter) parseCLIValue(raw string) (any, error)|
-|`compact`|fn|priv|315-322|func compact(v any) string|
-|`buf`|const|priv|316||
-|`jsonType`|fn|priv|326-341|func jsonType(v any) string|
-|`sectionNames`|fn|priv|345-351|func sectionNames() []string|
-|`names`|const|priv|346||
-|`names`|method|priv|355-361|func (s section) names() []string|
-|`names`|const|priv|356||
-|`unknown`|fn|priv|365-377|func unknown(obj object, valid []string) string|
-|`extra`|const|priv|366||
-|`validate`|fn|priv|381-406|func validate(root object) error|
-|`prune`|fn|priv|410-433|func prune(root object)|
-|`effective`|method|priv|437-470|func (s section) effective(root object) object|
-|`resolve`|fn|priv|474-500|func resolve(path string) (*section, *parameter, error)|
-|`validSurrogates`|fn|priv|506-526|func validSurrogates(data []byte) bool|
-|`load`|fn|priv|530-546|func load(path string, data []byte) (object, error)|
-|`payload`|const|priv|534||
-|`checkDisabled`|fn|priv|550-561|func checkDisabled(path string) bool|
-|`LoadServiceConfig`|fn|pub|571-633|func LoadServiceConfig(path, home, xdgRuntimeDir string) ...|
-|`persist`|fn|priv|637-667|func persist(path string, root object) error|
-|`bootstrap`|fn|priv|671-679|func bootstrap(path string) error|
-|`usage`|fn|priv|683-697|func usage(flag string) string|
-|`update`|fn|priv|701-728|func update(root object, s *section, p *parameter, values...|
-|`replacement`|const|priv|710||
-|`configure`|fn|priv|732-790|func configure(path, flag string, args []string, out io.W...|
-|`s`|const|priv|762||
-|`p`|const|priv|763||
-|`fields`|const|priv|778||
+|`asInt`|fn|priv|254-269|func asInt(v any) (int, bool)|
+|`isDefault`|method|priv|273-282|func (p parameter) isDefault(value any) bool|
+|`validateValue`|method|priv|286-308|func (p parameter) validateValue(sectionName string, valu...|
+|`parseCLIValue`|method|priv|312-330|func (p parameter) parseCLIValue(raw string) (any, error)|
+|`compact`|fn|priv|334-341|func compact(v any) string|
+|`buf`|const|priv|335||
+|`jsonType`|fn|priv|345-360|func jsonType(v any) string|
+|`sectionNames`|fn|priv|364-370|func sectionNames() []string|
+|`names`|const|priv|365||
+|`names`|method|priv|374-380|func (s section) names() []string|
+|`names`|const|priv|375||
+|`unknown`|fn|priv|384-396|func unknown(obj object, valid []string) string|
+|`extra`|const|priv|385||
+|`validate`|fn|priv|400-425|func validate(root object) error|
+|`prune`|fn|priv|429-452|func prune(root object)|
+|`effective`|method|priv|456-489|func (s section) effective(root object) object|
+|`resolve`|fn|priv|493-519|func resolve(path string) (*section, *parameter, error)|
+|`validSurrogates`|fn|priv|525-545|func validSurrogates(data []byte) bool|
+|`load`|fn|priv|549-565|func load(path string, data []byte) (object, error)|
+|`payload`|const|priv|553||
+|`checkDisabled`|fn|priv|569-580|func checkDisabled(path string) bool|
+|`LoadServiceConfig`|fn|pub|590-655|func LoadServiceConfig(path, home, xdgRuntimeDir string) ...|
+|`persist`|fn|priv|659-689|func persist(path string, root object) error|
+|`bootstrap`|fn|priv|693-701|func bootstrap(path string) error|
+|`usage`|fn|priv|705-719|func usage(flag string) string|
+|`update`|fn|priv|723-750|func update(root object, s *section, p *parameter, values...|
+|`replacement`|const|priv|732||
+|`configure`|fn|priv|754-812|func configure(path, flag string, args []string, out io.W...|
+|`s`|const|priv|784||
+|`p`|const|priv|785||
+|`fields`|const|priv|800||
 
 
 ---
@@ -980,7 +1250,7 @@ import (
 
 ---
 
-# config.go | Go | 140L | 7 symbols | 1 imports | 38 comments
+# config.go | Go | 161L | 8 symbols | 1 imports | 45 comments
 > Path: `src/service/config.go`
 
 ## Imports
@@ -997,15 +1267,23 @@ import (
 - @details Constructed by the CLI configuration loader and reloaded on SIGHUP and SIGUSR1.
 - @satisfies DES-105 DES-119 DES-124 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077
 
-### fn `func DefaultConfig(home, xdgRuntimeDir string) Config` (L40-53)
+### fn `func DefaultConfig(home, xdgRuntimeDir string) Config` (L40-55)
 - @brief Construct default service settings.
 - @details Binds the single shared TCP/IP entry-point listener to 127.0.0.1:8080 with 15s shutdown timeout and canonical monitoring/alerting defaults.
-- @param home User home directory for fallback PID path resolution.
+- @param home User home directory for fallback PID and Web Push state path resolution.
 - @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment value.
 - @return Default Config instance.
-- @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077
+- @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090
 
-### fn `func ResolvePIDFile(configured, home, xdgRuntimeDir string) string` (L63-71)
+### fn `func ResolveWebPushStateFile(configured, home string) string` (L64-69)
+- @brief Resolve the effective Web Push VAPID and subscription state file path.
+- @details Complexity: O(1). Side effects: none.
+- @param configured Explicit web-push-state-file value from configuration (may be empty).
+- @param home User home directory path.
+- @return Resolved Web Push state file path.
+- @satisfies REQ-090
+
+### fn `func ResolvePIDFile(configured, home, xdgRuntimeDir string) string` (L79-87)
 - @brief Resolve the effective PID file path.
 - @details Complexity: O(1). Side effects: none.
 - @param configured Explicit pid-file value from configuration (may be empty).
@@ -1014,7 +1292,7 @@ import (
 - @return Resolved absolute or configured PID file path.
 - @satisfies REQ-058
 
-### fn `func ResolveCORSOrigin(configured, listenHost string, listenPort int) string` (L81-86)
+### fn `func ResolveCORSOrigin(configured, listenHost string, listenPort int) string` (L97-102)
 - @brief Resolve the effective CORS Access-Control-Allow-Origin value.
 - @details Complexity: O(1). Side effects: none.
 - @param configured Explicit cors-origin value from configuration (may be empty).
@@ -1023,13 +1301,13 @@ import (
 - @return Resolved CORS origin string.
 - @satisfies REQ-059
 
-### method `func (c Config) ListenAddr() string` (L93-95)
+### method `func (c Config) ListenAddr() string` (L109-111)
 - @brief Format the shared TCP/IP entry-point bind address.
 - @details Uses net.JoinHostPort to support IPv4 and IPv6 literals.
 - @return Formatted host:port address string.
 - @satisfies DES-119 REQ-056
 
-### method `func (c Config) Validate() error` (L102-140)
+### method `func (c Config) Validate() error` (L118-161)
 - @brief Validate runtime service, monitoring, and alerting configuration invariants.
 - @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting bounds.
 - @return Nil if valid, or a descriptive validation error.
@@ -1040,11 +1318,12 @@ import (
 |---|---|---|---|---|
 |`service`|mod|priv|2-31||
 |`Config`|struct|pub|20-31|type Config struct|
-|`DefaultConfig`|fn|pub|40-53|func DefaultConfig(home, xdgRuntimeDir string) Config|
-|`ResolvePIDFile`|fn|pub|63-71|func ResolvePIDFile(configured, home, xdgRuntimeDir strin...|
-|`ResolveCORSOrigin`|fn|pub|81-86|func ResolveCORSOrigin(configured, listenHost string, lis...|
-|`ListenAddr`|method|pub|93-95|func (c Config) ListenAddr() string|
-|`Validate`|method|pub|102-140|func (c Config) Validate() error|
+|`DefaultConfig`|fn|pub|40-55|func DefaultConfig(home, xdgRuntimeDir string) Config|
+|`ResolveWebPushStateFile`|fn|pub|64-69|func ResolveWebPushStateFile(configured, home string) string|
+|`ResolvePIDFile`|fn|pub|79-87|func ResolvePIDFile(configured, home, xdgRuntimeDir strin...|
+|`ResolveCORSOrigin`|fn|pub|97-102|func ResolveCORSOrigin(configured, listenHost string, lis...|
+|`ListenAddr`|method|pub|109-111|func (c Config) ListenAddr() string|
+|`Validate`|method|pub|118-161|func (c Config) Validate() error|
 
 
 ---
@@ -1107,7 +1386,7 @@ import (
 
 ---
 
-# supervisor.go | Go | 1240L | 26 symbols | 1 imports | 92 comments
+# supervisor.go | Go | 1276L | 29 symbols | 1 imports | 109 comments
 > Path: `src/service/supervisor.go`
 
 ## Imports
@@ -1117,150 +1396,173 @@ import (
 
 ## Definitions
 
-### mod `package service` `priv` (L1-91)
+### mod `package service` `priv` (L1-92)
 - type `type ConfigLoader func() (Config, error)` (L68)
   - @brief Supply live configuration reloading to the supervisor.
   - @details Injected by the CLI package to avoid circular imports.
   - @satisfies REQ-064 REQ-065
 
-### struct `type Options struct` (L74-91)
+### struct `type Options struct` (L74-92)
 - @brief Configure supervisor version, initial config, hooks, monitoring/alerting test injectors, and signal injection.
 - @details Optional Signals, OnReady, WorkerHooks, CommandRunner, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, and MonitoringModules enable deterministic testing without global state.
 - @satisfies DES-105 DES-112 DES-124 CTN-021 REQ-060
 
-### struct `type responseTracker struct` `priv` (L93-96)
+### struct `type responseTracker struct` `priv` (L94-97)
 
-### method `func (rt *responseTracker) WriteHeader(code int)` (L99-102)
+### method `func (rt *responseTracker) WriteHeader(code int)` (L100-103)
 - @brief Record that HTTP response headers have been committed.
 
-### method `func (rt *responseTracker) Write(p []byte) (int, error)` (L105-108)
+### method `func (rt *responseTracker) Write(p []byte) (int, error)` (L106-109)
 - @brief Record implicit header commit on first body write.
 
-### struct `type dispatchJob struct` `priv` (L110-115)
+### struct `type dispatchJob struct` `priv` (L111-116)
 
-### struct `type workerSlot struct` `priv` (L117-122)
+### struct `type workerSlot struct` `priv` (L118-123)
 
-### struct `type Supervisor struct` (L128-151)
+### struct `type Supervisor struct` (L129-152)
 - @brief Coordinate one shared TCP/IP listener, four supervised goroutines, and signal-driven lifecycle transitions.
 - @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, and WaitGroup tracking.
 - @satisfies PRJ-010 PRJ-014 PRJ-015 CTN-005 CTN-014 CTN-018 DES-105 DES-112 DES-119 DES-124 DES-125 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087
 
-### fn `func NewSupervisor(opts Options) *Supervisor` (L159-240)
+### fn `func NewSupervisor(opts Options) *Supervisor` (L160-243)
 - @brief Construct a new service Supervisor with active HTTP, REST, monitoring, and alerting workers.
 - @details Complexity: O(1). Side effects: none until Run is called.
 - @param opts Supervisor configuration and optional test hooks.
 - @return Initialized Supervisor pointer.
 - @satisfies DES-105 DES-112 DES-124 DES-125 REQ-060 REQ-061
 
-### method `func (s *Supervisor) Run() int` (L247-324)
+### method `func (s *Supervisor) Run() int` (L250-327)
 - @brief Execute the supervised service lifecycle until terminated.
 - @details Acquires the PID lock, binds one shared TCP listener, launches all four workers, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
 - @return ExitOK (0) on graceful shutdown, ExitHardRestart (75) on SIGUSR2, or ExitError (1) on startup failure or forced abort.
 - @satisfies PRJ-010 DES-110 DES-111 DES-112 DES-119 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067
 
-### method `func (s *Supervisor) AppStatus() web.AppStatusSnapshot` (L331-359)
+### method `func (s *Supervisor) AppStatus() web.AppStatusSnapshot` (L334-362)
 - @brief Return a thread-safe snapshot of application status.
 - @details Complexity: O(1). Side effects: none. Reports the single shared TCP/IP listening address consistently across ListenAddress, HTTPAddress, and RESTAddress.
 - @return web.AppStatusSnapshot reflecting live counters and bound listening endpoint.
 - @satisfies PRJ-012 DES-119 REQ-069 REQ-071
 
-- const `var lastReload string` `priv` (L340)
-### method `func (s *Supervisor) Threads() []web.ThreadSnapshot` (L366-374)
+- const `var lastReload string` `priv` (L343)
+### method `func (s *Supervisor) Threads() []web.ThreadSnapshot` (L369-377)
 - @brief Return ordered status snapshots for all four supervised workers.
 - @details Complexity: O(1) over four workers. Side effects: none.
 - @return Slice of four web.ThreadSnapshot entries.
 - @satisfies PRJ-012 DES-112 REQ-061 REQ-069
 
-### method `func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetrics, error)` (L381-383)
+### method `func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetrics, error)` (L384-386)
 - @brief Collect host CPU, load, memory, and uptime metrics.
 - @details Delegates to sysinfo.Collector.
 - @return sysinfo.SystemMetrics snapshot or error.
 - @satisfies PRJ-012 DES-106 REQ-070
 
-### method `func (s *Supervisor) MonitoringStatus() monitoring.Snapshot` (L390-392)
+### method `func (s *Supervisor) MonitoringStatus() monitoring.Snapshot` (L393-395)
 - @brief Return a thread-safe snapshot of modular monitoring state and module probe results.
 - @details Delegates to monitoring.Runner.Snapshot.
 - @return monitoring.Snapshot copy.
 - @satisfies PRJ-014 DES-121 DES-126 REQ-088
 
-### method `func (s *Supervisor) AlertingStatus() alerting.Snapshot` (L399-401)
+### method `func (s *Supervisor) AlertingStatus() alerting.Snapshot` (L402-404)
 - @brief Return a thread-safe snapshot of alerting hysteresis states and recent delivery events.
-- @details Delegates to alerting.Engine.Snapshot; never exposes Pushover credentials.
+- @details Delegates to alerting.Engine.Snapshot; never exposes Pushover or Web Push secrets.
 - @return alerting.Snapshot copy.
 - @satisfies PRJ-015 CTN-020 DES-122 DES-126 REQ-088
 
-### method `func (s *Supervisor) CORSOrigin() string` (L408-418)
+### method `func (s *Supervisor) WebPushConfig() alerting.WebPushConfigSnapshot` (L411-413)
+- @brief Return secret-free Web Push configuration and subscriber count.
+- @details Delegates to alerting.Engine.WebPushConfig.
+- @return alerting.WebPushConfigSnapshot copy.
+- @satisfies CTN-020 REQ-092
+
+### method `func (s *Supervisor) SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error)` (L421-423)
+- @brief Register or update a browser Web Push subscription via the alerting engine.
+- @details Delegates to alerting.Engine.SubscribeWebPush.
+- @param sub Candidate browser WebPushSubscription.
+- @return Updated alerting.WebPushConfigSnapshot and any error.
+- @satisfies CTN-020 DES-127 REQ-093
+
+### method `func (s *Supervisor) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPushConfigSnapshot, error)` (L431-433)
+- @brief Remove a browser Web Push subscription via the alerting engine.
+- @details Delegates to alerting.Engine.UnsubscribeWebPush.
+- @param endpoint Exact subscription endpoint URL to remove.
+- @return Removed flag, updated alerting.WebPushConfigSnapshot, and any error.
+- @satisfies DES-127 REQ-093
+
+### method `func (s *Supervisor) CORSOrigin() string` (L440-450)
 - @brief Resolve the active CORS origin from current config and the single bound listening address.
 - @details Automatically derives http://<bound-addr> when rest_server:cors-origin is empty.
 - @return Configured or auto-derived CORS origin string.
 - @satisfies REQ-059 REQ-069
 
-### method `func (s *Supervisor) Now() time.Time` (L425-430)
+### method `func (s *Supervisor) Now() time.Time` (L457-462)
 - @brief Return the current UTC timestamp (using injected clock when configured).
 - @details Complexity: O(1).
 - @return Current time.Time in UTC.
 - @satisfies REQ-069 DES-124
 
-### method `func (s *Supervisor) ListenAddress() string` (L437-441)
+### method `func (s *Supervisor) ListenAddress() string` (L469-473)
 - @brief Return the live bound shared TCP/IP entry-point address.
 - @details Useful when binding port 0 in tests or inspecting the single runtime endpoint.
 - @return Bound host:port string.
 - @satisfies DES-119 REQ-056 REQ-068 REQ-069
 
-### method `func (s *Supervisor) HTTPAddress() string` (L448-450)
+### method `func (s *Supervisor) HTTPAddress() string` (L480-482)
 - @brief Return the live bound HTTP address on the shared listener.
 - @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
 - @return Bound host:port string.
 - @satisfies DES-119 REQ-068
 
-### method `func (s *Supervisor) RESTAddress() string` (L457-459)
+### method `func (s *Supervisor) RESTAddress() string` (L489-491)
 - @brief Return the live bound REST address on the shared listener.
 - @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
 - @return Bound host:port string.
 - @satisfies DES-119 REQ-069
 
-### method `func (s *Supervisor) currentConfig() Config` `priv` (L462-466)
+### method `func (s *Supervisor) currentConfig() Config` `priv` (L494-498)
 - @brief Return a copy of the active Config under read lock.
 
-### method `func (s *Supervisor) getLogger() *Logger` `priv` (L469-473)
+### method `func (s *Supervisor) getLogger() *Logger` `priv` (L501-505)
 - @brief Return the active Logger under read lock.
 
-### method `func (s *Supervisor) setLogger(l *Logger)` `priv` (L476-490)
+### method `func (s *Supervisor) setLogger(l *Logger)` `priv` (L508-522)
 - @brief Swap the active Logger safely under write lock and propagate to monitoring and alerting workers.
 
-### method `func (s *Supervisor) setWorkerState(id, state, detail, errMsg string)` `priv` (L494-515)
+### method `func (s *Supervisor) setWorkerState(id, state, detail, errMsg string)` `priv` (L526-547)
 - @brief Update a worker's observable state and log the transition.
 - @satisfies DES-112 REQ-061 REQ-063
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`service`|mod|priv|1-91||
+|`service`|mod|priv|1-92||
 |`service.ConfigLoader`|type|pub|68||
-|`Options`|struct|pub|74-91|type Options struct|
-|`responseTracker`|struct|priv|93-96|type responseTracker struct|
-|`WriteHeader`|method|pub|99-102|func (rt *responseTracker) WriteHeader(code int)|
-|`Write`|method|pub|105-108|func (rt *responseTracker) Write(p []byte) (int, error)|
-|`dispatchJob`|struct|priv|110-115|type dispatchJob struct|
-|`workerSlot`|struct|priv|117-122|type workerSlot struct|
-|`Supervisor`|struct|pub|128-151|type Supervisor struct|
-|`NewSupervisor`|fn|pub|159-240|func NewSupervisor(opts Options) *Supervisor|
-|`Run`|method|pub|247-324|func (s *Supervisor) Run() int|
-|`AppStatus`|method|pub|331-359|func (s *Supervisor) AppStatus() web.AppStatusSnapshot|
-|`lastReload`|const|priv|340||
-|`Threads`|method|pub|366-374|func (s *Supervisor) Threads() []web.ThreadSnapshot|
-|`SystemMetrics`|method|pub|381-383|func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetri...|
-|`MonitoringStatus`|method|pub|390-392|func (s *Supervisor) MonitoringStatus() monitoring.Snapshot|
-|`AlertingStatus`|method|pub|399-401|func (s *Supervisor) AlertingStatus() alerting.Snapshot|
-|`CORSOrigin`|method|pub|408-418|func (s *Supervisor) CORSOrigin() string|
-|`Now`|method|pub|425-430|func (s *Supervisor) Now() time.Time|
-|`ListenAddress`|method|pub|437-441|func (s *Supervisor) ListenAddress() string|
-|`HTTPAddress`|method|pub|448-450|func (s *Supervisor) HTTPAddress() string|
-|`RESTAddress`|method|pub|457-459|func (s *Supervisor) RESTAddress() string|
-|`currentConfig`|method|priv|462-466|func (s *Supervisor) currentConfig() Config|
-|`getLogger`|method|priv|469-473|func (s *Supervisor) getLogger() *Logger|
-|`setLogger`|method|priv|476-490|func (s *Supervisor) setLogger(l *Logger)|
-|`setWorkerState`|method|priv|494-515|func (s *Supervisor) setWorkerState(id, state, detail, er...|
+|`Options`|struct|pub|74-92|type Options struct|
+|`responseTracker`|struct|priv|94-97|type responseTracker struct|
+|`WriteHeader`|method|pub|100-103|func (rt *responseTracker) WriteHeader(code int)|
+|`Write`|method|pub|106-109|func (rt *responseTracker) Write(p []byte) (int, error)|
+|`dispatchJob`|struct|priv|111-116|type dispatchJob struct|
+|`workerSlot`|struct|priv|118-123|type workerSlot struct|
+|`Supervisor`|struct|pub|129-152|type Supervisor struct|
+|`NewSupervisor`|fn|pub|160-243|func NewSupervisor(opts Options) *Supervisor|
+|`Run`|method|pub|250-327|func (s *Supervisor) Run() int|
+|`AppStatus`|method|pub|334-362|func (s *Supervisor) AppStatus() web.AppStatusSnapshot|
+|`lastReload`|const|priv|343||
+|`Threads`|method|pub|369-377|func (s *Supervisor) Threads() []web.ThreadSnapshot|
+|`SystemMetrics`|method|pub|384-386|func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetri...|
+|`MonitoringStatus`|method|pub|393-395|func (s *Supervisor) MonitoringStatus() monitoring.Snapshot|
+|`AlertingStatus`|method|pub|402-404|func (s *Supervisor) AlertingStatus() alerting.Snapshot|
+|`WebPushConfig`|method|pub|411-413|func (s *Supervisor) WebPushConfig() alerting.WebPushConf...|
+|`SubscribeWebPush`|method|pub|421-423|func (s *Supervisor) SubscribeWebPush(sub alerting.WebPus...|
+|`UnsubscribeWebPush`|method|pub|431-433|func (s *Supervisor) UnsubscribeWebPush(endpoint string) ...|
+|`CORSOrigin`|method|pub|440-450|func (s *Supervisor) CORSOrigin() string|
+|`Now`|method|pub|457-462|func (s *Supervisor) Now() time.Time|
+|`ListenAddress`|method|pub|469-473|func (s *Supervisor) ListenAddress() string|
+|`HTTPAddress`|method|pub|480-482|func (s *Supervisor) HTTPAddress() string|
+|`RESTAddress`|method|pub|489-491|func (s *Supervisor) RESTAddress() string|
+|`currentConfig`|method|priv|494-498|func (s *Supervisor) currentConfig() Config|
+|`getLogger`|method|priv|501-505|func (s *Supervisor) getLogger() *Logger|
+|`setLogger`|method|priv|508-522|func (s *Supervisor) setLogger(l *Logger)|
+|`setWorkerState`|method|priv|526-547|func (s *Supervisor) setWorkerState(id, state, detail, er...|
 
 
 ---
@@ -1476,61 +1778,124 @@ import (
 
 ---
 
-# app.js | JavaScript | 336L | 14 symbols | 0 imports | 0 comments
+# app.js | JavaScript | 740L | 33 symbols | 0 imports | 3 comments
 > Path: `src/web/assets/app.js`
 
 ## Definitions
 
-### fn `const byId = (id) => document.getElementById(id)` (L4-18)
+- const `const THEME_STORAGE_KEY = "systemmonitor-theme-mode";` (L9)
+- @brief Embedded responsive web dashboard, theme manager, and Web Push client.
+- @details Polls same-origin /api/v1/status, manages prefers-color-scheme light/dark themes with localStorage persistence, registers /sw.js for background Web Push notifications, and emits deduplicated foreground fallback alerts.
+- @satisfies PRJ-013 CTN-016 CTN-020 DES-114 DES-126 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098
+- const `const THEME_COLORS = {` (L10)
+- const `const VALID_THEME_MODES = ["auto", "light", "dark"];` (L14)
+### fn `const byId = (id) => document.getElementById(id)` (L16-28)
 
-### fn `function formatBytes(bytes)` (L6-18)
+### fn `function safeReadStorage(key)` (L32-41)
 
-### fn `function formatDuration(seconds)` (L20-35)
+### fn `function safeWriteStorage(key, value)` (L43-51)
 
-### fn `function updateClock()` (L37-41)
+### fn `function resolveEffectiveTheme(mode)` (L53-61)
 
-### fn `function stateClass(state)` (L43-63)
+### fn `function applyTheme(mode)` (L63-92)
 
-### fn `function setText(id, value)` (L65-70)
+### fn `function initTheme()` (L94-121)
 
-### fn `function appendCell(tr, text)` (L72-76)
+### fn `const onThemeChange = () =>` (L97-101)
 
-### fn `function appendPillCell(tr, label, state)` (L78-85)
+### fn `function formatBytes(bytes)` (L123-135)
 
-### fn `function renderMonitoring(mon)` (L87-129)
+### fn `function formatDuration(seconds)` (L137-152)
 
-### fn `function renderAlerting(alerting)` (L131-190)
+### fn `function updateClock()` (L154-158)
 
-### fn `function setBar(id, pct)` (L192-195)
+### fn `function stateClass(state)` (L160-180)
 
-### fn `function renderStatus(data)` (L197-281)
+### fn `function setText(id, value)` (L182-187)
 
-### fn `async function start()` (L283-333)
+### fn `function appendCell(tr, text)` (L189-193)
 
-### fn `async function poll()` (L309-329)
+### fn `function appendPillCell(tr, label, state)` (L195-202)
+
+### fn `function urlBase64ToUint8Array(base64String)` (L204-213)
+
+### fn `function isIOSDevice()` (L215-224)
+
+### fn `function isStandaloneMode()` (L226-237)
+
+### fn `function isSecureOrigin()` (L239-247)
+
+### fn `function showPushGuide(message)` (L249-265)
+
+### fn `function updatePushControlsUI(statusText)` (L267-276)
+
+### fn `function hasPushRuntime()` (L278-288)
+
+### fn `async function initWebPush()` (L290-354)
+
+### fn `async function handlePushToggleClick()` (L356-410)
+
+### fn `function maybeEmitForegroundFallback(events)` (L412-451)
+
+### fn `function renderMonitoring(mon)` (L453-495)
+
+### fn `function renderAlerting(alerting)` (L497-562)
+
+### fn `function setBar(id, pct)` (L564-571)
+
+### fn `function renderStatus(data)` (L573-667)
+
+### fn `async function start()` (L669-737)
+
+### fn `async function poll()` (L702-732)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`byId`|fn||4-18|const byId = (id) => document.getElementById(id)|
-|`formatBytes`|fn||6-18|function formatBytes(bytes)|
-|`formatDuration`|fn||20-35|function formatDuration(seconds)|
-|`updateClock`|fn||37-41|function updateClock()|
-|`stateClass`|fn||43-63|function stateClass(state)|
-|`setText`|fn||65-70|function setText(id, value)|
-|`appendCell`|fn||72-76|function appendCell(tr, text)|
-|`appendPillCell`|fn||78-85|function appendPillCell(tr, label, state)|
-|`renderMonitoring`|fn||87-129|function renderMonitoring(mon)|
-|`renderAlerting`|fn||131-190|function renderAlerting(alerting)|
-|`setBar`|fn||192-195|function setBar(id, pct)|
-|`renderStatus`|fn||197-281|function renderStatus(data)|
-|`start`|fn||283-333|async function start()|
-|`poll`|fn||309-329|async function poll()|
+|`THEME_STORAGE_KEY`|const||9||
+|`THEME_COLORS`|const||10||
+|`VALID_THEME_MODES`|const||14||
+|`byId`|fn||16-28|const byId = (id) => document.getElementById(id)|
+|`safeReadStorage`|fn||32-41|function safeReadStorage(key)|
+|`safeWriteStorage`|fn||43-51|function safeWriteStorage(key, value)|
+|`resolveEffectiveTheme`|fn||53-61|function resolveEffectiveTheme(mode)|
+|`applyTheme`|fn||63-92|function applyTheme(mode)|
+|`initTheme`|fn||94-121|function initTheme()|
+|`onThemeChange`|fn||97-101|const onThemeChange = () =>|
+|`formatBytes`|fn||123-135|function formatBytes(bytes)|
+|`formatDuration`|fn||137-152|function formatDuration(seconds)|
+|`updateClock`|fn||154-158|function updateClock()|
+|`stateClass`|fn||160-180|function stateClass(state)|
+|`setText`|fn||182-187|function setText(id, value)|
+|`appendCell`|fn||189-193|function appendCell(tr, text)|
+|`appendPillCell`|fn||195-202|function appendPillCell(tr, label, state)|
+|`urlBase64ToUint8Array`|fn||204-213|function urlBase64ToUint8Array(base64String)|
+|`isIOSDevice`|fn||215-224|function isIOSDevice()|
+|`isStandaloneMode`|fn||226-237|function isStandaloneMode()|
+|`isSecureOrigin`|fn||239-247|function isSecureOrigin()|
+|`showPushGuide`|fn||249-265|function showPushGuide(message)|
+|`updatePushControlsUI`|fn||267-276|function updatePushControlsUI(statusText)|
+|`hasPushRuntime`|fn||278-288|function hasPushRuntime()|
+|`initWebPush`|fn||290-354|async function initWebPush()|
+|`handlePushToggleClick`|fn||356-410|async function handlePushToggleClick()|
+|`maybeEmitForegroundFallback`|fn||412-451|function maybeEmitForegroundFallback(events)|
+|`renderMonitoring`|fn||453-495|function renderMonitoring(mon)|
+|`renderAlerting`|fn||497-562|function renderAlerting(alerting)|
+|`setBar`|fn||564-571|function setBar(id, pct)|
+|`renderStatus`|fn||573-667|function renderStatus(data)|
+|`start`|fn||669-737|async function start()|
+|`poll`|fn||702-732|async function poll()|
 
 
 ---
 
-# http_server.go | Go | 60L | 1 symbols | 1 imports | 1 comments
+# sw.js | JavaScript | 78L | 0 symbols | 0 imports | 1 comments
+> Path: `src/web/assets/sw.js`
+
+
+---
+
+# http_server.go | Go | 83L | 5 symbols | 1 imports | 14 comments
 > Path: `src/web/http_server.go`
 
 ## Imports
@@ -1541,16 +1906,37 @@ import (
 ## Definitions
 
 ### mod `package web` `priv` (L2-21)
+- const `var assetsFS embed.FS` `priv` (L12)
+
+### struct `type HTTPConfig struct` (L18-21)
+- @brief Carry runtime configuration for the embedded web application.
+- @details Serialized as JSON so the static JavaScript UI receives the REST base URL (empty string for same-origin polling) and polling interval.
+- @satisfies DES-114 REQ-068
+
+### fn `func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler` (L29-72)
+- @brief Construct the embedded HTTP server handler.
+- @details Uses Go 1.22 ServeMux routing with no-store caching on /config.json, manifest MIME type on /manifest.webmanifest, Service-Worker-Allowed header on /sw.js, and embedded static files at /.
+- @param cfgFn Callback returning the current runtime HTTPConfig snapshot.
+- @return Configured http.Handler.
+- @satisfies PRJ-005 PRJ-013 CTN-005 CTN-014 CTN-016 DES-107 DES-114 DES-130 DES-131 DES-132 REQ-068 REQ-071 REQ-097 REQ-098
+
+### fn `func writeJSON(w http.ResponseWriter, status int, payload any)` `priv` (L76-83)
+- @brief Encode one JSON payload with UTF-8 content type and no-store cache headers.
+- @satisfies DES-113 REQ-068 REQ-069
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
 |`web`|mod|priv|2-21||
+|`web.assetsFS`|const|priv|12||
+|`HTTPConfig`|struct|pub|18-21|type HTTPConfig struct|
+|`NewHTTPHandler`|fn|pub|29-72|func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler|
+|`writeJSON`|fn|priv|76-83|func writeJSON(w http.ResponseWriter, status int, payload...|
 
 
 ---
 
-# rest_server.go | Go | 155L | 6 symbols | 1 imports | 20 comments
+# rest_server.go | Go | 233L | 10 symbols | 1 imports | 20 comments
 > Path: `src/web/rest_server.go`
 
 ## Imports
@@ -1560,43 +1946,52 @@ import (
 
 ## Definitions
 
-### mod `package web` `priv` (L1-26)
+### mod `package web` `priv` (L1-32)
+- const `const maxPushRequestBodyBytes = 16384` `priv` (L16)
 
-### struct `type ThreadSnapshot struct` (L16-26)
+### struct `type ThreadSnapshot struct` (L22-32)
 - @brief Represent a point-in-time worker thread state snapshot.
 - @details Returned by /api/v1/threads and embedded in /api/v1/status.
 - @satisfies PRJ-012 DES-112 REQ-061 REQ-069
 
-### struct `type AppStatusSnapshot struct` (L32-46)
+### struct `type AppStatusSnapshot struct` (L38-52)
 - @brief Represent a point-in-time service status snapshot.
 - @details Returned inside /api/v1/status alongside threads and system metrics.
 - @satisfies PRJ-012 REQ-069 REQ-071
 
-### iface `type StatusProvider interface` (L52-60)
+### iface `type StatusProvider interface` (L58-69)
 - @brief Decouple REST handlers from the concrete supervisor implementation.
 - @details All methods must be safe for concurrent HTTP handler invocation.
-- @satisfies DES-107 DES-113 DES-126 REQ-069 REQ-088
+- @satisfies DES-107 DES-113 DES-126 REQ-069 REQ-088 REQ-092 REQ-093
 
-### fn `func NewRESTHandler(provider StatusProvider) http.Handler` (L68-135)
+### struct `type unsubscribeRequest struct` `priv` (L71-73)
+
+### fn `func NewRESTHandler(provider StatusProvider) http.Handler` (L81-213)
 - @brief Build the REST API HTTP handler.
-- @details Registers GET /api/v1/health, /api/v1/status, /api/v1/threads, /api/v1/system, /api/v1/monitoring, and /api/v1/alerts with CORS and no-store headers.
-- @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, and alerting snapshots.
+- @details Registers GET /api/v1/{health,status,threads,system,monitoring,alerts,push/config} and POST /api/v1/push/{subscribe,unsubscribe} with CORS and no-store headers.
+- @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, alerting, and Web Push state.
 - @return Configured http.Handler.
-- @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 REQ-069 REQ-088
+- @satisfies PRJ-005 PRJ-012 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 REQ-069 REQ-088 REQ-092 REQ-093
 
-### fn `func corsMiddleware(provider StatusProvider, next http.Handler) http.Handler` `priv` (L139-155)
+- const `var sub alerting.WebPushSubscription` `priv` (L152)
+- const `var req unsubscribeRequest` `priv` (L182)
+### fn `func corsMiddleware(provider StatusProvider, next http.Handler) http.Handler` `priv` (L217-233)
 - @brief Apply configured CORS headers and handle OPTIONS preflight requests.
 - @satisfies DES-113 REQ-059 REQ-069
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`web`|mod|priv|1-26||
-|`ThreadSnapshot`|struct|pub|16-26|type ThreadSnapshot struct|
-|`AppStatusSnapshot`|struct|pub|32-46|type AppStatusSnapshot struct|
-|`StatusProvider`|iface|pub|52-60|type StatusProvider interface|
-|`NewRESTHandler`|fn|pub|68-135|func NewRESTHandler(provider StatusProvider) http.Handler|
-|`corsMiddleware`|fn|priv|139-155|func corsMiddleware(provider StatusProvider, next http.Ha...|
+|`web`|mod|priv|1-32||
+|`web.maxPushRequestBodyBytes`|const|priv|16||
+|`ThreadSnapshot`|struct|pub|22-32|type ThreadSnapshot struct|
+|`AppStatusSnapshot`|struct|pub|38-52|type AppStatusSnapshot struct|
+|`StatusProvider`|iface|pub|58-69|type StatusProvider interface|
+|`unsubscribeRequest`|struct|priv|71-73|type unsubscribeRequest struct|
+|`NewRESTHandler`|fn|pub|81-213|func NewRESTHandler(provider StatusProvider) http.Handler|
+|`sub`|const|priv|152||
+|`req`|const|priv|182||
+|`corsMiddleware`|fn|priv|217-233|func corsMiddleware(provider StatusProvider, next http.Ha...|
 
 
 ---
@@ -1605,60 +2000,69 @@ import (
 
 | Requirement ID | Symbols |
 |---|---|
-| **CTN-005** | `src/cli/core.go:Run (L48)`, `src/service/supervisor.go:Supervisor (L128)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
+| **CTN-005** | `src/cli/core.go:Run (L48)`, `src/service/supervisor.go:Supervisor (L129)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/http_server.go:NewHTTPHandler (L29)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
 | **CTN-006** | `src/cli/core.go:Run (L48)`, `src/cli/version_check.go:fetch (L62)` |
 | **CTN-007** | `src/cli/version_check.go:saveCache (L141)` |
 | **CTN-008** | `src/cli/version_check.go:checkVersions (L156)` |
 | **CTN-009** | `src/cli/management.go:upgrade (L56)`, `src/cli/management.go:uninstall (L99)` |
-| **CTN-014** | `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/syslog.go:Logger (L17)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
+| **CTN-014** | `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/syslog.go:Logger (L17)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/http_server.go:NewHTTPHandler (L29)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **CTN-016** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:NewHTTPHandler (L29)` |
 | **CTN-017** | `src/cli/config.go:schema (L49)`, `src/service/config.go:DefaultConfig (L40)` |
-| **CTN-018** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L118)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L128)` |
+| **CTN-018** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:keyPair (L255)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:deriveAES128GCMKeys (L631)`, `src/alerting/webpush.go:hkdfExtractSHA256 (L647)`, `src/alerting/webpush.go:hkdfExpandSHA256 (L658)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L129)` |
 | **CTN-019** | `src/monitoring/monitoring.go:LogSink (L36)`, `src/monitoring/monitoring.go:Module (L136)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/systemctl.go:SystemctlModule (L56)` |
-| **CTN-020** | `src/alerting/engine.go:LogSink (L58)`, `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:PushoverConfigured (L104)`, `src/alerting/engine.go:AlertKeySnapshot (L139)`, `src/alerting/engine.go:Event (L156)`, `src/alerting/engine.go:Snapshot (L171)`, `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/engine.go:planNotificationLocked (L422)`, `src/alerting/engine.go:deliverNotification (L496)`, `src/alerting/engine.go:Snapshot (L555)`, `src/alerting/engine.go:formatMessage (L622)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:Send (L118)`, `src/service/supervisor.go:AlertingStatus (L399)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
-| **CTN-021** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:Send (L118)`, `src/cli/config.go:schema (L49)`, `src/service/supervisor.go:Options (L74)` |
+| **CTN-020** | `src/alerting/engine.go:LogSink (L59)`, `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:PushoverConfigured (L111)`, `src/alerting/engine.go:AlertKeySnapshot (L152)`, `src/alerting/engine.go:Event (L169)`, `src/alerting/engine.go:Snapshot (L185)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:WebPushConfig (L368)`, `src/alerting/engine.go:SubscribeWebPush (L402)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/engine.go:planNotificationLocked (L576)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/engine.go:Snapshot (L822)`, `src/alerting/engine.go:formatMessage (L895)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushConfigSnapshot (L105)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:Secrets (L234)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:AlertingStatus (L402)`, `src/service/supervisor.go:WebPushConfig (L411)`, `src/service/supervisor.go:SubscribeWebPush (L421)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **CTN-021** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:Send (L129)`, `src/cli/config.go:schema (L49)`, `src/service/supervisor.go:Options (L74)` |
 | **DES-003** | `src/cli/core.go:Run (L48)` |
 | **DES-004** | `src/cli/core.go:Run (L48)` |
 | **DES-005** | `src/cli/management.go:upgrade (L56)`, `src/cli/management.go:uninstall (L99)` |
 | **DES-006** | `src/cli/version_check.go:checkVersions (L156)` |
 | **DES-007** | `src/cli/version_check.go:checkVersions (L156)` |
 | **DES-008** | `src/cli/version_check.go:notify (L33)` |
-| **DES-010** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:sectionNames (L345)`, `src/cli/config.go:names (L355)` |
+| **DES-010** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:sectionNames (L364)`, `src/cli/config.go:names (L374)` |
 | **DES-012** | `src/cli/render.go:write (L53)`, `src/cli/render.go:render (L171)` |
 | **DES-013** | `src/cli/management_test.go:TestDisplayWidthAndVersionTuples (L97)`, `src/cli/render.go:table (L13)` |
-| **DES-014** | `src/cli/config.go:persist (L637)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
+| **DES-014** | `src/cli/config.go:persist (L659)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
 | **DES-053** | `src/cli/render.go:table (L13)` |
 | **DES-054** | `src/cli/render.go:table (L13)` |
 | **DES-055** | `src/cli/render.go:table (L13)` |
 | **DES-056** | `src/cli/render.go:table (L13)` |
-| **DES-058** | `src/cli/config.go:resolve (L474)`, `src/cli/config.go:LoadServiceConfig (L571)` |
+| **DES-058** | `src/cli/config.go:resolve (L493)`, `src/cli/config.go:LoadServiceConfig (L590)` |
 | **DES-072** | `src/cli/core.go:Version (L23)` |
-| **DES-101** | `src/cli/config.go:isDefault (L254)`, `src/cli/config.go:prune (L410)`, `src/cli/config.go:update (L701)` |
+| **DES-101** | `src/cli/config.go:isDefault (L273)`, `src/cli/config.go:prune (L429)`, `src/cli/config.go:update (L723)` |
 | **DES-102** | `src/cli/render.go:table (L13)` |
-| **DES-105** | `src/service/config.go:Config (L20)`, `src/service/pidfile.go:PIDFile (L16)`, `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:NewSupervisor (L159)`, `src/service/syslog.go:Logger (L17)` |
-| **DES-106** | `src/service/supervisor.go:SystemMetrics (L381)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)` |
-| **DES-107** | `src/web/rest_server.go:StatusProvider (L52)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
-| **DES-108** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:asInt (L235)`, `src/cli/config.go:isDefault (L254)`, `src/cli/config.go:validateValue (L267)`, `src/cli/config.go:parseCLIValue (L293)`, `src/cli/config.go:validate (L381)`, `src/cli/config.go:prune (L410)`, `src/cli/config.go:effective (L437)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/cli/config.go:update (L701)` |
+| **DES-105** | `src/service/config.go:Config (L20)`, `src/service/pidfile.go:PIDFile (L16)`, `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:NewSupervisor (L160)`, `src/service/syslog.go:Logger (L17)` |
+| **DES-106** | `src/service/supervisor.go:SystemMetrics (L384)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)` |
+| **DES-107** | `src/web/http_server.go:NewHTTPHandler (L29)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **DES-108** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:asInt (L254)`, `src/cli/config.go:isDefault (L273)`, `src/cli/config.go:validateValue (L286)`, `src/cli/config.go:parseCLIValue (L312)`, `src/cli/config.go:validate (L400)`, `src/cli/config.go:prune (L429)`, `src/cli/config.go:effective (L456)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/cli/config.go:update (L723)` |
 | **DES-109** | `src/cli/render.go:printNode (L69)`, `src/cli/render.go:infoNode (L107)`, `src/cli/render.go:render (L171)` |
-| **DES-110** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/pidfile.go:Path (L75)`, `src/service/pidfile.go:PID (L87)`, `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Run (L247)` |
-| **DES-111** | `src/service/supervisor.go:Run (L247)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:UsingSyslog (L101)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:Close (L145)`, `src/service/syslog.go:log (L161)`, `src/service/syslog.go:writeFallback (L187)`, `src/service/syslog.go:writeFallbackLocked (L195)` |
-| **DES-112** | `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:NewSupervisor (L159)`, `src/service/supervisor.go:Run (L247)`, `src/service/supervisor.go:Threads (L366)`, `src/service/supervisor.go:setWorkerState (L494)`, `src/web/rest_server.go:ThreadSnapshot (L16)` |
-| **DES-113** | `src/web/rest_server.go:StatusProvider (L52)`, `src/web/rest_server.go:NewRESTHandler (L68)`, `src/web/rest_server.go:corsMiddleware (L139)` |
-| **DES-119** | `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:ListenAddr (L93)`, `src/service/config.go:Validate (L102)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:Run (L247)`, `src/service/supervisor.go:AppStatus (L331)`, `src/service/supervisor.go:ListenAddress (L437)`, `src/service/supervisor.go:HTTPAddress (L448)`, `src/service/supervisor.go:RESTAddress (L457)` |
+| **DES-110** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/pidfile.go:Path (L75)`, `src/service/pidfile.go:PID (L87)`, `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Run (L250)` |
+| **DES-111** | `src/service/supervisor.go:Run (L250)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:UsingSyslog (L101)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:Close (L145)`, `src/service/syslog.go:log (L161)`, `src/service/syslog.go:writeFallback (L187)`, `src/service/syslog.go:writeFallbackLocked (L195)` |
+| **DES-112** | `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:NewSupervisor (L160)`, `src/service/supervisor.go:Run (L250)`, `src/service/supervisor.go:Threads (L369)`, `src/service/supervisor.go:setWorkerState (L526)`, `src/web/rest_server.go:ThreadSnapshot (L22)` |
+| **DES-113** | `src/web/http_server.go:writeJSON (L76)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)`, `src/web/rest_server.go:corsMiddleware (L217)` |
+| **DES-114** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:HTTPConfig (L18)`, `src/web/http_server.go:NewHTTPHandler (L29)` |
+| **DES-119** | `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:ListenAddr (L109)`, `src/service/config.go:Validate (L118)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:Run (L250)`, `src/service/supervisor.go:AppStatus (L334)`, `src/service/supervisor.go:ListenAddress (L469)`, `src/service/supervisor.go:HTTPAddress (L480)`, `src/service/supervisor.go:RESTAddress (L489)` |
 | **DES-120** | `src/monitoring/monitoring.go:LogSink (L36)`, `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:Module (L136)`, `src/monitoring/monitoring.go:Registry (L146)`, `src/monitoring/monitoring.go:NewRegistry (L157)`, `src/monitoring/monitoring.go:Register (L168)`, `src/monitoring/monitoring.go:Modules (L186)`, `src/monitoring/monitoring.go:RunnerOptions (L200)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:NewRunner (L232)`, `src/monitoring/monitoring.go:SetLogger (L265)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:NewSystemctlModule (L66)`, `src/monitoring/systemctl.go:Name (L78)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/monitoring/systemctl.go:Probe (L98)` |
-| **DES-121** | `src/monitoring/monitoring.go:DefaultConfig (L57)`, `src/monitoring/monitoring.go:normalized (L67)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:cloneSample (L98)`, `src/monitoring/monitoring.go:ModuleStatus (L111)`, `src/monitoring/monitoring.go:Snapshot (L124)`, `src/monitoring/monitoring.go:RunnerOptions (L200)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:NewRunner (L232)`, `src/monitoring/monitoring.go:UpdateConfig (L276)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/monitoring/monitoring.go:probeModuleIsolated (L396)`, `src/monitoring/monitoring.go:Snapshot (L445)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)`, `src/service/supervisor.go:MonitoringStatus (L390)` |
-| **DES-122** | `src/alerting/engine.go:LogSink (L58)`, `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:AlertKeySnapshot (L139)`, `src/alerting/engine.go:Event (L156)`, `src/alerting/engine.go:Snapshot (L171)`, `src/alerting/engine.go:EngineOptions (L193)`, `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:NewEngine (L244)`, `src/alerting/engine.go:SetLogger (L282)`, `src/alerting/engine.go:UpdateConfig (L293)`, `src/alerting/engine.go:Run (L306)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/engine.go:Snapshot (L555)`, `src/alerting/engine.go:recordEventLocked (L664)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/service/supervisor.go:AlertingStatus (L399)` |
-| **DES-123** | `src/alerting/engine.go:EngineOptions (L193)`, `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:NewEngine (L244)`, `src/alerting/engine.go:deliverNotification (L496)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:Send (L118)` |
-| **DES-124** | `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:Validate (L102)`, `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:NewSupervisor (L159)`, `src/service/supervisor.go:Now (L425)` |
-| **DES-125** | `src/alerting/engine.go:Run (L306)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:RunnerOptions (L200)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:NewSupervisor (L159)` |
-| **DES-126** | `src/alerting/engine.go:Snapshot (L171)`, `src/alerting/engine.go:Snapshot (L555)`, `src/monitoring/monitoring.go:Snapshot (L124)`, `src/monitoring/monitoring.go:Snapshot (L445)`, `src/service/supervisor.go:MonitoringStatus (L390)`, `src/service/supervisor.go:AlertingStatus (L399)`, `src/web/rest_server.go:StatusProvider (L52)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
+| **DES-121** | `src/monitoring/monitoring.go:DefaultConfig (L57)`, `src/monitoring/monitoring.go:normalized (L67)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:cloneSample (L98)`, `src/monitoring/monitoring.go:ModuleStatus (L111)`, `src/monitoring/monitoring.go:Snapshot (L124)`, `src/monitoring/monitoring.go:RunnerOptions (L200)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:NewRunner (L232)`, `src/monitoring/monitoring.go:UpdateConfig (L276)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/monitoring/monitoring.go:probeModuleIsolated (L396)`, `src/monitoring/monitoring.go:Snapshot (L445)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)`, `src/service/supervisor.go:MonitoringStatus (L393)` |
+| **DES-122** | `src/alerting/engine.go:LogSink (L59)`, `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:AlertKeySnapshot (L152)`, `src/alerting/engine.go:Event (L169)`, `src/alerting/engine.go:Snapshot (L185)`, `src/alerting/engine.go:EngineOptions (L209)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:NewEngine (L264)`, `src/alerting/engine.go:SetLogger (L323)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/alerting/engine.go:Run (L456)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/engine.go:Snapshot (L822)`, `src/alerting/engine.go:recordEventLocked (L937)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/service/supervisor.go:AlertingStatus (L402)` |
+| **DES-123** | `src/alerting/engine.go:EngineOptions (L209)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:NewEngine (L264)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)` |
+| **DES-124** | `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:Validate (L118)`, `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:NewSupervisor (L160)`, `src/service/supervisor.go:Now (L457)` |
+| **DES-125** | `src/alerting/engine.go:Run (L456)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:RunnerOptions (L200)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:NewSupervisor (L160)` |
+| **DES-126** | `src/alerting/engine.go:Snapshot (L185)`, `src/alerting/engine.go:Snapshot (L822)`, `src/monitoring/monitoring.go:Snapshot (L124)`, `src/monitoring/monitoring.go:Snapshot (L445)`, `src/service/supervisor.go:MonitoringStatus (L393)`, `src/service/supervisor.go:AlertingStatus (L402)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **DES-127** | `src/alerting/engine.go:EngineOptions (L209)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:NewEngine (L264)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/alerting/engine.go:SubscribeWebPush (L402)`, `src/alerting/engine.go:UnsubscribeWebPush (L435)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:StatePath (L188)`, `src/alerting/webpush.go:PublicKey (L199)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/alerting/webpush.go:Subscriptions (L221)`, `src/alerting/webpush.go:Secrets (L234)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:Unsubscribe (L377)`, `src/alerting/webpush.go:RemoveEndpoints (L414)`, `src/alerting/webpush.go:persistLocked (L456)`, `src/service/supervisor.go:SubscribeWebPush (L421)`, `src/service/supervisor.go:UnsubscribeWebPush (L431)` |
+| **DES-128** | `src/alerting/engine.go:EngineOptions (L209)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:NewEngine (L264)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/webpush.go:ErrSubscriptionGone (L59)`, `src/alerting/webpush.go:WebPushPayload (L90)`, `src/alerting/webpush.go:keyPair (L255)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:deriveAES128GCMKeys (L631)`, `src/alerting/webpush.go:hkdfExtractSHA256 (L647)`, `src/alerting/webpush.go:hkdfExpandSHA256 (L658)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)` |
+| **DES-129** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/pushover.go:RedactSecretList (L99)` |
+| **DES-130** | `src/web/http_server.go:NewHTTPHandler (L29)` |
+| **DES-131** | `src/web/http_server.go:NewHTTPHandler (L29)` |
+| **DES-132** | `src/web/http_server.go:NewHTTPHandler (L29)` |
 | **PRJ-003** | `src/cli/core.go:Run (L48)` |
 | **PRJ-004** | `src/cli/core.go:Run (L48)` |
-| **PRJ-005** | `src/cli/core.go:Run (L48)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
+| **PRJ-005** | `src/cli/core.go:Run (L48)`, `src/web/http_server.go:NewHTTPHandler (L29)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
 | **PRJ-006** | `src/cli/core.go:Run (L48)` |
-| **PRJ-010** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:Run (L247)` |
-| **PRJ-012** | `src/service/supervisor.go:AppStatus (L331)`, `src/service/supervisor.go:Threads (L366)`, `src/service/supervisor.go:SystemMetrics (L381)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/web/rest_server.go:ThreadSnapshot (L16)`, `src/web/rest_server.go:AppStatusSnapshot (L32)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
-| **PRJ-014** | `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:Module (L136)`, `src/monitoring/monitoring.go:Registry (L146)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:MonitoringStatus (L390)` |
-| **PRJ-015** | `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:Run (L306)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:Send (L118)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:AlertingStatus (L399)` |
+| **PRJ-010** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:Run (L250)` |
+| **PRJ-012** | `src/service/supervisor.go:AppStatus (L334)`, `src/service/supervisor.go:Threads (L369)`, `src/service/supervisor.go:SystemMetrics (L384)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/web/rest_server.go:ThreadSnapshot (L22)`, `src/web/rest_server.go:AppStatusSnapshot (L38)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **PRJ-013** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:NewHTTPHandler (L29)` |
+| **PRJ-014** | `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:Module (L136)`, `src/monitoring/monitoring.go:Registry (L146)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:MonitoringStatus (L393)` |
+| **PRJ-015** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:Run (L456)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:AlertingStatus (L402)` |
 | **REQ-001** | `src/cli/core.go:dispatch (L65)`, `src/cli/management.go:help (L15)` |
 | **REQ-002** | `src/cli/core.go:Version (L23)`, `src/cli/core.go:dispatch (L65)`, `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-003** | `src/cli/management.go:upgrade (L56)`, `src/cli/management_test.go:TestManagementCommands (L17)` |
@@ -1674,14 +2078,14 @@ import (
 | **REQ-013** | `src/cli/version_check.go:saveCache (L141)` |
 | **REQ-014** | `src/cli/version_check.go:networkError (L94)`, `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-015** | `src/cli/version_check.go:saveCache (L141)` |
-| **REQ-016** | `src/cli/config.go:compact (L315)`, `src/cli/config.go:effective (L437)`, `src/cli/config.go:configure (L732)` |
-| **REQ-017** | `src/cli/config.go:parseCLIValue (L293)`, `src/cli/config.go:persist (L637)`, `src/cli/config.go:configure (L732)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
-| **REQ-018** | `src/cli/config.go:persist (L637)`, `src/cli/config.go:configure (L732)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
-| **REQ-019** | `src/cli/config.go:configure (L732)`, `src/cli/render.go:printNode (L69)`, `src/cli/render.go:render (L171)` |
-| **REQ-020** | `src/cli/config.go:configure (L732)`, `src/cli/render.go:infoNode (L107)`, `src/cli/render.go:render (L171)` |
-| **REQ-021** | `src/cli/config.go:configure (L732)` |
-| **REQ-022** | `src/cli/config.go:resolve (L474)` |
-| **REQ-023** | `src/cli/config.go:jsonType (L326)`, `src/cli/config.go:validSurrogates (L506)`, `src/cli/config.go:load (L530)`, `src/cli/config.go:usage (L683)`, `src/cli/config.go:configure (L732)`, `src/cli/core.go:fail (L132)` |
+| **REQ-016** | `src/cli/config.go:compact (L334)`, `src/cli/config.go:effective (L456)`, `src/cli/config.go:configure (L754)` |
+| **REQ-017** | `src/cli/config.go:parseCLIValue (L312)`, `src/cli/config.go:persist (L659)`, `src/cli/config.go:configure (L754)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
+| **REQ-018** | `src/cli/config.go:persist (L659)`, `src/cli/config.go:configure (L754)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
+| **REQ-019** | `src/cli/config.go:configure (L754)`, `src/cli/render.go:printNode (L69)`, `src/cli/render.go:render (L171)` |
+| **REQ-020** | `src/cli/config.go:configure (L754)`, `src/cli/render.go:infoNode (L107)`, `src/cli/render.go:render (L171)` |
+| **REQ-021** | `src/cli/config.go:configure (L754)` |
+| **REQ-022** | `src/cli/config.go:resolve (L493)` |
+| **REQ-023** | `src/cli/config.go:jsonType (L345)`, `src/cli/config.go:validSurrogates (L525)`, `src/cli/config.go:load (L549)`, `src/cli/config.go:usage (L705)`, `src/cli/config.go:configure (L754)`, `src/cli/core.go:fail (L132)` |
 | **REQ-026** | `src/cli/version_check.go:colors (L23)`, `src/cli/version_check.go:notify (L33)` |
 | **REQ-027** | `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-028** | `src/cli/version_check.go:fetch (L62)` |
@@ -1699,50 +2103,60 @@ import (
 | **REQ-040** | `src/cli/version_check.go:colors (L23)` |
 | **REQ-041** | `src/cli/version_check.go:colors (L23)` |
 | **REQ-042** | `src/cli/config.go:schema (L49)` |
-| **REQ-043** | `src/cli/config.go:checkDisabled (L550)`, `src/cli/core.go:dispatch (L65)` |
-| **REQ-044** | `src/cli/config.go:checkDisabled (L550)` |
+| **REQ-043** | `src/cli/config.go:checkDisabled (L569)`, `src/cli/core.go:dispatch (L65)` |
+| **REQ-044** | `src/cli/config.go:checkDisabled (L569)` |
 | **REQ-045** | `src/cli/core.go:dispatch (L65)`, `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-046** | `src/cli/version_check.go:saveCache (L141)` |
 | **REQ-047** | `src/cli/management_test.go:TestDisplayWidthAndVersionTuples (L97)`, `src/cli/version_check.go:versionTuple (L113)` |
 | **REQ-048** | `src/cli/core.go:Run (L48)` |
-| **REQ-049** | `src/cli/config.go:isDefault (L254)`, `src/cli/config.go:prune (L410)` |
-| **REQ-050** | `src/cli/config.go:isDefault (L254)`, `src/cli/config.go:prune (L410)` |
-| **REQ-051** | `src/cli/config.go:prune (L410)` |
-| **REQ-052** | `src/cli/config.go:bootstrap (L671)` |
-| **REQ-053** | `src/cli/config.go:validateValue (L267)`, `src/cli/config.go:unknown (L365)`, `src/cli/config.go:validate (L381)`, `src/cli/config.go:effective (L437)`, `src/cli/config.go:LoadServiceConfig (L571)` |
-| **REQ-054** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L267)`, `src/cli/config.go:parseCLIValue (L293)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)` |
-| **REQ-055** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L267)`, `src/cli/config.go:parseCLIValue (L293)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)` |
-| **REQ-056** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L267)`, `src/cli/config.go:parseCLIValue (L293)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ListenAddr (L93)`, `src/service/config.go:Validate (L102)`, `src/service/supervisor.go:ListenAddress (L437)` |
-| **REQ-057** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L267)`, `src/cli/config.go:parseCLIValue (L293)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)` |
-| **REQ-058** | `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ResolvePIDFile (L63)` |
-| **REQ-059** | `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ResolveCORSOrigin (L81)`, `src/service/supervisor.go:CORSOrigin (L408)`, `src/web/rest_server.go:corsMiddleware (L139)` |
-| **REQ-060** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:dispatch (L65)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:NewSupervisor (L159)`, `src/service/supervisor.go:Run (L247)` |
-| **REQ-061** | `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:NewSupervisor (L159)`, `src/service/supervisor.go:Run (L247)`, `src/service/supervisor.go:Threads (L366)`, `src/service/supervisor.go:setWorkerState (L494)`, `src/web/rest_server.go:ThreadSnapshot (L16)` |
-| **REQ-062** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Run (L247)` |
-| **REQ-063** | `src/service/supervisor.go:Run (L247)`, `src/service/supervisor.go:setWorkerState (L494)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:log (L161)` |
-| **REQ-064** | `src/cli/config.go:LoadServiceConfig (L571)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:ConfigLoader (L68)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:Run (L247)` |
-| **REQ-065** | `src/service/supervisor.go:ConfigLoader (L68)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:Run (L247)` |
-| **REQ-066** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:Run (L247)`, `src/service/syslog.go:Close (L145)` |
-| **REQ-067** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L128)`, `src/service/supervisor.go:Run (L247)`, `src/service/syslog.go:Close (L145)` |
-| **REQ-068** | `src/service/supervisor.go:ListenAddress (L437)`, `src/service/supervisor.go:HTTPAddress (L448)` |
-| **REQ-069** | `src/service/supervisor.go:AppStatus (L331)`, `src/service/supervisor.go:Threads (L366)`, `src/service/supervisor.go:CORSOrigin (L408)`, `src/service/supervisor.go:Now (L425)`, `src/service/supervisor.go:ListenAddress (L437)`, `src/service/supervisor.go:RESTAddress (L457)`, `src/web/rest_server.go:ThreadSnapshot (L16)`, `src/web/rest_server.go:AppStatusSnapshot (L32)`, `src/web/rest_server.go:StatusProvider (L52)`, `src/web/rest_server.go:NewRESTHandler (L68)`, `src/web/rest_server.go:corsMiddleware (L139)` |
-| **REQ-070** | `src/service/supervisor.go:SystemMetrics (L381)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/sysinfo/metrics.go:computeCPU (L139)`, `src/sysinfo/metrics.go:readLoadAvg (L180)`, `src/sysinfo/metrics.go:readCPUSample (L206)`, `src/sysinfo/metrics.go:readMemInfo (L248)`, `src/sysinfo/metrics.go:readUptime (L322)` |
-| **REQ-071** | `src/service/supervisor.go:AppStatus (L331)`, `src/web/rest_server.go:AppStatusSnapshot (L32)` |
-| **REQ-074** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:DefaultConfig (L57)`, `src/monitoring/monitoring.go:normalized (L67)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:UpdateConfig (L276)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)` |
-| **REQ-075** | `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:DefaultConfig (L85)`, `src/alerting/engine.go:normalized (L110)`, `src/alerting/engine.go:UpdateConfig (L293)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)` |
-| **REQ-076** | `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:DefaultConfig (L85)`, `src/alerting/engine.go:normalized (L110)`, `src/alerting/engine.go:UpdateConfig (L293)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)` |
-| **REQ-077** | `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:DefaultConfig (L85)`, `src/alerting/engine.go:normalized (L110)`, `src/alerting/engine.go:UpdateConfig (L293)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L571)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L102)` |
+| **REQ-049** | `src/cli/config.go:isDefault (L273)`, `src/cli/config.go:prune (L429)` |
+| **REQ-050** | `src/cli/config.go:isDefault (L273)`, `src/cli/config.go:prune (L429)` |
+| **REQ-051** | `src/cli/config.go:prune (L429)` |
+| **REQ-052** | `src/cli/config.go:bootstrap (L693)` |
+| **REQ-053** | `src/cli/config.go:validateValue (L286)`, `src/cli/config.go:unknown (L384)`, `src/cli/config.go:validate (L400)`, `src/cli/config.go:effective (L456)`, `src/cli/config.go:LoadServiceConfig (L590)` |
+| **REQ-054** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L286)`, `src/cli/config.go:parseCLIValue (L312)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)` |
+| **REQ-055** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L286)`, `src/cli/config.go:parseCLIValue (L312)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)` |
+| **REQ-056** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L286)`, `src/cli/config.go:parseCLIValue (L312)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ListenAddr (L109)`, `src/service/config.go:Validate (L118)`, `src/service/supervisor.go:ListenAddress (L469)` |
+| **REQ-057** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:validateValue (L286)`, `src/cli/config.go:parseCLIValue (L312)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)` |
+| **REQ-058** | `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ResolvePIDFile (L79)` |
+| **REQ-059** | `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ResolveCORSOrigin (L97)`, `src/service/supervisor.go:CORSOrigin (L440)`, `src/web/rest_server.go:corsMiddleware (L217)` |
+| **REQ-060** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:dispatch (L65)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Options (L74)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:NewSupervisor (L160)`, `src/service/supervisor.go:Run (L250)` |
+| **REQ-061** | `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:NewSupervisor (L160)`, `src/service/supervisor.go:Run (L250)`, `src/service/supervisor.go:Threads (L369)`, `src/service/supervisor.go:setWorkerState (L526)`, `src/web/rest_server.go:ThreadSnapshot (L22)` |
+| **REQ-062** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Run (L250)` |
+| **REQ-063** | `src/service/supervisor.go:Run (L250)`, `src/service/supervisor.go:setWorkerState (L526)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:log (L161)` |
+| **REQ-064** | `src/cli/config.go:LoadServiceConfig (L590)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:ConfigLoader (L68)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:Run (L250)` |
+| **REQ-065** | `src/service/supervisor.go:ConfigLoader (L68)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:Run (L250)` |
+| **REQ-066** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:Run (L250)`, `src/service/syslog.go:Close (L145)` |
+| **REQ-067** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L129)`, `src/service/supervisor.go:Run (L250)`, `src/service/syslog.go:Close (L145)` |
+| **REQ-068** | `src/service/supervisor.go:ListenAddress (L469)`, `src/service/supervisor.go:HTTPAddress (L480)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:HTTPConfig (L18)`, `src/web/http_server.go:NewHTTPHandler (L29)`, `src/web/http_server.go:writeJSON (L76)` |
+| **REQ-069** | `src/service/supervisor.go:AppStatus (L334)`, `src/service/supervisor.go:Threads (L369)`, `src/service/supervisor.go:CORSOrigin (L440)`, `src/service/supervisor.go:Now (L457)`, `src/service/supervisor.go:ListenAddress (L469)`, `src/service/supervisor.go:RESTAddress (L489)`, `src/web/http_server.go:writeJSON (L76)`, `src/web/rest_server.go:ThreadSnapshot (L22)`, `src/web/rest_server.go:AppStatusSnapshot (L38)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)`, `src/web/rest_server.go:corsMiddleware (L217)` |
+| **REQ-070** | `src/service/supervisor.go:SystemMetrics (L384)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/sysinfo/metrics.go:computeCPU (L139)`, `src/sysinfo/metrics.go:readLoadAvg (L180)`, `src/sysinfo/metrics.go:readCPUSample (L206)`, `src/sysinfo/metrics.go:readMemInfo (L248)`, `src/sysinfo/metrics.go:readUptime (L322)` |
+| **REQ-071** | `src/service/supervisor.go:AppStatus (L334)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:NewHTTPHandler (L29)`, `src/web/rest_server.go:AppStatusSnapshot (L38)` |
+| **REQ-074** | `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:DefaultConfig (L57)`, `src/monitoring/monitoring.go:normalized (L67)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:UpdateConfig (L276)`, `src/monitoring/monitoring.go:Run (L301)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)` |
+| **REQ-075** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:DefaultConfig (L89)`, `src/alerting/engine.go:normalized (L117)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)` |
+| **REQ-076** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:DefaultConfig (L89)`, `src/alerting/engine.go:normalized (L117)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)` |
+| **REQ-077** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:DefaultConfig (L89)`, `src/alerting/engine.go:normalized (L117)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:Config (L20)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:Validate (L118)` |
 | **REQ-078** | `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:NewSystemctlModule (L66)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:normalizeSystemctlState (L200)` |
 | **REQ-079** | `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/monitoring/monitoring.go:probeModuleIsolated (L396)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:formatProbeError (L215)` |
 | **REQ-080** | `src/monitoring/monitoring.go:Sample (L84)`, `src/monitoring/monitoring.go:RunOnce (L335)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)` |
-| **REQ-081** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:Run (L306)`, `src/alerting/engine.go:ProcessSample (L336)` |
-| **REQ-082** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:ProcessSample (L336)` |
-| **REQ-083** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/engine.go:planNotificationLocked (L422)` |
-| **REQ-084** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/engine.go:planNotificationLocked (L422)`, `src/alerting/engine.go:deliverNotification (L496)`, `src/alerting/engine.go:pruneSentLocked (L675)` |
-| **REQ-085** | `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:Run (L306)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/engine.go:deliverNotification (L496)`, `src/alerting/engine.go:formatMessage (L622)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L118)` |
-| **REQ-086** | `src/alerting/engine.go:PushoverConfigured (L104)`, `src/alerting/engine.go:Event (L156)`, `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:ProcessSample (L336)`, `src/alerting/engine.go:planNotificationLocked (L422)`, `src/alerting/engine.go:deliverNotification (L496)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:Send (L118)` |
-| **REQ-087** | `src/alerting/engine.go:Config (L68)`, `src/alerting/engine.go:Engine (L220)`, `src/alerting/engine.go:SetLogger (L282)`, `src/alerting/engine.go:UpdateConfig (L293)`, `src/alerting/engine.go:Run (L306)`, `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:SetLogger (L265)`, `src/monitoring/monitoring.go:UpdateConfig (L276)`, `src/monitoring/monitoring.go:Run (L301)`, `src/service/supervisor.go:Supervisor (L128)` |
-| **REQ-088** | `src/alerting/engine.go:PushoverConfigured (L104)`, `src/alerting/engine.go:AlertKeySnapshot (L139)`, `src/alerting/engine.go:Event (L156)`, `src/alerting/engine.go:Snapshot (L171)`, `src/alerting/engine.go:Snapshot (L555)`, `src/monitoring/monitoring.go:ModuleStatus (L111)`, `src/monitoring/monitoring.go:Snapshot (L124)`, `src/monitoring/monitoring.go:Snapshot (L445)`, `src/service/supervisor.go:MonitoringStatus (L390)`, `src/service/supervisor.go:AlertingStatus (L399)`, `src/web/rest_server.go:StatusProvider (L52)`, `src/web/rest_server.go:NewRESTHandler (L68)` |
+| **REQ-081** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:Run (L456)`, `src/alerting/engine.go:ProcessSample (L490)` |
+| **REQ-082** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:ProcessSample (L490)` |
+| **REQ-083** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/engine.go:planNotificationLocked (L576)` |
+| **REQ-084** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/engine.go:planNotificationLocked (L576)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/engine.go:pruneSentLocked (L948)` |
+| **REQ-085** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:Run (L456)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/engine.go:formatMessage (L895)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)` |
+| **REQ-086** | `src/alerting/engine.go:PushoverConfigured (L111)`, `src/alerting/engine.go:Event (L169)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:ProcessSample (L490)`, `src/alerting/engine.go:planNotificationLocked (L576)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)` |
+| **REQ-087** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:SetLogger (L323)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/alerting/engine.go:Run (L456)`, `src/monitoring/monitoring.go:Config (L46)`, `src/monitoring/monitoring.go:Runner (L212)`, `src/monitoring/monitoring.go:SetLogger (L265)`, `src/monitoring/monitoring.go:UpdateConfig (L276)`, `src/monitoring/monitoring.go:Run (L301)`, `src/service/supervisor.go:Supervisor (L129)` |
+| **REQ-088** | `src/alerting/engine.go:PushoverConfigured (L111)`, `src/alerting/engine.go:AlertKeySnapshot (L152)`, `src/alerting/engine.go:Event (L169)`, `src/alerting/engine.go:Snapshot (L185)`, `src/alerting/engine.go:Snapshot (L822)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/monitoring/monitoring.go:ModuleStatus (L111)`, `src/monitoring/monitoring.go:Snapshot (L124)`, `src/monitoring/monitoring.go:Snapshot (L445)`, `src/service/supervisor.go:MonitoringStatus (L393)`, `src/service/supervisor.go:AlertingStatus (L402)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **REQ-089** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:DefaultConfig (L89)`, `src/alerting/engine.go:normalized (L117)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/alerting/webpush.go:ErrWebPushDisabled (L64)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:DefaultConfig (L40)` |
+| **REQ-090** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:StatePath (L188)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:persistLocked (L456)`, `src/cli/config.go:schema (L49)`, `src/cli/config.go:LoadServiceConfig (L590)`, `src/service/config.go:DefaultConfig (L40)`, `src/service/config.go:ResolveWebPushStateFile (L64)` |
+| **REQ-091** | `src/alerting/engine.go:Config (L69)`, `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:NewEngine (L264)`, `src/alerting/engine.go:UpdateConfig (L334)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)` |
+| **REQ-092** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:WebPushConfig (L368)`, `src/alerting/webpush.go:WebPushConfigSnapshot (L105)`, `src/alerting/webpush.go:PublicKey (L199)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/service/supervisor.go:WebPushConfig (L411)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **REQ-093** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:SubscribeWebPush (L402)`, `src/alerting/engine.go:UnsubscribeWebPush (L435)`, `src/alerting/webpush.go:ErrWebPushDisabled (L64)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:Unsubscribe (L377)`, `src/service/supervisor.go:SubscribeWebPush (L421)`, `src/service/supervisor.go:UnsubscribeWebPush (L431)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L81)` |
+| **REQ-094** | `src/alerting/engine.go:Engine (L238)`, `src/alerting/engine.go:deliverNotification (L661)`, `src/alerting/webpush.go:ErrSubscriptionGone (L59)`, `src/alerting/webpush.go:WebPushPayload (L90)`, `src/alerting/webpush.go:Subscriptions (L221)`, `src/alerting/webpush.go:RemoveEndpoints (L414)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)` |
+| **REQ-095** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
+| **REQ-096** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
+| **REQ-097** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:NewHTTPHandler (L29)` |
+| **REQ-098** | `src/alerting/webpush.go:WebPushPayload (L90)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:NewHTTPHandler (L29)` |
 | **TST-003** | `src/cli/management_test.go:TestManagementCommands (L17)` |
 | **TST-004** | `src/cli/management_test.go:TestManagementCommands (L17)` |
 | **TST-009** | `src/cli/management_test.go:TestDisplayWidthAndVersionTuples (L97)` |
