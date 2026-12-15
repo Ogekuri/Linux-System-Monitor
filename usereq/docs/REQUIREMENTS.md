@@ -32,42 +32,28 @@ Keyword substitution mapping (skeleton initialization):
 | `%OWNER%` | Ogekuri |
 | `%REPOSITORY%` | Ogekuri/Linux-System-Monitor |
 
-Rename-instantiation mapping (`scripts/rename-me.sh`; literal source strings; a source string is active when its target value differs from it):
-
-| Parameter | Source string occurrence |
-| --- | --- |
-| `--description` (mandatory) | `System Monitor for Linux` |
-| `--program` (mandatory) | `systemmonitor` |
-| `--shortname` (mandatory) | `sysmon` |
-| `--repository` (mandatory) | `Ogekuri/Linux-System-Monitor` |
-| `--publishname` (mandatory) | `systemmonitor` inside `.github/workflows/release-golang.yml` (A-15) |
-| `--author` (optional) | `Francesco Rolando` |
-| `--owner` (optional) | `Ogekuri` |
-
 Assumptions (non-normative; reversible interpretations of unspecified details):
-- **A-01**: The literal `(x.y.z)` in the help usage line is a runtime placeholder for the current installed version; all remaining help text is printed verbatim.
-- **A-02**: The six configuration commands are documented in the help screen under a `Configuration Commands:` section; the former `Commands:` section ending with the literal `...` line is removed.
-- **A-03**: Cache JSON key names are unspecified; the implementation MUST choose stable descriptive keys (e.g., `last_check_epoch`, `last_check_human`, `idle_time_epoch`, `idle_time_human`) and use them consistently.
-- **A-04**: A successful check with no newer release prints no notification and refreshes the cache with the standard 3600-second idle-delay.
-- **A-05**: On a failed check, the cache last-check timestamp records the failed attempt time and idle-time equals attempt time plus 86400 seconds.
-- **A-06**: After the automatic version check, execution always continues with normal argument parsing, regardless of the check outcome.
-- **A-07**: Version-check messages use English wording, preserving the user-request semantics "version available" versus "installed version".
-- **A-08**: The CLI uses the standard Go HTTP client synchronously.
-- **A-09**: Linux detection uses `runtime.GOOS`.
-- **A-10**: Go tests use isolated homes, injected HTTP responses and temporary repositories.
-- **A-11**: The binary target names equal `%PROGRAM%` (`systemmonitor`, long name) and `%SHORTNAME%` (`sysmon`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
-- **A-12**: Both command packages call the shared dispatcher.
-- **A-13**: The release workflow pins Ubuntu 24.04.
-- **A-14**: Renaming updates the module path and internal imports together.
-- **A-15**: The workflow displays the publish name while Go resolves packages from the module path.
-- **A-16**: Forced installation uses a fresh temporary module cache and rebuilds all packages.
-- **A-17**: Local execution uses `go run`.
-- **A-18**: HTTPS requests identify the program and version.
-- **A-19**: Version report labels retain the 18-character column width.
-- **A-20**: Each release contains a host bundle, a source archive and SHA256SUMS.
-- **A-21**: The host platform is the pair GOOS-GOARCH.
-- **A-22**: The GitHub Actions artifact exchanging `dist/` between workflow jobs is named `dist`; `actions/upload-artifact@v5` and `actions/download-artifact@v6` declare a Node24 runtime.
-- **A-23**: The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
+- A-01: The literal `(x.y.z)` in the help usage line is a runtime placeholder for the current installed version; all remaining help text is printed verbatim.
+- A-02: The six configuration commands are documented in the help screen under a `Configuration Commands:` section; the former `Commands:` section ending with the literal `...` line is removed.
+- A-03: Cache JSON key names are unspecified; the implementation MUST choose stable descriptive keys (e.g., `last_check_epoch`, `last_check_human`, `idle_time_epoch`, `idle_time_human`) and use them consistently.
+- A-04: A successful check with no newer release prints no notification and refreshes the cache with the standard 3600-second idle-delay.
+- A-05: On a failed check, the cache last-check timestamp records the failed attempt time and idle-time equals attempt time plus 86400 seconds.
+- A-06: After the automatic version check, execution always continues with normal argument parsing, regardless of the check outcome.
+- A-07: Version-check messages use English wording, preserving the user-request semantics "version available" versus "installed version".
+- A-08: The CLI uses the standard Go HTTP client synchronously.
+- A-09: Linux detection uses `runtime.GOOS`.
+- A-10: Go tests use isolated homes, injected HTTP responses and temporary repositories.
+- A-11: The binary target names equal `%PROGRAM%` (`systemmonitor`, long name) and `%SHORTNAME%` (`sysmon`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
+- A-12: Both command packages call the shared dispatcher.
+- A-13: The release workflow pins Ubuntu 24.04.
+- A-16: Forced installation uses a fresh temporary module cache and rebuilds all packages.
+- A-17: Local execution uses `go run`.
+- A-18: HTTPS requests identify the program and version.
+- A-19: Version report labels retain the 18-character column width.
+- A-20: Each release contains a host bundle, a source archive and SHA256SUMS.
+- A-21: The host platform is the pair GOOS-GOARCH.
+- A-22: The GitHub Actions artifact exchanging `dist/` between workflow jobs is named `dist`; `actions/upload-artifact@v5` and `actions/download-artifact@v6` declare a Node24 runtime.
+- A-23: The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
 
 ## 2. Project Requirements
 
@@ -81,7 +67,6 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-007**: MUST provide `scripts/build.sh`, an executable Bash script generating the complete pre-built distribution package with the project's native build tooling into `dist/`.
 - **PRJ-008**: MUST provide `scripts/pre-release-check.sh`, an executable Bash script performing the full release-readiness verification and leaving no generated artifacts in the repository.
 - **PRJ-009**: MUST provide `scripts/clean.sh`, an executable Bash script removing every repository-internal execution-generated temporary artifact while preserving tracked content and untracked user files.
-- **PRJ-010**: MUST provide `scripts/rename-me.sh`, an executable Bash script renaming a template copy across file contents, filenames, and paths to the target project names.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -97,7 +82,6 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-011**: MUST NOT execute destructive git commands (`git clean -fdx`, `git reset --hard`) inside `scripts/build.sh`, `scripts/clean.sh`, or `scripts/pre-release-check.sh`.
 - **CTN-012**: MUST diagnose missing `go` and exit nonzero before launcher delegation.
 - **CTN-013**: MUST delegate through `go run -mod=readonly ./cmd/systemmonitor` with the original arguments.
-- **CTN-014**: MUST re-verify `scripts/rename-me.sh` at every source change, updating its substitution coverage when sources add or remove template-string occurrences, and MUST re-execute its test.
 
 ## 3. Requirements
 
@@ -124,8 +108,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │   ├── build.sh
 │   ├── clean.sh
 │   ├── systemmonitor.sh
-│   ├── pre-release-check.sh
-│   └── rename-me.sh
+│   └── pre-release-check.sh
 ├── src/cli/
 │   ├── colors.json
 │   ├── config.go
@@ -191,15 +174,6 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-058**: MUST use shared schema lookup functions in validation and rendering.
 - **DES-059**: MUST keep every README.md executed-command row byte-identical to the exact argv mandated by REQ-003, REQ-032, REQ-035, and REQ-036.
 - **DES-060**: MUST keep README.md configuration and color documentation consistent with the canonical schema (REQ-042) and the hardcoded color policy (REQ-040, CTN-008).
-- **DES-061**: MUST implement `scripts/rename-me.sh` in Bash resolving the template root from the script location, independent of the invocation directory and handling paths containing spaces.
-- **DES-062**: MUST accept mandatory parameters `--description`, `--program`, `--shortname`, `--repository`, and `--publishname`, terminating non-zero with a usage diagnostic when any is missing, empty, or newline-bearing.
-- **DES-063**: MUST accept optional author and owner values, preserving defaults when omitted unless a qualified repository provides the owner.
-- **DES-064**: MUST replace every active source-string occurrence inside all template text file contents, excluding the script itself, `.git`, `temp/`, and generated directories.
-- **DES-065**: MUST order substitutions so `systemmonitor` is replaced before its substring `sysmon`.
-- **DES-066**: MUST rename every file and directory whose name contains an active source string, applying the same mapping deepest-first.
-- **DES-067**: MUST substitute program-name occurrences inside `.github/workflows/release-golang.yml` with `publishname` before the global `program` substitution (A-15).
-- **DES-068**: MUST terminate non-zero with a diagnostic when any substitution, rename, or residual verification step fails.
-- **DES-069**: MUST verify after renaming that no active source string remains in any processed content, filename, or path, terminating non-zero with a diagnostic on any residual occurrence.
 - **DES-070**: MUST provide `.galias.conf` at the repository root as the galias configuration file driving release version-number management.
 - **DES-071**: MUST define three version rules capturing versions in README.md, shell script headers and the Go version constant in group 1.
 - **DES-072**: MUST anchor the Go version rule to the `Version` declaration in `src/cli/core.go`.
@@ -235,12 +209,6 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-102**: MUST NOT mandate any color or font attribute for table cell content; the DES-053 to DES-056 glyph mandates apply to borders and separators only.
 - **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
 - **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
-- **DES-105**: MUST print after successful residual verification one evidence line per active source string reporting the project-wide search and its zero occurrences.
-- **DES-106**: MUST leave `scripts/rename-me.sh` present and byte-unchanged on disk after every execution; the user removes it manually after success.
-- **DES-107**: MUST print after all evidence lines a final success message instructing the user to remove `scripts/rename-me.sh` through a change request.
-- **DES-108**: MUST name in the final message both the `/req-change` slash command and the `req-change` skill as valid change-request entry points.
-- **DES-109**: MUST print in the final message the exact change-request text `/req-change Remove the script scripts/rename-me.sh, its requirements, and all related tests.`
-- **DES-110**: MUST accept either a repository name or an owner/name pair and apply exactly one owner in module paths, imports and URLs.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -353,8 +321,6 @@ Options:
 - **TST-030**: MUST verify the go.mod language version satisfies DES-057.
 - **TST-031**: MUST verify exactly the two expected commands share one dispatcher.
 - **TST-032**: MUST verify DES-059 and DES-060 by parsing `README.md`: upgrade rows match the mandated argv and no schema-empty or configurable-color claims remain.
-- **TST-033**: MUST rename a temporary template copy with seven arguments, verify script retention byte-for-byte, check distinct publication naming and compile the renamed commands.
-- **TST-034**: MUST verify absence of original active names in processed contents and paths while excluding generated artifacts and the retained script.
 - **TST-035**: MUST verify every galias rule captures only versions matching the compiled Go Version.
 - **TST-036**: MUST derive installed version expectations from the compiled Version constant.
 - **TST-037**: MUST derive mock versions compared by the automatic check from Version to tolerate release bumps.
@@ -364,5 +330,3 @@ Options:
 - **TST-041**: MUST verify DES-100 by scanning README.md outside fenced code blocks, headings, and HTML element lines; pass iff no sentence-continuation line break (line-wrap) remains.
 - **TST-042**: MUST verify isolated empty bootstrap, default reads, sparse validation, non-default persistence, default pruning and unset operations yielding an empty object.
 - **TST-043**: MUST verify DES-039, DES-103, and DES-104 by executing `scripts/pre-release-check.sh` with a `cli-usereq`-less `PATH` and with a non-zero-exiting stub: pass iff both runs abort non-zero naming the static-source-check phase.
-- **TST-044**: MUST verify DES-105 to DES-109 by asserting on a successful TST-033 run the per-active-source evidence lines and the byte-exact final change-request message.
-- **TST-045**: MUST verify both repository argument forms generate consistent imports and module paths without duplicating the owner.

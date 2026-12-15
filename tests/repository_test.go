@@ -4,7 +4,6 @@ package tests
 
 import (
 	"encoding/json"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,86 +212,27 @@ func TestLauncher(t *testing.T) {
 	equal(t, run(t, ".", script, "--set", "a b", "c"), "run\n-mod=readonly\n./cmd/"+program+"\n--set\na b\nc\n")
 }
 
-// @satisfies TST-016 TST-033 TST-034 TST-044 TST-045 CTN-014 PRJ-010 DES-061 DES-062 DES-063 DES-064 DES-065 DES-066 DES-067 DES-068 DES-069 DES-105 DES-106 DES-107 DES-108 DES-109 DES-110
-func TestRenameAndBuild(t *testing.T) {
-	if !strings.Contains(read(t, "../scripts/rename-me.sh"), `PROGRAM_SOURCE="`+program+`"`) {
-		t.Skip("template already instantiated")
-	}
-	for _, qualified := range []bool{false, true} {
-		dir := sandbox(t)
-		script := filepath.Join(dir, "scripts/rename-me.sh")
-		original := read(t, script)
-		if err := exec.Command(script, "--program", "only").Run(); err == nil {
-			t.Fatal("accepted incomplete arguments")
+// @satisfies TST-016
+func TestBuildScript(t *testing.T) {
+	dir := sandbox(t)
+	write(t, filepath.Join(dir, "dist/old.tar.gz"), "previous archive")
+	write(t, filepath.Join(dir, "dist/SHA256SUMS"), strings.Repeat("a", 64)+"  old.tar.gz\n")
+	var sums string
+	for i := 0; i < 2; i++ {
+		write(t, filepath.Join(dir, "target/stale"), "stale")
+		contains(t, run(t, ".", filepath.Join(dir, "scripts/build.sh")), "removed Go target directory: target")
+		dist := filepath.Join(dir, "dist")
+		files, err := os.ReadDir(dist)
+		if err != nil || len(files) != 3 {
+			t.Fatal(files, err)
 		}
-		equal(t, read(t, script), original)
-		args := []string{script, "--description", "Example & Demo | CLI", "--program", "examplecli", "--shortname", "excli", "--publishname", "example-release", "--repository"}
-		owner, author := "Ogekuri", "Francesco Rolando"
-		old := []string{"System Monitor for Linux", program, shortName, repo}
-		if qualified {
-			old = append(old, owner, author)
-			owner, author = "ExampleOrg", "Example Author"
-			args = append(args, owner+"/Example-App", "--owner", owner, "--author", author)
-		} else {
-			args = append(args, "Example-App")
+		run(t, dist, "sha256sum", "-c", "SHA256SUMS")
+		latest := read(t, filepath.Join(dist, "SHA256SUMS"))
+		if i > 0 {
+			equal(t, latest, sums)
 		}
-		output := run(t, ".", args...)
-		equal(t, read(t, script), original)
-		for _, s := range old {
-			evidence := `==> [VERIFY] OK: no occurrence of "` + s + `" remains in contents, filenames, or paths.`
-			if strings.Count(output, evidence) != 1 {
-				t.Fatal(output, evidence)
-			}
-		}
-		contains(t, output, "template renamed successfully", "slash command /req-change (skill req-change)", "/req-change Remove the script scripts/rename-me.sh, its requirements, and all related tests.")
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			text := d.Name()
-			if !d.IsDir() && path != script {
-				text += "\n" + read(t, path)
-			}
-			for _, s := range old {
-				if strings.Contains(text, s) {
-					t.Fatalf("residual %q in %s", s, path)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		contains(t, read(t, filepath.Join(dir, "go.mod")), "module github.com/"+owner+"/Example-App\n")
-		contains(t, read(t, filepath.Join(dir, "README.md")), author, "Example & Demo | CLI")
-		contains(t, read(t, filepath.Join(dir, ".github/workflows/release-golang.yml")), "Release example-release")
-		contains(t, read(t, filepath.Join(dir, "scripts/examplecli.sh")), "./cmd/examplecli")
-		if !qualified {
-			run(t, dir, "go", "build", "./cmd/...")
-			continue
-		}
-		write(t, filepath.Join(dir, "dist/old.tar.gz"), "previous archive")
-		write(t, filepath.Join(dir, "dist/SHA256SUMS"), strings.Repeat("a", 64)+"  old.tar.gz\n")
-		var sums string
-		for i := 0; i < 2; i++ {
-			write(t, filepath.Join(dir, "target/stale"), "stale")
-			contains(t, run(t, ".", filepath.Join(dir, "scripts/build.sh")), "removed Go target directory: target")
-			dist := filepath.Join(dir, "dist")
-			files, err := os.ReadDir(dist)
-			if err != nil || len(files) != 3 {
-				t.Fatal(files, err)
-			}
-			run(t, dist, "sha256sum", "-c", "SHA256SUMS")
-			latest := read(t, filepath.Join(dist, "SHA256SUMS"))
-			if i > 0 {
-				equal(t, latest, sums)
-			}
-			sums = latest
-			contains(t, sums, "examplecli-"+cli.Version+"-source.tar.gz", "examplecli-"+cli.Version+"-linux-")
-		}
+		sums = latest
+		contains(t, sums, program+"-"+cli.Version+"-source.tar.gz", program+"-"+cli.Version+"-linux-")
 	}
 }
 
