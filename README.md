@@ -45,9 +45,9 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 
 - Run the same commands as `systemmonitor` or `sysmon`.
 - Run as a supervised Linux background service (`--serve`) managed through `systemd --user` (`systemmonitor.service`).
-- Serve an embedded local web dashboard (`/`) and versioned REST API (`/api/v1/*`) through a single shared local TCP/IP entry point (`http://127.0.0.1:8080` by default) backed by four active supervised worker threads reporting service status, worker threads, live Linux host metrics, monitoring probes, and alerting state.
-- Run a modular monitoring worker (`monitoring`) with a built-in `systemctl` system-state probe (`running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, `unknown`, plus failed systemd unit details) feeding a stateful `alerting` worker with hysteresis, deduplication, cooldown, repeat reminders, hourly anti-flood caps, and exclusive Pushover delivery.
-- Handle `SIGHUP` live configuration reloads (including listener rebind, monitoring schedule/toggles, and alerting/Pushover updates), `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
+- Serve an embedded responsive Progressive Web App (PWA) dashboard (`/`) with automatic and manual light/dark theming, iPhone/iPad Add-to-Home-Screen support, and a versioned REST API (`/api/v1/*`) through a single shared local TCP/IP entry point (`http://127.0.0.1:8080` by default) backed by four active supervised worker threads reporting service status, worker threads, live Linux host metrics, monitoring probes, and alerting state.
+- Run a modular monitoring worker (`monitoring`) with a built-in `systemctl` system-state probe (`running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, `unknown`, plus failed systemd unit details) feeding a stateful `alerting` worker with hysteresis, deduplication, cooldown, repeat reminders, hourly anti-flood caps, and parallel Pushover and background Web Push notification delivery (with auto-generated VAPID keys).
+- Handle `SIGHUP` live configuration reloads (including listener rebind, monitoring schedule/toggles, and alerting/Pushover/Web Push updates), `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
 - Compare the installed version with the Go module proxy and GitHub Releases.
 - Upgrade from a stable tag or from the `develop` branch on Linux.
 - Inspect configuration values, see examples and change settings atomically.
@@ -70,7 +70,8 @@ TODO: Complete this section with a list of prerequisites necessary for installin
 
 - Go 1.22 or later for installing, upgrading, uninstalling or building from source.
 - Git for direct development installs and repository tooling.
-- HTTPS access to the Go proxy, Go checksum database, and GitHub for downloads and online checks, plus `https://api.pushover.net` when Pushover alerting is configured.
+- HTTPS access to the Go proxy, Go checksum database, and GitHub for downloads and online checks, plus `https://api.pushover.net` when Pushover alerting is configured and browser push services (Apple, FCM, Mozilla) when background Web Push subscriptions are registered.
+- A secure HTTPS origin (for example via a TLS reverse proxy) when subscribing remote desktop or mobile browsers to background Web Push notifications; `http://localhost` / `http://127.0.0.1` works for local browser testing, and iPhone/iPad Web Push additionally requires installing the dashboard via Safari **Share -> Add to Home Screen** (iOS/iPadOS 16.4+).
 - Linux for automatic upgrades, removal, `/proc` host metrics, syslog integration, and background service execution. Other systems display manual instructions for management commands.
 - `systemd` (`systemctl`) on Linux for the built-in `systemctl` system-state monitoring module and `systemd --user` (`systemctl --user`) to install and manage `systemmonitor.service` as a user daemon (optional when running `systemmonitor --serve` directly).
 - Bash and GNU tools for repository scripts. The pre-release script also requires `cli-usereq`.
@@ -213,23 +214,28 @@ The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads
 
 ### Embedded web dashboard (`http-server`)
 
-The embedded UI is served by the `http-server` worker through the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and provides a self-contained monitoring dashboard (HTML, CSS, and vanilla JavaScript embedded directly in the binary with no external assets).
+The embedded UI is served by the `http-server` worker through the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) as a self-contained, responsive Progressive Web App (PWA) with HTML, CSS, vanilla JavaScript, Service Worker, manifest, and app icons embedded directly in the binary with no external assets.
 
-- `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters), the **Monitoring Modules** card (poll interval, active module count, dropped samples, and per-module state, check/error counters, detail/failed units, and last check timestamp), and the **Alerting & Pushover Notifications** card (engine status, credential-free Pushover configuration indicator, active alert count, hourly rate usage, last delivery status, evaluated alert keys table, and recent alert events table).
+- `GET /`: Serves the responsive monitoring PWA across desktop, tablet, iPad, and iPhone viewports (`viewport-fit=cover` safe-area support). The header provides an icon-derived color theme switcher (`Auto`, `Light`, `Dark`, persisted in `localStorage` and tracking `prefers-color-scheme` in `Auto` mode), live local and UTC clocks, and connection status. Cards display application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters), the **Monitoring Modules** card (poll interval, active module count, dropped samples, and per-module state, check/error counters, detail/failed units, and last check timestamp), and the **Alerting & Notifications** card (engine status, secret-free Pushover and Web Push status/subscriber count, active alert count, hourly rate usage, last delivery status, interactive **Enable Web Push** / **Disable Web Push** controls with iOS/TLS guidance, evaluated alert keys table, and recent alert events table).
 - `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"","refreshIntervalMs":2000}`) with an empty `restBaseUrl` so the dashboard polls `/api/v1/status` on the same origin through the shared TCP/IP entry point across custom hosts or ports, wildcard binds, port-forwarding, and reverse proxies.
+- `GET /manifest.webmanifest`, `GET /sw.js`, `GET /favicon.ico`, and `GET /icons/*`: Serve the PWA web app manifest (`application/manifest+json`), the root-scoped Service Worker (`Service-Worker-Allowed: /`) that displays background Web Push notifications and focuses or opens the dashboard on notification click, and embedded favicons, maskable icons, and Apple touch icons (`180x180`, `167x167`, `152x152`).
+- **iPhone & iPad installation (Add to Home Screen)**: Open the dashboard in Safari over HTTPS, tap **Share -> Add to Home Screen**, and launch the installed **SysMon** standalone app. Opening in standalone mode over HTTPS enables background Web Push notifications on iOS/iPadOS 16.4+.
 
 ### REST API endpoints (`rest-server`)
 
-Requests matching `/api` and `/api/*` arrive on the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and are dispatched via internal channels to the separate `rest-server` worker (returning HTTP `503 Service Unavailable` if the worker is unavailable). All endpoints return UTF-8 JSON with `Cache-Control: no-store` and CORS headers (`Access-Control-Allow-Origin` defaults to `http://<bound-addr>` unless overridden via `rest_server:cors-origin`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, OPTIONS`, and `OPTIONS` preflight responses returning `204 No Content`).
+Requests matching `/api` and `/api/*` arrive on the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and are dispatched via internal channels to the separate `rest-server` worker (returning HTTP `503 Service Unavailable` if the worker is unavailable). All endpoints return UTF-8 JSON with `Cache-Control: no-store` and CORS headers (`Access-Control-Allow-Origin` defaults to `http://<bound-addr>` unless overridden via `rest_server:cors-origin`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Accept`, and `OPTIONS` preflight responses returning `204 No Content`).
 
 | Endpoint | Description |
 | --- | --- |
 | `GET /api/v1/health` | Liveness check returning `status` (`"ok"`), `program`, `version`, and UTC `timestamp`. |
-| `GET /api/v1/status` | Combined snapshot returning `timestamp`, `application` metadata, `threads` array, live `system` metrics, `monitoring` snapshot, and credential-free `alerting` snapshot. |
+| `GET /api/v1/status` | Combined snapshot returning `timestamp`, `application` metadata, `threads` array, live `system` metrics, `monitoring` snapshot, and secret-free `alerting` snapshot. |
 | `GET /api/v1/threads` | Ordered status snapshots (`id`, `name`, `implemented`, `state`, `restarts`, timestamps, `detail`) for all four active supervised workers (`http-server`, `rest-server`, `monitoring`, `alerting`). |
 | `GET /api/v1/system` | Live Linux host metrics read from `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime` (hostname, uptime, load averages, differential CPU percentages, RAM and swap bytes and percentages). |
 | `GET /api/v1/monitoring` | Modular monitoring snapshot returning `poll_interval_sec`, `active_modules`, `dropped_samples`, `updated_at`, and per-module probe results (`name`, `enabled`, `last_sample` with `state`, `healthy`, `detail`, `failed_units`, `checked_at`, `duration_ms`, plus `check_count`, `error_count`, and `last_error`). |
-| `GET /api/v1/alerts` | Credential-free alerting snapshot returning `enabled`, `pushover_configured` (boolean only), `pushover_priority`, hysteresis and anti-flood settings, `notifications_last_hour`, `active_alerts`, last delivery status/timestamp/error, per-key `alerts` states, and newest-first `recent_events` history. |
+| `GET /api/v1/alerts` | Secret-free alerting snapshot returning `enabled`, `pushover_configured` (boolean only), `pushover_priority`, `web_push_enabled`, `web_push_subscribers`, hysteresis and anti-flood settings, `notifications_last_hour`, `active_alerts`, last delivery status/timestamp/error, per-key `alerts` states, and newest-first `recent_events` history. |
+| `GET /api/v1/push/config` | Secret-free Web Push configuration returning `enabled`, the base64url VAPID `publicKey`, `subject`, and active `subscriberCount`. |
+| `POST /api/v1/push/subscribe` | Validates and atomically registers a browser `PushSubscription` (`endpoint`, `keys.p256dh`, `keys.auth`, optional `user_agent`), deduplicating by endpoint; returns HTTP `409 Conflict` when Web Push is disabled. |
+| `POST /api/v1/push/unsubscribe` | Removes a registered Web Push subscription by JSON body `{"endpoint":"..."}` and persists the updated state atomically (also accepts `DELETE /api/v1/push/subscribe`). |
 
 Example queries:
 
@@ -241,6 +247,7 @@ curl -s http://127.0.0.1:8080/api/v1/threads
 curl -s http://127.0.0.1:8080/api/v1/system
 curl -s http://127.0.0.1:8080/api/v1/monitoring
 curl -s http://127.0.0.1:8080/api/v1/alerts
+curl -s http://127.0.0.1:8080/api/v1/push/config
 ```
 
 ## Monitoring and alerting
@@ -260,13 +267,14 @@ The `alerting` worker consumes monitoring samples and evaluates per-key alert li
 - **Optional ongoing reminders**: When `alerting:repeat-interval-sec` is greater than `0` (default `3600`), the worker emits periodic `repeat` (`ONGOING`) reminders while an alert stays firing; setting it to `0` disables repeat reminders.
 - **Global hourly rate limit**: Enforces a sliding one-hour cap of `alerting:max-notifications-per-hour` (default `20`) across all alert keys and records every delivery outcome (`sent`, `skipped`, `suppressed`, `failed`) in a bounded recent-events ring buffer.
 
-### Exclusive Pushover notification delivery
+### Parallel Pushover and Web Push notification delivery
 
-Outbound Pushover delivery (`https://api.pushover.net/1/messages.json`) is executed exclusively by the `alerting` worker (the `monitoring` worker never sends notifications):
+Outbound alert delivery is executed exclusively by the `alerting` worker (the `monitoring` worker never sends notifications), dispatching **Pushover** and **Web Push** channels in parallel with per-channel fault isolation so an error on one channel does not block the other:
 
-- Configure `alerting:pushover-token` (application API token) and `alerting:pushover-user` (user or group key) to enable outbound delivery; leaving either value empty keeps alert state evaluation active while recording notifications as `skipped`.
-- Set `alerting:pushover-priority` between `-2` (lowest) and `2` (emergency, default `0`). Emergency priority `2` automatically sends `retry=60` and `expire=1800` as required by the Pushover API.
-- **Credential privacy**: `alerting:pushover-token` and `alerting:pushover-user` are never exposed in REST API payloads (only the boolean `pushover_configured` is reported), embedded Web UI views, or logs and error diagnostics (any secret values in transport/API errors are scrubbed to `[REDACTED]`).
+- **Pushover (`https://api.pushover.net/1/messages.json`)**: Configure `alerting:pushover-token` (application API token) and `alerting:pushover-user` (user or group key) to enable outbound Pushover delivery, and set `alerting:pushover-priority` between `-2` (lowest) and `2` (emergency, default `0`; emergency priority `2` automatically sends `retry=60` and `expire=1800` as required by the Pushover API).
+- **Background Web Push (RFC 8291/8292)**: Enabled by default (`alerting:web-push-enabled=yes`) using pure Go standard-library `aes128gcm` payload encryption and ES256 VAPID signing with contact URI `alerting:web-push-subject` (default `mailto:systemmonitor@localhost`, must start with `mailto:` or `https://`). On startup the service loads or auto-generates a P-256 VAPID keypair and stores keys and deduplicated browser subscriptions atomically with `0600` file permissions (`0700` directory) in `alerting:web-push-state-file` (default `$HOME/.local/state/systemmonitor/webpush.json`). Expired subscriptions returning HTTP `404` or `410` are automatically pruned.
+- **Browser TLS and iOS standalone notes**: Desktop browsers allow Web Push on `https://` origins and `http://localhost` / `http://127.0.0.1`; remote devices require serving the dashboard behind HTTPS (e.g., via a TLS reverse proxy), and iPhone/iPad additionally require adding the HTTPS dashboard to the Home Screen and launching the installed standalone PWA (iOS/iPadOS 16.4+). When neither Pushover credentials nor active Web Push subscriptions are configured, alert evaluation stays active and events are recorded as `skipped`.
+- **Credential and key privacy**: Pushover secrets (`alerting:pushover-token`, `alerting:pushover-user`) and Web Push secrets (VAPID private key and subscription `p256dh`/`auth` keys) are never exposed in REST API payloads (only `pushover_configured`, `web_push_enabled`, `web_push_subscribers`, and the public VAPID key are exposed), embedded Web UI views, or logs and error diagnostics (any secret values in transport/API errors are scrubbed to `[REDACTED]`).
 
 ## Configuration
 
@@ -289,7 +297,7 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | `rest_server` | `cors-origin` | String | Any origin (empty for auto) | `""` | Allowed CORS origin for REST API responses; empty resolves to `http://<bound-addr>`. |
 | `monitoring` | `poll-interval-sec` | Integer | `1`..`3600` | `15` | Polling interval in seconds between monitoring probe cycles. |
 | `monitoring` | `systemctl-enabled` | Selection | `yes`, `no` | `yes` | Enable the `systemctl is-system-running` system-state monitoring module. |
-| `alerting` | `enabled` | Selection | `yes`, `no` | `yes` | Enable alert state evaluation and Pushover notification dispatch in the alerting worker. |
+| `alerting` | `enabled` | Selection | `yes`, `no` | `yes` | Enable alert state evaluation and notification dispatch in the alerting worker. |
 | `alerting` | `fail-threshold` | Integer | `1`..`100` | `3` | Consecutive unhealthy samples required before transitioning an alert to firing. |
 | `alerting` | `recovery-threshold` | Integer | `1`..`100` | `2` | Consecutive healthy samples required before resolving a firing alert. |
 | `alerting` | `cooldown-sec` | Integer | `0`..`86400` | `300` | Minimum seconds between repeated firing notifications for the same alert key. |
@@ -298,6 +306,9 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | `alerting` | `pushover-token` | String | Any string (empty disables delivery) | `""` | Pushover application API token; empty disables outbound Pushover delivery (never exposed in REST, Web UI, or logs). |
 | `alerting` | `pushover-user` | String | Any string (empty disables delivery) | `""` | Pushover user or group key; empty disables outbound Pushover delivery (never exposed in REST, Web UI, or logs). |
 | `alerting` | `pushover-priority` | Integer | `-2`..`2` | `0` | Pushover message priority (`-2` lowest to `2` emergency, which automatically adds `retry=60` and `expire=1800`). |
+| `alerting` | `web-push-enabled` | Selection | `yes`, `no` | `yes` | Enable background Web Push notifications delivered in parallel with Pushover. |
+| `alerting` | `web-push-subject` | String | `mailto:` or `https://` URI | `"mailto:systemmonitor@localhost"` | VAPID contact URI (`mailto:` or `https://`) included in RFC 8292 Web Push JWT claims. |
+| `alerting` | `web-push-state-file` | String | Any path (empty for auto) | `""` | Web Push VAPID key and subscription state file; empty uses `$HOME/.local/state/systemmonitor/webpush.json`. |
 
 ### Configuration commands
 
@@ -324,13 +335,15 @@ systemmonitor --get version_check:disable-version-check
 systemmonitor --set version_check:disable-version-check yes
 systemmonitor --unset version_check:disable-version-check
 
-# Customize the shared listening port, monitoring interval, and Pushover alerting, then reload live via SIGHUP.
+# Customize the shared listening port, monitoring interval, Pushover, and Web Push alerting, then reload live via SIGHUP.
 systemmonitor --set http_server:port 8090
 systemmonitor --set service:syslog-facility local0
 systemmonitor --set monitoring:poll-interval-sec 10
 systemmonitor --set alerting:pushover-token "<your-app-token>"
 systemmonitor --set alerting:pushover-user "<your-user-key>"
 systemmonitor --set alerting:pushover-priority 1
+systemmonitor --set alerting:web-push-enabled yes
+systemmonitor --set alerting:web-push-subject "mailto:ops@example.com"
 systemctl --user reload systemmonitor.service
 ```
 
@@ -354,10 +367,10 @@ When started with `--serve`, the main process binds a single shared TCP/IP entry
 
 | Worker ID | Status | Role |
 | --- | --- | --- |
-| `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded web dashboard (`/`) and runtime configuration (`/config.json`). |
-| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, and `/api/v1/alerts` with CORS and live Linux procfs, monitoring, and alerting snapshots. |
+| `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded responsive PWA (`/`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`) and runtime configuration (`/config.json`). |
+| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/alerts`, and `/api/v1/push/{config,subscribe,unsubscribe}` with CORS and live Linux procfs, monitoring, and alerting snapshots. |
 | `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (starting with the built-in `systemctl` system-state module), maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
-| `alerting` | Implemented (`running`) | Consumes monitoring samples from the internal channel, evaluates per-key hysteresis and anti-flood rules, records recent events, and exclusively delivers HTTPS Pushover notifications without exposing credentials. |
+| `alerting` | Implemented (`running`) | Consumes monitoring samples from the internal channel, evaluates per-key hysteresis and anti-flood rules, records recent events, and delivers Pushover and RFC 8291/8292 Web Push notifications in parallel without exposing secrets. |
 
 Each worker tracks its lifecycle state (`stopped`, `starting`, `running`, `standby`, `restarting`, `stopping`, `error`), restart count, timestamps, and last error, and participates uniformly in `SIGHUP` live reloads, `SIGUSR1` soft restarts, and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdowns.
 
