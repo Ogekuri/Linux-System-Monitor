@@ -21,9 +21,9 @@ import (
 const Version = "0.2.0"
 
 const (
-	program    = "githubtemplatego"
-	shortName  = "templatego"
-	repository = "Ogekuri/GitHub-Template-Go"
+	program    = "systemmonitor"
+	shortName  = "sysmon"
+	repository = "Ogekuri/Linux-System-Monitor"
 	module     = "github.com/" + repository
 )
 

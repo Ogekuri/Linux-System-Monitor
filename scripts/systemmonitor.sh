@@ -10,4 +10,4 @@ if ! command -v go >/dev/null; then
     exit 1
 fi
 cd -- "$(dirname -- "$(readlink -f -- "$0")")/.."
-exec go run -mod=readonly ./cmd/githubtemplatego "$@"
+exec go run -mod=readonly ./cmd/systemmonitor "$@"

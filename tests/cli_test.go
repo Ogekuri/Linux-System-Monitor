@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ogekuri/GitHub-Template-Go/src/cli"
+	"github.com/Ogekuri/Linux-System-Monitor/src/cli"
 )
 
 const (
-	program   = "githubtemplatego"
-	shortName = "templatego"
-	repo      = "Ogekuri/GitHub-Template-Go"
+	program   = "systemmonitor"
+	shortName = "sysmon"
+	repo      = "Ogekuri/Linux-System-Monitor"
 	module    = "github.com/" + repo
 	setting   = "version_check:disable-version-check"
 )

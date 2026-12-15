@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Ogekuri/GitHub-Template-Go/src/cli"
+	"github.com/Ogekuri/Linux-System-Monitor/src/cli"
 )
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -228,7 +228,7 @@ func TestRenameAndBuild(t *testing.T) {
 		equal(t, read(t, script), original)
 		args := []string{script, "--description", "Example & Demo | CLI", "--program", "examplecli", "--shortname", "excli", "--publishname", "example-release", "--repository"}
 		owner, author := "Ogekuri", "Francesco Rolando"
-		old := []string{"GitHub template for Go app", program, shortName, repo}
+		old := []string{"System Monitor for Linux", program, shortName, repo}
 		if qualified {
 			old = append(old, owner, author)
 			owner, author = "ExampleOrg", "Example Author"

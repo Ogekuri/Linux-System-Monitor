@@ -1,4 +1,4 @@
-name: Release githubtemplatego (Go)
+name: Release linuxsystemmonitor (Go)
 
 on:
   workflow_dispatch:

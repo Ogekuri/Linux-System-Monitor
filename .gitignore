@@ -59,8 +59,8 @@
 .github/prompts/
 
 # Local build, test and editor output
-/githubtemplatego
-/templatego
+/systemmonitor
+/sysmon
 *.exe
 *.test
 coverage.out

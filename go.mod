@@ -1,4 +1,4 @@
-module github.com/Ogekuri/GitHub-Template-Go
+module github.com/Ogekuri/Linux-System-Monitor
 
 go 1.22
 

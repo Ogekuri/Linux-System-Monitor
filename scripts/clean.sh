@@ -4,7 +4,7 @@
 
 #/**
 # * @file clean.sh
-# * @brief Execution-artifact cleaner for githubtemplatego.
+# * @brief Execution-artifact cleaner for systemmonitor.
 # * @details Removes every repository-internal execution-generated
 # *          temporary artifact of the Go toolchain and of coverage runs:
 # *          every `target/` directory at any depth (DES-046), the coverage

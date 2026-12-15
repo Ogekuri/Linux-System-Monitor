@@ -75,10 +75,10 @@ check release-artifact-validation
     for archive in *.tar.gz; do
         tar -xzf "$archive" -C "$work"
     done
-    for name in githubtemplatego templatego; do
-        binary=("$work"/githubtemplatego-*/bin/"$name")
+    for name in systemmonitor sysmon; do
+        binary=("$work"/systemmonitor-*/bin/"$name")
         test -x "${binary[0]}"
         test -s "${binary[0]}"
     done
-    test -s "$work"/githubtemplatego-*-source/go.mod
+    test -s "$work"/systemmonitor-*-source/go.mod
 )

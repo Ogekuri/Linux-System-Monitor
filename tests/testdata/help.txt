@@ -1,10 +1,10 @@
-Usage: githubtemplatego [command] [options] (x.y.z)
+Usage: systemmonitor [command] [options] (x.y.z)
 
 Management Commands:
-  --upgrade   - Reinstall githubtemplatego on Linux; print manual command elsewhere.
-  --uninstall - Uninstall githubtemplatego on Linux; print manual command elsewhere.
-  --ver       - Print the githubtemplatego version.
-  --version   - Print the githubtemplatego version.
+  --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
+  --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.
+  --ver       - Print the systemmonitor version.
+  --version   - Print the systemmonitor version.
   --help      - Print the full help screen.
 
 Configuration Commands:

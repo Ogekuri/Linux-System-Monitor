@@ -10,20 +10,20 @@
 > * **No Support or Feature Requests:** Please **do not** open issues, bug reports, or feature requests. They will not be addressed or accepted at this stage of development.
 > * **No Warranty:** This software is provided **"AS IS"**, without warranty of any kind, express or implied. You may use it strictly for **testing and evaluation purposes** at your own sole risk.
 
-# githubtemplatego / templatego (0.2.0)
+# systemmonitor / sysmon (0.2.0)
 TODO: Once you have renamed the template using scripts/rename-me.sh, update and complete this README.md following the TODO instructions.
 
 TODO: Update the badges and descriptions in this section to reflect the final application's purpose and functionality, without changing the formatting or structure. Keep the menu sections as they are.
 
 <p align="center">
   <img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+">
-  <img src="https://img.shields.io/github/v/release/Ogekuri/GitHub-Template-Go?style=flat-square" alt="GitHub release">
+  <img src="https://img.shields.io/github/v/release/Ogekuri/Linux-System-Monitor?style=flat-square" alt="GitHub release">
 
   <img src="https://img.shields.io/badge/license-GPL--3.0-491?style=flat-square" alt="License: GPL-3.0">
   <img src="https://img.shields.io/badge/platform-Linux-6A7EC2?style=flat-square&logo=terminal&logoColor=white" alt="Platforms">
 </p>
 <p align="center">
-<strong>GitHub template for Go app</strong><br>One command-line interface, two executable names, and a shared JSON configuration. Install a tagged release through the Go module proxy or test the latest development branch directly from GitHub.
+<strong>System Monitor for Linux</strong><br>One command-line interface, two executable names, and a shared JSON configuration. Install a tagged release through the Go module proxy or test the latest development branch directly from GitHub.
 
 </p>
 
@@ -43,7 +43,7 @@ TODO: Update the badges and descriptions in this section to reflect the final ap
 # Feature Highlights
 TODO: Complete this section with a brief, easy-to-read paragraph. It must contain a bulleted list summarizing the main features of the application that provide the greatest value to the user.
 
-- Run the same commands as `githubtemplatego` or `templatego`.
+- Run the same commands as `systemmonitor` or `sysmon`.
 - Compare the installed version with the Go module proxy and GitHub Releases.
 - Upgrade from a stable tag or from the `develop` branch on Linux.
 - Inspect configuration values, see examples and change settings atomically.
@@ -55,9 +55,9 @@ TODO: Complete this section with a paragraph with the information needed for the
 Install both commands from a tagged release. Add the Go binary directory to your PATH. The default configuration works immediately.
 
 ```bash
-GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@latest github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@latest
-githubtemplatego --help
-templatego --print
+GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@latest github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@latest
+systemmonitor --help
+sysmon --print
 ```
 
 # Requirements
@@ -75,7 +75,7 @@ TODO: Complete this section with a description of detail in depth the installati
 ## Install a stable release
 
 ```bash
-GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@latest github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@latest
+GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@latest github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@latest
 ```
 
 The executables go in `go env GOBIN` when configured. Otherwise Go uses the first directory from `go env GOPATH` followed by `/bin`, typically `$HOME/go/bin`. For a standalone installation, verify the release checksums with `sha256sum -c SHA256SUMS`, unpack the matching binary bundle and put its `bin` directory on PATH.
@@ -83,8 +83,8 @@ The executables go in `go env GOBIN` when configured. Otherwise Go uses the firs
 ## Install from GitHub for development
 
 ```bash
-GOPROXY=direct go install github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@develop github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@develop
-githubtemplatego --upgrade --develop
+GOPROXY=direct go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@develop github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@develop
+systemmonitor --upgrade --develop
 ```
 
 Both commands resolve the head of the GitHub `develop` branch directly. Use `--upgrade` alone to return to the stable channel.
@@ -92,25 +92,25 @@ Both commands resolve the head of the GitHub `develop` branch directly. Use `--u
 ## Run locally from the repository
 
 ```bash
-./scripts/githubtemplatego.sh --help
-go run ./cmd/templatego --info
+./scripts/systemmonitor.sh --help
+go run ./cmd/sysmon --info
 go install ./cmd/...
 ```
 
-The launcher runs `go run -mod=readonly ./cmd/githubtemplatego` from the repository root with your arguments. The first run may download dependencies.
+The launcher runs `go run -mod=readonly ./cmd/systemmonitor` from the repository root with your arguments. The first run may download dependencies.
 
 ## Command reference
 
 The full help screen (printed by `--help` or by running the tool with no arguments):
 
 ```text
-Usage: githubtemplatego [command] [options] (0.2.0)
+Usage: systemmonitor [command] [options] (0.2.0)
 
 Management Commands:
-  --upgrade   - Reinstall githubtemplatego on Linux; print manual command elsewhere.
-  --uninstall - Uninstall githubtemplatego on Linux; print manual command elsewhere.
-  --ver       - Print the githubtemplatego version.
-  --version   - Print the githubtemplatego version.
+  --upgrade   - Reinstall systemmonitor on Linux; print manual command elsewhere.
+  --uninstall - Uninstall systemmonitor on Linux; print manual command elsewhere.
+  --ver       - Print the systemmonitor version.
+  --version   - Print the systemmonitor version.
   --help      - Print the full help screen.
 
 Configuration Commands:
@@ -143,22 +143,22 @@ A failed source prints `unknown (<reason>)` in place of the version, with a brig
 
 | Command | Executed command |
 | --- | --- |
-| `--upgrade` | `GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@latest github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@latest` |
-| `--upgrade --force` | `GOPROXY=https://proxy.golang.org go install -a -modcacherw github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@latest github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@latest` |
-| `--upgrade --develop` | `GOPROXY=direct go install github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@develop github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@develop` |
-| `--upgrade --develop --force` | `GOPROXY=direct go install -a -modcacherw github.com/Ogekuri/GitHub-Template-Go/cmd/githubtemplatego@develop github.com/Ogekuri/GitHub-Template-Go/cmd/templatego@develop` |
+| `--upgrade` | `GOPROXY=https://proxy.golang.org go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@latest github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@latest` |
+| `--upgrade --force` | `GOPROXY=https://proxy.golang.org go install -a -modcacherw github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@latest github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@latest` |
+| `--upgrade --develop` | `GOPROXY=direct go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@develop github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@develop` |
+| `--upgrade --develop --force` | `GOPROXY=direct go install -a -modcacherw github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@develop github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@develop` |
 
 `--dev` is an alias of `--develop`. Forced installs use a fresh temporary `GOMODCACHE` and rebuild dependencies. The CLI removes the temporary cache after installation. On other platforms it prints the corresponding manual command.
 
 ### Uninstall
 
-Run `githubtemplatego --uninstall` on Linux. It checks both Go binaries' package paths before deleting either file. Configuration and cache files remain in place. For a manually unpacked release, delete the two binaries from the directory where you installed them.
+Run `systemmonitor --uninstall` on Linux. It checks both Go binaries' package paths before deleting either file. Configuration and cache files remain in place. For a manually unpacked release, delete the two binaries from the directory where you installed them.
 
 ## Configuration
 
 ### Configuration file
 
-The global configuration lives at `$HOME/.config/githubtemplatego/config.json`. The first configuration command creates an empty JSON object. Only overrides are stored. Setting a default or unsetting a value removes the override. Updates are validated and saved atomically. No project-local configuration layer exists.
+The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The first configuration command creates an empty JSON object. Only overrides are stored. Setting a default or unsetting a value removes the override. Updates are validated and saved atomically. No project-local configuration layer exists.
 
 ### Configuration schema
 
@@ -182,14 +182,14 @@ Configuration paths are case-sensitive, colon-separated canonical tokens (`Secti
 Examples:
 
 ```bash
-githubtemplatego --print
-githubtemplatego --info
-githubtemplatego --print-raw
+systemmonitor --print
+systemmonitor --info
+systemmonitor --print-raw
 
 # Read, change, and restore the automatic version-check switch.
-githubtemplatego --get version_check:disable-version-check
-githubtemplatego --set version_check:disable-version-check yes
-githubtemplatego --unset version_check:disable-version-check
+systemmonitor --get version_check:disable-version-check
+systemmonitor --set version_check:disable-version-check yes
+systemmonitor --unset version_check:disable-version-check
 ```
 
 On any configuration failure the tool exits with code `1`, prints a diagnostic on stderr, and emits nothing on stdout.
@@ -210,11 +210,11 @@ TODO: Complete this section with all information that cannot be placed in the ot
 
 On every invocation the tool runs an online new-version check **before** argument parsing. The check is throttled by an idle-time cache:
 
-- Cache file: `$HOME/.cache/githubtemplatego/check_version_idle-time.json`.
+- Cache file: `$HOME/.cache/systemmonitor/check_version_idle-time.json`.
 - The HTTPS request to `https://proxy.golang.org/<escaped-module>/@latest` runs only when the cache file is absent or the cached idle-time has elapsed (2-second timeout).
 - A successful check refreshes the cache with a 3600-second idle-delay; a failed check (HTTP 429, 503, timeout, network error) reports a bright red error note and backs off with an 86400-second idle-delay.
 - Setting `version_check:disable-version-check` to `yes` skips the automatic check entirely (no request, no cache write); an absent or malformed configuration file keeps the check enabled.
-- `--ver` and `--version` bypass the gate and always query both sources (the Go module proxy and `https://api.github.com/repos/Ogekuri/GitHub-Template-Go/releases/latest`), regardless of the switch.
+- `--ver` and `--version` bypass the gate and always query both sources (the Go module proxy and `https://api.github.com/repos/Ogekuri/Linux-System-Monitor/releases/latest`), regardless of the switch.
 
 ## Repository tooling scripts
 
