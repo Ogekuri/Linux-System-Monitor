@@ -245,15 +245,26 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		t.Fatalf("GET /config.json returned %d", httpResp.StatusCode)
 	}
 	var uiCfg struct {
-		RestBaseURL string `json:"restBaseUrl"`
+		RestBaseURL       string `json:"restBaseUrl"`
+		RefreshIntervalMs int    `json:"refreshIntervalMs"`
 	}
 	if err := json.NewDecoder(httpResp.Body).Decode(&uiCfg); err != nil {
 		t.Fatal(err)
 	}
 	_ = httpResp.Body.Close()
-	equal(t, uiCfg.RestBaseURL, "http://"+initialAddr)
+	equal(t, uiCfg.RestBaseURL, "")
+	if uiCfg.RefreshIntervalMs <= 0 {
+		t.Fatalf("expected positive refreshIntervalMs, got %d", uiCfg.RefreshIntervalMs)
+	}
 
-	restResp, err := client.Get(uiCfg.RestBaseURL + "/api/v1/status")
+	// Verify same-origin relative REST path resolves against the active listener regardless of Host header
+	// (covers 127.0.0.1, localhost, reverse-proxy/HTTPS, port-forwarding, and wildcard binds).
+	restReq, err := http.NewRequest(http.MethodGet, "http://"+initialAddr+uiCfg.RestBaseURL+"/api/v1/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restReq.Host = "localhost:18080"
+	restResp, err := client.Do(restReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,15 +323,19 @@ func TestSupervisorLifecycleSignalsAndPanicRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reboundUICfg struct {
-		RestBaseURL string `json:"restBaseUrl"`
+		RestBaseURL       string `json:"restBaseUrl"`
+		RefreshIntervalMs int    `json:"refreshIntervalMs"`
 	}
 	if err := json.NewDecoder(reboundCfgResp.Body).Decode(&reboundUICfg); err != nil {
 		t.Fatal(err)
 	}
 	_ = reboundCfgResp.Body.Close()
-	equal(t, reboundUICfg.RestBaseURL, "http://"+wantAddr)
+	equal(t, reboundUICfg.RestBaseURL, "")
+	if reboundUICfg.RefreshIntervalMs <= 0 {
+		t.Fatalf("expected positive refreshIntervalMs on rebound listener, got %d", reboundUICfg.RefreshIntervalMs)
+	}
 
-	reboundRestResp, err := client.Get("http://" + wantAddr + "/api/v1/health")
+	reboundRestResp, err := client.Get("http://" + wantAddr + reboundUICfg.RestBaseURL + "/api/v1/health")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +484,7 @@ func TestSupervisorWorkerIsolation503AndPanicRecovery(t *testing.T) {
 		}
 		_ = uiResp.Body.Close()
 
-		// REST routes dispatched to rest-server MUST return HTTP 503 Service Unavailable.
+		// REST routes dispatched to rest-server MUST return HTTP 503 Service Unavailable with CORS headers.
 		apiResp, err := client.Get(base + "/api/v1/status")
 		if err != nil {
 			t.Fatal(err)
@@ -477,6 +492,9 @@ func TestSupervisorWorkerIsolation503AndPanicRecovery(t *testing.T) {
 		if apiResp.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("expected HTTP 503 for /api/v1/status when rest-server unavailable, got %d", apiResp.StatusCode)
 		}
+		equal(t, apiResp.Header.Get("Access-Control-Allow-Origin"), base)
+		equal(t, apiResp.Header.Get("Vary"), "Origin")
+		equal(t, apiResp.Header.Get("Cache-Control"), "no-store")
 		_ = apiResp.Body.Close()
 
 		sigCh <- syscall.SIGTERM

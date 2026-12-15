@@ -448,8 +448,17 @@ func isRESTPath(path string) bool {
 }
 
 // @brief Write an HTTP 503 Service Unavailable JSON response when a target worker is unavailable.
-// @satisfies DES-119
-func writeServiceUnavailable(w http.ResponseWriter, workerID string) {
+// @details Attaches configured CORS headers for REST worker routes so external cross-origin callers can read the 503 payload.
+// @satisfies DES-119 REQ-059 REQ-069
+func (s *Supervisor) writeServiceUnavailable(w http.ResponseWriter, workerID string) {
+	if workerID == WorkerREST {
+		if origin := s.CORSOrigin(); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusServiceUnavailable)
@@ -477,7 +486,7 @@ func (s *Supervisor) dispatchRequest(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 
 	if state != StateRunning || jobs == nil || workerDone == nil {
-		writeServiceUnavailable(w, targetID)
+		s.writeServiceUnavailable(w, targetID)
 		return
 	}
 
@@ -491,7 +500,7 @@ func (s *Supervisor) dispatchRequest(w http.ResponseWriter, r *http.Request) {
 	select {
 	case jobs <- job:
 	case <-workerDone:
-		writeServiceUnavailable(w, targetID)
+		s.writeServiceUnavailable(w, targetID)
 		return
 	case <-r.Context().Done():
 		return
@@ -500,17 +509,17 @@ func (s *Supervisor) dispatchRequest(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-job.done:
 		if job.panicked && !tracker.wroteHeader {
-			writeServiceUnavailable(w, targetID)
+			s.writeServiceUnavailable(w, targetID)
 		}
 	case <-workerDone:
 		select {
 		case <-job.done:
 			if job.panicked && !tracker.wroteHeader {
-				writeServiceUnavailable(w, targetID)
+				s.writeServiceUnavailable(w, targetID)
 			}
 		default:
 			if !tracker.wroteHeader {
-				writeServiceUnavailable(w, targetID)
+				s.writeServiceUnavailable(w, targetID)
 			}
 		}
 	}
@@ -775,17 +784,13 @@ func (s *Supervisor) markStoppedIfNotRestarting(id string) {
 	}
 }
 
-// @brief Provide current runtime HTTP UI configuration pointing to the single shared listening endpoint.
+// @brief Provide current runtime HTTP UI configuration for same-origin REST polling.
+// @details Returns an empty RestBaseURL so the embedded web application polls /api/v1/status against the active page origin across localhost, reverse proxies, HTTPS, port-forwarding, and wildcard binds.
+// @return {web.HTTPConfig} Runtime configuration with empty RestBaseURL and default polling interval.
 // @satisfies DES-119 REQ-068
 func (s *Supervisor) httpRuntimeConfig() web.HTTPConfig {
-	s.mu.RLock()
-	addr := s.listenAddr
-	if addr == "" {
-		addr = s.cfg.ListenAddr()
-	}
-	s.mu.RUnlock()
 	return web.HTTPConfig{
-		RestBaseURL:       "http://" + addr,
+		RestBaseURL:       "",
 		RefreshIntervalMs: 2000,
 	}
 }

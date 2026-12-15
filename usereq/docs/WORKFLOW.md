@@ -160,7 +160,9 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 - `startEntryPointWithListener(...)` (goroutine closure): `Accept incoming HTTP/REST requests on the single TCP listener until shutdown or close` [`src/service/supervisor.go`]
   - `dispatchRequest(...)`: `Route /api and /api/* to THR:main#rest-server and all other paths to THR:main#http-server over internal channels, returning HTTP 503 if unavailable` [`src/service/supervisor.go`]
     - `isRESTPath(...)`: `Classify whether request path targets /api or /api/*` [`src/service/supervisor.go`]
-    - `writeServiceUnavailable(...)`: `Write HTTP 503 no-store JSON error when the target worker is stopped, errored, or panicked` [`src/service/supervisor.go`]
+    - `writeServiceUnavailable(...)`: `Write HTTP 503 no-store JSON error (with configured CORS headers for REST routes) when the target worker is stopped, errored, or panicked` [`src/service/supervisor.go`]
+      - `CORSOrigin(...)`: `Resolve active Access-Control-Allow-Origin for REST 503 responses` [`src/service/supervisor.go`]
+        - `ResolveCORSOrigin(...)`: `Derive fallback HTTP origin when explicit origin is empty` [`src/service/config.go`]
 
 **External boundaries** — Go `net/http` server, single TCP listener socket, and external web browsers or API HTTP clients.
 
@@ -176,7 +178,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
   - `workerHook(...)`: `Check for optional injected test hook` [`src/service/supervisor.go`]
   - `executeDispatchJob(...)`: `Execute HTTP handler for one job and close job.done in defer even on panic` [`src/service/supervisor.go`]
     - `NewHTTPHandler(...)` (`GET /config.json` handler): `Return dynamic runtime UI configuration without caching` [`src/web/http_server.go`]
-      - `httpRuntimeConfig(...)`: `Read the live single shared listening base URL and polling interval` [`src/service/supervisor.go`]
+      - `httpRuntimeConfig(...)`: `Return empty same-origin restBaseUrl and polling interval for /config.json` [`src/service/supervisor.go`]
       - `writeJSON(...)`: `Serialize JSON response with UTF-8 content type and Cache-Control: no-store` [`src/web/http_server.go`]
   - `setWorkerState(...)`: `Record running or error state transition` [`src/service/supervisor.go`]
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on normal shutdown` [`src/service/supervisor.go`]

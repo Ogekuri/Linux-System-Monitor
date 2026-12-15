@@ -582,7 +582,7 @@ import (
 
 ---
 
-# supervisor.go | Go | 1049L | 25 symbols | 1 imports | 82 comments
+# supervisor.go | Go | 1054L | 25 symbols | 1 imports | 82 comments
 > Path: `src/service/supervisor.go`
 
 ## Imports
@@ -942,7 +942,7 @@ import (
 
 ---
 
-# app.js | JavaScript | 193L | 9 symbols | 0 imports | 0 comments
+# app.js | JavaScript | 197L | 9 symbols | 0 imports | 0 comments
 > Path: `src/web/assets/app.js`
 
 ## Definitions
@@ -961,9 +961,9 @@ import (
 
 ### fn `function renderStatus(data)` (L61-142)
 
-### fn `async function start()` (L144-190)
+### fn `async function start()` (L144-194)
 
-### fn `async function poll()` (L167-186)
+### fn `async function poll()` (L170-190)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -975,8 +975,8 @@ import (
 |`stateClass`|fn||43-54|function stateClass(state)|
 |`setBar`|fn||56-59|function setBar(id, pct)|
 |`renderStatus`|fn||61-142|function renderStatus(data)|
-|`start`|fn||144-190|async function start()|
-|`poll`|fn||167-186|async function poll()|
+|`start`|fn||144-194|async function start()|
+|`poll`|fn||170-190|async function poll()|
 
 
 ---

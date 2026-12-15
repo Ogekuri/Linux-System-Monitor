@@ -13,7 +13,7 @@ var assetsFS embed.FS
 
 // HTTPConfig describes runtime UI settings exposed at GET /config.json.
 // @brief Carry runtime configuration for the embedded web application.
-// @details Serialized as JSON so the static JavaScript UI discovers the active REST endpoint dynamically.
+// @details Serialized as JSON so the static JavaScript UI receives the REST base URL (empty string for same-origin polling) and polling interval.
 // @satisfies DES-114 REQ-068
 type HTTPConfig struct {
 	RestBaseURL       string `json:"restBaseUrl"`

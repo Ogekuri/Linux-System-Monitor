@@ -54,7 +54,7 @@ func (f fakeProvider) Now() time.Time     { return time.Date(2026, 12, 15, 12, 0
 // @satisfies TST-052 PRJ-012 PRJ-013 CTN-016 DES-107 DES-113 DES-114 REQ-068 REQ-069 REQ-071
 func TestHTTPAndRESTHandlers(t *testing.T) {
 	httpHandler := web.NewHTTPHandler(func() web.HTTPConfig {
-		return web.HTTPConfig{RestBaseURL: "http://127.0.0.1:8080", RefreshIntervalMs: 1500}
+		return web.HTTPConfig{RestBaseURL: "", RefreshIntervalMs: 1500}
 	})
 
 	// Verify embedded static assets (zero external CDN URLs).
@@ -79,20 +79,36 @@ func TestHTTPAndRESTHandlers(t *testing.T) {
 		}
 	}
 
-	// Verify /config.json runtime discovery payload.
+	// Verify /config.json runtime discovery payload emits empty same-origin restBaseUrl.
 	rec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/config.json", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /config.json returned %d", rec.Code)
 	}
 	equal(t, rec.Header().Get("Cache-Control"), "no-store")
+	contains(t, rec.Body.String(), `"restBaseUrl":""`)
 	var uiCfg web.HTTPConfig
 	if err := json.Unmarshal(rec.Body.Bytes(), &uiCfg); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, uiCfg.RestBaseURL, "http://127.0.0.1:8080")
+	equal(t, uiCfg.RestBaseURL, "")
 	if uiCfg.RefreshIntervalMs != 1500 {
 		t.Fatalf("unexpected refreshIntervalMs: %d", uiCfg.RefreshIntervalMs)
+	}
+
+	// Verify nil config callback defaults to same-origin empty restBaseUrl and 2000ms refresh.
+	defaultRec := httptest.NewRecorder()
+	web.NewHTTPHandler(nil).ServeHTTP(defaultRec, httptest.NewRequest(http.MethodGet, "/config.json", nil))
+	if defaultRec.Code != http.StatusOK {
+		t.Fatalf("default GET /config.json returned %d", defaultRec.Code)
+	}
+	var defaultCfg web.HTTPConfig
+	if err := json.Unmarshal(defaultRec.Body.Bytes(), &defaultCfg); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, defaultCfg.RestBaseURL, "")
+	if defaultCfg.RefreshIntervalMs != 2000 {
+		t.Fatalf("unexpected default refreshIntervalMs: %d", defaultCfg.RefreshIntervalMs)
 	}
 
 	// Verify REST API endpoints and CORS preflight headers.

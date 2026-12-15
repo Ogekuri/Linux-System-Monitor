@@ -153,7 +153,10 @@
         throw new Error("HTTP " + cfgResp.status + " loading /config.json");
       }
       const cfg = await cfgResp.json();
-      restBaseUrl = cfg.restBaseUrl || "";
+      restBaseUrl =
+        typeof cfg.restBaseUrl === "string"
+          ? cfg.restBaseUrl.replace(/\/+$/, "")
+          : "";
       refreshMs = Math.max(500, Number(cfg.refreshIntervalMs) || 2000);
     } catch (err) {
       const banner = byId("error-banner");
@@ -167,8 +170,9 @@
     async function poll() {
       const banner = byId("error-banner");
       const pill = byId("connection-status");
+      const statusUrl = restBaseUrl + "/api/v1/status";
       try {
-        const resp = await fetch(restBaseUrl + "/api/v1/status", { cache: "no-store" });
+        const resp = await fetch(statusUrl, { cache: "no-store" });
         if (!resp.ok) {
           throw new Error("HTTP " + resp.status);
         }
@@ -178,7 +182,7 @@
         pill.className = "pill pill-ok";
         pill.textContent = "Connected";
       } catch (err) {
-        banner.textContent = "REST API unreachable (" + restBaseUrl + "/api/v1/status): " + err.message;
+        banner.textContent = "REST API unreachable (" + statusUrl + "): " + err.message;
         banner.classList.remove("hidden");
         pill.className = "pill pill-error";
         pill.textContent = "Disconnected";
