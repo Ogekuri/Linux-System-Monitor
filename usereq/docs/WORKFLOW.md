@@ -6,6 +6,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `PROC:main` | Process | Shell or systemd user manager | Check versions, dispatch CLI commands, or supervise the shared TCP/IP entry point and four-thread daemon (`--serve`) | `main`, `cli.Run`, `Supervisor.Run` | `cmd/systemmonitor/main.go`, `cmd/sysmon/main.go`, `src/cli/core.go`, `src/service/supervisor.go` |
 | `PROC:go-manage` | Process | `PROC:main` | Install both programs or locate installed executables on Linux | External Go toolchain | `src/cli/management.go` |
+| `PROC:go-update` | Process | `PROC:main` | Build and stage versioned `systemmonitor` and `sysmon` binaries into an isolated temporary `GOBIN` directory during automatic service self-update | External Go toolchain | `src/updater/updater.go` |
 | `PROC:systemctl` | Process | `PROC:main` | Report systemd running state and best-effort failed unit names on Linux | External `systemctl` executable | `src/monitoring/systemctl.go` |
 | `THR:main#tcp-entrypoint` | Thread (goroutine) | `PROC:main` | Accept all incoming TCP/HTTP traffic on the single configured listener (`http_server:host:port`) and dispatch requests via internal channels to `http-server` or `rest-server` | `startEntryPointWithListener`, `dispatchRequest` | `src/service/supervisor.go` |
 | `THR:main#http-server` | Thread (goroutine) | `PROC:main` | Consume dispatched UI jobs from its internal channel and serve the embedded PWA (`index.html`, `app.js`, `style.css`, `sw.js`, `manifest.webmanifest`, icons) and runtime `/config.json` | `startDispatchWorker`, `web.NewHTTPHandler` | `src/service/supervisor.go`, `src/web/http_server.go` |
@@ -13,6 +14,7 @@
 | `THR:main#monitoring` | Thread (goroutine) | `PROC:main` | Execute modular periodic monitoring probes (`systemctl`, `resources`) at independent per-module cadences, record CPU/memory history into `storage.Store`, maintain mutex-protected snapshots, and publish alertable samples non-blockingly to alerting | `startMonitoringWorker`, `monitoring.Runner.Run` | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/monitoring/systemctl.go`, `src/monitoring/resources.go` |
 | `THR:main#alerting` | Thread (goroutine) | `PROC:main` | Consume monitoring samples and service lifecycle requests, evaluate per-key hysteresis and anti-flood controls, store recent events, and execute parallel Pushover and Web Push HTTPS delivery | `startAlertingWorker`, `alerting.Engine.Run` | `src/service/supervisor.go`, `src/alerting/engine.go`, `src/alerting/pushover.go`, `src/alerting/webpush.go` |
 | `THR:main#storage-sync` | Thread (goroutine) | `PROC:main` | Periodically purge expired records and flush dirty in-memory monitoring database snapshots atomically to disk on `database:save-interval-sec` ticks | `startStorageSync`, `storage.Store.Run` | `src/service/supervisor.go`, `src/storage/database.go` |
+| `THR:main#auto-update` | Thread (goroutine) | `PROC:main` | Periodically query the Go module proxy for newer releases, build and verify staged binaries on Linux, atomically replace executables, and trigger graceful restart exit `75` | `startAutoUpdate`, `updater.Updater.Run` | `src/service/supervisor.go`, `src/updater/updater.go` |
 
 ## Execution Units
 
@@ -40,18 +42,18 @@
       - `notify(...)`: `Write a colored status message` [`src/cli/version_check.go`]
       - `saveCache(...)`: `Persist four timestamps based on the proxy result` [`src/cli/version_check.go`]
     - `serve(...)`: `Load validated service configuration and execute the supervised daemon runtime` [`src/cli/core.go`]
-      - `LoadServiceConfig(...)`: `Read, validate, and resolve service, shared entry-point, REST CORS, monitoring, and alerting settings from config.json` [`src/cli/config.go`]
+      - `LoadServiceConfig(...)`: `Read, validate, and resolve service, shared entry-point, REST CORS, monitoring, alerting, database, and auto_update settings from config.json` [`src/cli/config.go`]
         - `load(...)`: `Decode the JSON object when config.json exists` [`src/cli/config.go`]
         - `validate(...)`: `Verify schema sections, parameter names, and typed constraints` [`src/cli/config.go`]
-        - `resolve(...)`: `Look up canonical schema sections for service, http_server, rest_server, monitoring, and alerting` [`src/cli/config.go`]
+        - `resolve(...)`: `Look up canonical schema sections for service, http_server, rest_server, monitoring, alerting, database, and auto_update` [`src/cli/config.go`]
         - `effective(...)`: `Resolve stored overrides against schema defaults` [`src/cli/config.go`]
         - `ResolveCORSOrigin(...)`: `Derive default CORS origin from shared bind host and port when unset` [`src/service/config.go`]
         - `ResolvePIDFile(...)`: `Derive default PID path from XDG_RUNTIME_DIR or home fallback when unset` [`src/service/config.go`]
         - `ResolveWebPushStateFile(...)`: `Derive default Web Push state file path under $HOME/.local/state/systemmonitor/webpush.json when unset` [`src/service/config.go`]
         - `ResolveDatabaseFile(...)`: `Derive default monitoring database file path under $HOME/.local/state/systemmonitor/monitoring.db.gz when unset` [`src/service/config.go`]
-        - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, syslog facility, monitoring, alerting, and database bounds` [`src/service/config.go`]
+        - `Validate(...)`: `Verify runtime invariants for PID file, shared listen host/port, shutdown timeout, syslog facility, monitoring, alerting, database, and auto_update bounds` [`src/service/config.go`]
           - `ParseFacility(...)`: `Validate canonical syslog facility name` [`src/service/syslog.go`]
-      - `NewSupervisor(...)`: `Construct the supervisor with four active worker slots, procfs collectors, in-memory database store, monitoring runner with systemctl and resources modules, alerting engine, and bounded sample channel` [`src/service/supervisor.go`]
+      - `NewSupervisor(...)`: `Construct the supervisor with four active worker slots, procfs collectors, in-memory database store, monitoring runner with systemctl and resources modules, alerting engine, auto-updater, and bounded sample channel` [`src/service/supervisor.go`]
         - `NewStore(...)`: `Construct the thread-safe in-memory monitoring time-series database` [`src/storage/database.go`]
         - `newProcResourceSampler(...)`: `Construct a dedicated sysinfo.Collector-backed resource sampler isolated from REST polling` [`src/service/supervisor.go`]
           - `NewCollector(...)`: `Initialize the dedicated procfs metrics collector for resources monitoring` [`src/sysinfo/metrics.go`]
@@ -63,17 +65,19 @@
         - `NewWebPushClient(...)`: `Construct the pure-stdlib RFC 8291/8292 Web Push delivery client` [`src/alerting/webpush.go`]
         - `NewEngine(...)`: `Construct the hysteresis and anti-flood alerting engine and initialize the WebPushStore when enabled` [`src/alerting/engine.go`]
           - `NewWebPushStore(...)`: `Load existing VAPID keys and subscriptions or generate and persist a P-256 keypair with 0600 permissions` [`src/alerting/webpush.go`]
+        - `New(...)`: `Construct the pure-stdlib periodic auto-updater with configured proxy, platform, executable path, and Go toolchain hooks` [`src/updater/updater.go`]
         - `NewCollector(...)`: `Initialize the Linux procfs metrics collector for REST API polling` [`src/sysinfo/metrics.go`]
-      - `Run(...)`: `Validate config, open syslog, acquire PID lock, reload monitoring database, start shared listener, workers, and storage sync, and dispatch OS signals` [`src/service/supervisor.go`]
+      - `Run(...)`: `Validate config, open syslog, acquire PID lock, reload monitoring database, start shared listener, workers, storage sync, and auto-update, and dispatch OS signals and update restarts` [`src/service/supervisor.go`]
         - `Validate(...)`: `Re-verify runtime service configuration invariants` [`src/service/config.go`]
         - `NewLogger(...)`: `Open Linux syslog writer or fall back to structured stderr logging` [`src/service/syslog.go`]
           - `ParseFacility(...)`: `Map facility name to syslog priority` [`src/service/syslog.go`]
           - `writeFallback(...)`: `Emit a structured fallback notice under mutex` [`src/service/syslog.go`]
             - `writeFallbackLocked(...)`: `Format and write a timestamped fallback record` [`src/service/syslog.go`]
-        - `setLogger(...)`: `Store the active logger, propagate it to monitoring, alerting, and storage subsystems, and close any replaced writer` [`src/service/supervisor.go`]
+        - `setLogger(...)`: `Store the active logger, propagate it to monitoring, alerting, storage, and auto-update subsystems, and close any replaced writer` [`src/service/supervisor.go`]
           - `SetLogger(...)`: `Update monitoring runner log sink` [`src/monitoring/monitoring.go`]
           - `SetLogger(...)`: `Update alerting engine log sink` [`src/alerting/engine.go`]
           - `SetLogger(...)`: `Update storage store log sink` [`src/storage/database.go`]
+          - `SetLogger(...)`: `Update auto-updater log sink` [`src/updater/updater.go`]
           - `Close(...)`: `Close an open syslog connection` [`src/service/syslog.go`]
         - `AcquirePIDFile(...)`: `Create parent directories, acquire non-blocking flock, write PID, and fsync` [`src/service/pidfile.go`]
         - `Load(...)`: `Reload persisted gzip-JSON monitoring database on boot and apply retention purge, failing startup without modifying corrupted files` [`src/storage/database.go`]
@@ -93,6 +97,7 @@
             - `startAlertingWorker(...)`: `Spawn THR:main#alerting consuming samples and delivering Pushover alerts` [`src/service/supervisor.go`]
             - `startMonitoringWorker(...)`: `Spawn THR:main#monitoring running periodic probes` [`src/service/supervisor.go`]
           - `startStorageSync(...)`: `Spawn THR:main#storage-sync for periodic database purge and dirty flush` [`src/service/supervisor.go`]
+          - `startAutoUpdate(...)`: `Spawn THR:main#auto-update for periodic Go proxy update checking and atomic binary replacement` [`src/service/supervisor.go`]
           - `startEntryPointWithListener(...)`: `Spawn THR:main#tcp-entrypoint serving the single TCP listener` [`src/service/supervisor.go`]
         - `printListeningURL(...)`: `Print the bound HTTP application URL to stdout once the shared listener is ready` [`src/service/supervisor.go`]
         - `notifyLifecycleAsync(...)`: `Enqueue a non-blocking startup notification into THR:main#alerting when running` [`src/service/supervisor.go`]
@@ -106,14 +111,16 @@
           - `startEntryPointWithListener(...)`: `Swap in the newly bound shared entry-point server or restore previous listener on rollback` [`src/service/supervisor.go`]
           - `shutdownEntryServer(...)`: `Gracefully drain the replaced entry-point HTTP server` [`src/service/supervisor.go`]
           - `updateDispatchWorkerDetails(...)`: `Update running HTTP and REST worker details with the rebound address` [`src/service/supervisor.go`]
-          - `applyRuntimeSubconfigs(...)`: `Propagate reloaded monitoring, alerting, and database settings live and refresh worker details` [`src/service/supervisor.go`]
+          - `applyRuntimeSubconfigs(...)`: `Propagate reloaded monitoring, alerting, database, and auto_update settings live and refresh worker details` [`src/service/supervisor.go`]
             - `UpdateConfig(...)`: `Apply reloaded monitoring poll/resources intervals and module toggles live` [`src/monitoring/monitoring.go`]
             - `UpdateConfig(...)`: `Apply reloaded alerting thresholds, anti-flood limits, and Pushover settings live` [`src/alerting/engine.go`]
             - `UpdateConfig(...)`: `Apply reloaded database save interval and retention period live and immediately enforce retention` [`src/storage/database.go`]
+            - `UpdateConfig(...)`: `Apply reloaded auto_update enabled flag and check interval live` [`src/updater/updater.go`]
           - `printListeningURL(...)`: `Print the rebound HTTP application URL to stdout after SIGHUP listener rebind` [`src/service/supervisor.go`]
           - `notifyLifecycleAsync(...)`: `Enqueue a non-blocking reload notification using newly applied alerting settings` [`src/service/supervisor.go`]
         - `handleSoftRestart(...)`: `Drain the entry point, stop all four workers, halt storage sync and flush database, reload config, and relaunch entry point, workers, and storage sync in-process on SIGUSR1` [`src/service/supervisor.go`]
-          - `stopAll(...)`: `Drain the shared entry point, concurrently stop all four workers, halt THR:main#storage-sync, and flush a final purged database snapshot` [`src/service/supervisor.go`]
+          - `stopAll(...)`: `Cancel auto-update, drain the shared entry point, concurrently stop all four workers, halt THR:main#storage-sync, and flush a final purged database snapshot` [`src/service/supervisor.go`]
+            - `stopAutoUpdate(...)`: `Cancel THR:main#auto-update and wait for exit` [`src/service/supervisor.go`]
             - `stopEntryPoint(...)`: `Gracefully shut down the single shared entry-point HTTP server` [`src/service/supervisor.go`]
               - `shutdownEntryServer(...)`: `Drain in-flight connections or close on timeout` [`src/service/supervisor.go`]
             - `stopWorker(...)`: `Cancel one dispatch or worker goroutine and wait for exit` [`src/service/supervisor.go`]
@@ -122,6 +129,13 @@
             - `Save(...)`: `Persist the final gzip-JSON database snapshot atomically to disk` [`src/storage/database.go`]
           - `LoadServiceConfig(...)`: `Reload and validate configuration before worker relaunch` [`src/cli/config.go`]
           - `startAll(...)`: `Rebind shared listener and relaunch all four workers with incremented restart counters (with rollback on failure)` [`src/service/supervisor.go`]
+        - `handleAutoUpdateRestart(...)`: `Log completed update, emit bounded second-signal-abortable update lifecycle notification, stop workers and flush database, and exit 75 for systemd restart` [`src/service/supervisor.go`]
+          - `alertingWorkerRunningDone(...)`: `Guard update notification against an inactive alerting worker` [`src/service/supervisor.go`]
+          - `shutdownNotifyTimeout(...)`: `Compute bounded update notification timeout min(5s, max(500ms, shutdownTimeout/2))` [`src/service/supervisor.go`]
+          - `updateLifecycleDetail(...)`: `Format non-secret program, previous version, new version, PID, and exit 75 metadata` [`src/service/supervisor.go`]
+          - `EnqueueLifecycleWait(...)`: `Enqueue update notification into THR:main#alerting and wait until completion or context cancellation` [`src/alerting/engine.go`]
+          - `stopAll(...)`: `Cancel auto-update, drain the shared entry point, stop all four workers, halt storage sync, and flush the purged database` [`src/service/supervisor.go`]
+          - `abortAll(...)`: `Close the shared listener and cancel all workers immediately on termination signal during restart` [`src/service/supervisor.go`]
         - `handleGracefulShutdown(...)`: `Emit a bounded second-signal-abortable shutdown notification before draining the entry point and stopping workers on SIGTERM/SIGINT` [`src/service/supervisor.go`]
           - `alertingWorkerRunningDone(...)`: `Guard shutdown notification against an inactive alerting worker` [`src/service/supervisor.go`]
           - `shutdownNotifyTimeout(...)`: `Compute bounded shutdown notification timeout min(5s, max(500ms, shutdownTimeout/2))` [`src/service/supervisor.go`]
@@ -190,6 +204,16 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 **Internal Call-Trace Tree** — No internal functions. The external process starts in `upgrade(...)` or `uninstall(...)` in `src/cli/management.go`.
 
 **External boundaries** — Go module proxy, checksum database, GitHub repository, and local toolchain directories.
+
+### PROC:go-update
+
+**Entrypoint** — The external `go` executable resolved from `PATH` or standard Linux fallbacks (`/usr/local/go/bin/go`, `/usr/bin/go`, `/snap/bin/go`) by `Updater.ResolveGoBinary` and launched under `context.Context` cancellation via `defaultCommandRunner`.
+
+**Lifecycle** — Spawned on Linux from `THR:main#auto-update` when the Go module proxy reports a strictly newer version, running `GOPROXY=https://proxy.golang.org GOBIN=<stageDir> go install github.com/Ogekuri/Linux-System-Monitor/cmd/systemmonitor@v<latest> github.com/Ogekuri/Linux-System-Monitor/cmd/sysmon@v<latest>`. Killed immediately if the service shutdown context is canceled.
+
+**Internal Call-Trace Tree** — No internal functions. The external process starts in `defaultCommandRunner(...)` in `src/updater/updater.go`.
+
+**External boundaries** — Go module proxy (`https://proxy.golang.org`), Go checksum database, Go toolchain build cache, and the temporary staging directory.
 
 ### PROC:systemctl
 
@@ -341,7 +365,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **Entrypoint** — Worker goroutine spawned by `Supervisor.startAlertingWorker` executing `alerting.Engine.Run`.
 
-**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh` and service lifecycle requests (`startup`, `reload`, `shutdown`) from `Engine.lifecycleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps (bypassed for lifecycle notifications with Pushover priority clamped `<= 0` and Web Push `normal` urgency), and parallel Pushover v1 + RFC 8291/8292 Web Push notification delivery with fault isolation, automatic HTTP `404`/`410` subscription pruning, and full secret redaction. Reloads settings (including Web Push state) live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
+**Lifecycle** — Launched during `Supervisor.startAll` (before `THR:main#monitoring`), transitions to `running` (`implemented: true`), consumes `monitoring.Sample` messages from `Supervisor.sampleCh` and service lifecycle requests (`startup`, `reload`, `shutdown`, `update`) from `Engine.lifecycleCh`, applies enter/exit hysteresis, steady-state deduplication, per-key cooldown, optional repeat reminders, global hourly rate caps (bypassed for lifecycle notifications with Pushover priority clamped `<= 0` and Web Push `normal` urgency), and parallel Pushover v1 + RFC 8291/8292 Web Push notification delivery with fault isolation, automatic HTTP `404`/`410` subscription pruning, and full secret redaction. Reloads settings (including Web Push state) live on `SIGHUP`, restarts cleanly on `SIGUSR1`, and stops cleanly on `SIGTERM`/`SIGINT`/`SIGUSR2`. Recovers worker panics into `error` state.
 
 **Internal Call-Trace Tree**
 
@@ -352,7 +376,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
   - `Run(...)`: `Consume monitoring samples from sampleCh and lifecycle requests from lifecycleCh until context cancellation` [`src/alerting/engine.go`]
     - `handleLifecycleRequest(...)`: `Honor both worker and caller cancellation and dispatch one queued lifecycle request` [`src/alerting/engine.go`]
       - `NotifyLifecycle(...)`: `Validate alerting enablement and channels, clamp Pushover priority <= 0, build distinct per-event Web Push tags, bypass hysteresis/caps, and dispatch in parallel` [`src/alerting/engine.go`]
-        - `isLifecycleEvent(...)`: `Validate startup, reload, or shutdown lifecycle event type` [`src/alerting/engine.go`]
+        - `isLifecycleEvent(...)`: `Validate startup, reload, shutdown, or update lifecycle event type` [`src/alerting/engine.go`]
         - `PushoverConfigured(...)`: `Check whether both Pushover credentials are non-empty` [`src/alerting/engine.go`]
         - `Subscriptions(...)`: `Copy active Web Push subscriptions under store read lock` [`src/alerting/webpush.go`]
         - `collectAlertingSecrets(...)`: `Gather Pushover, VAPID, and subscription secrets for redaction` [`src/alerting/engine.go`]
@@ -404,6 +428,37 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 
 **External boundaries** — Local filesystem (`database:path` or `$HOME/.local/state/systemmonitor/monitoring.db.gz`), Go `compress/gzip` / `encoding/json`, Go runtime timers, and goroutine scheduler.
 
+### THR:main#auto-update
+
+**Entrypoint** — Supervisor-managed background goroutine spawned by `Supervisor.startAutoUpdate` executing `updater.Updater.Run` (not listed in `Supervisor.Threads()`, which preserves the four canonical workers).
+
+**Lifecycle** — Started during `Supervisor.startAll` after the four workers start, waits one full `auto_update:check-interval-sec` interval (default 300s) before the first proxy check, resets or parks dynamically when `SIGHUP` triggers `Updater.UpdateConfig`, logs transient errors without exiting, cancels any in-flight `go install` immediately on service shutdown (`stopAll` / `abortAll`), and signals `Supervisor.updateCh` once both `systemmonitor` and `sysmon` binaries are verified and atomically replaced.
+
+**Internal Call-Trace Tree**
+
+- `startAutoUpdate(...)` (goroutine closure): `Run the periodic auto-update loop with panic recovery until cancellation or completed update` [`src/service/supervisor.go`]
+  - `Run(...)`: `Wait one configured interval, react to reloadCh live updates, invoke CheckAndUpdate, and signal onUpdated upon atomic binary replacement` [`src/updater/updater.go`]
+    - `effectiveInterval(...)`: `Read enabled flag and effective check interval under read lock` [`src/updater/updater.go`]
+    - `stopTimer(...)`: `Stop and drain timer safely on cancellation or reload` [`src/updater/updater.go`]
+    - `CheckAndUpdate(...)`: `Guard concurrency via atomic inFlight flag, query Go proxy, verify Linux platform and directory writability, build staged binaries, verify buildinfo, and replace binaries atomically` [`src/updater/updater.go`]
+      - `FetchLatestVersion(...)`: `Perform bounded HTTPS GET against escaped Go module proxy @latest endpoint with User-Agent: systemmonitor/<version>` [`src/updater/updater.go`]
+        - `LatestURL(...)`: `Construct escaped proxy.golang.org @latest URL` [`src/updater/updater.go`]
+          - `EscapeModulePath(...)`: `Escape uppercase ASCII letters per Go module proxy protocol` [`src/updater/updater.go`]
+        - `classifyNetworkError(...)`: `Distinguish HTTP timeout and transport errors` [`src/updater/updater.go`]
+        - `trimVersion(...)`: `Strip optional leading v/V prefix` [`src/updater/updater.go`]
+      - `CompareVersions(...)`: `Compare candidate and current versions via tolerant dot-separated leading-integer tuple parsing` [`src/updater/updater.go`]
+        - `VersionTuple(...)`: `Parse leading integer digits for each version component` [`src/updater/updater.go`]
+      - `checkDirWritable(...)`: `Probe target executable directory writability under NoNewPrivileges=true before building` [`src/updater/updater.go`]
+      - `ResolveGoBinary(...)`: `Resolve go executable from PATH or standard Linux fallbacks` [`src/updater/updater.go`]
+      - `buildInstallEnv(...)`: `Construct child environment with explicit GOPROXY and temporary GOBIN` [`src/updater/updater.go`]
+      - `defaultCommandRunner(...)`: `Execute context-cancellable go install for cmd/systemmonitor and cmd/sysmon` [`src/updater/updater.go`]
+      - `verifyStagedBinary(...)`: `Verify staged binary exists, is non-empty, and matches expected module package path via debug/buildinfo.ReadFile` [`src/updater/updater.go`]
+      - `replaceBinariesAtomic(...)`: `Stage all binaries in target directory and atomically rename them with directory fsync` [`src/updater/updater.go`]
+        - `stageTempBinary(...)`: `Copy verified binary to same-directory temp file with 0755 permissions and fsync` [`src/updater/updater.go`]
+    - `getLogger(...)`: `Read active log sink for diagnostic logging` [`src/updater/updater.go`]
+
+**External boundaries** — Go module proxy (`https://proxy.golang.org`), external `go` toolchain (`PROC:go-update`), `debug/buildinfo`, local filesystem (active binary directory and temporary staging directory), Go runtime timers, and goroutine scheduler.
+
 ## Communication Edges
 
 | Direction | Mechanism | Endpoint or channel | Payload | Declaration files |
@@ -416,11 +471,11 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | PROC:main -> Go proxy | HTTPS GET | `https://proxy.golang.org/<escaped-module>/@latest` | JSON response with `Version` | `src/cli/version_check.go` |
 | PROC:main -> GitHub | HTTPS GET | `https://api.github.com/repos/Ogekuri/Linux-System-Monitor/releases/latest` | JSON response with `tag_name` | `src/cli/version_check.go` |
 | PROC:main -> filesystem | Read and write | `$HOME/.cache/systemmonitor/check_version_idle-time.json` | Epoch and UTC strings for the last check and next eligible check | `src/cli/version_check.go` |
-| PROC:main -> filesystem | Read and atomic replacement | `$HOME/.config/systemmonitor/config.json` | Sparse configuration JSON (`version_check`, `service`, `http_server`, `rest_server`, `monitoring`, `alerting`, `database`) | `src/cli/config.go` |
+| PROC:main -> filesystem | Read and atomic replacement | `$HOME/.config/systemmonitor/config.json` | Sparse configuration JSON (`version_check`, `service`, `http_server`, `rest_server`, `monitoring`, `alerting`, `database`, `auto_update`) | `src/cli/config.go` |
 | PROC:main -> PROC:go-manage | Child process | `go install` | Both packages at `@latest` through the Go proxy or `@develop` directly, optional fresh cache | `src/cli/management.go` |
 | PROC:go-manage -> PROC:main | Captured stdout and exit status | `go env` | JSON with GOBIN and GOPATH | `src/cli/management.go` |
 | PROC:main -> filesystem | Build metadata read and removal | GOBIN or first GOPATH bin directory | Verified installed binaries | `src/cli/management.go` |
-| PROC:main <-> THR:main#tcp-entrypoint, THR:main#http-server, THR:main#rest-server, THR:main#monitoring, THR:main#alerting, THR:main#storage-sync | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup`, `Store.reloadCh` | Entry-point listener lifecycle, worker lifecycle control, database sync control, runtime config snapshots, and thread state updates | `src/service/supervisor.go`, `src/storage/database.go` |
+| PROC:main <-> THR:main#tcp-entrypoint, THR:main#http-server, THR:main#rest-server, THR:main#monitoring, THR:main#alerting, THR:main#storage-sync, THR:main#auto-update | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup`, `Store.reloadCh`, `Updater.reloadCh`, `Supervisor.updateCh` | Entry-point listener lifecycle, worker lifecycle control, database sync control, auto-update reload/restart signaling, runtime config snapshots, and thread state updates | `src/service/supervisor.go`, `src/storage/database.go`, `src/updater/updater.go` |
 | Browser / HTTP / REST client <-> THR:main#tcp-entrypoint | HTTP GET / POST / DELETE / OPTIONS over single TCP listener | Configured `http_server:host:port` (default `127.0.0.1:8080`) serving PWA UI (`/`, `/config.json`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`) and REST (`/api`, `/api/v1/*`) | Embedded HTML/CSS/JS/PWA/icon assets, `no-store` JSON payloads with CORS headers (`GET, POST, DELETE, OPTIONS`), or HTTP 503 on worker unavailability | `src/service/supervisor.go`, `src/web/http_server.go`, `src/web/rest_server.go` |
 | THR:main#tcp-entrypoint <-> THR:main#http-server | In-process Go channels (`slot.jobs`, `job.done`) | Non-`/api` HTTP routes (`/`, `/config.json`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`, `/app.js`, `/style.css`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/http_server.go` |
 | THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, `/api/v1/push/config`, `/api/v1/push/subscribe`, `/api/v1/push/unsubscribe`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/web/history.go` |
@@ -430,8 +485,11 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | THR:main#monitoring -> Linux procfs | Read-only file I/O via dedicated `sysinfo.Collector` | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Differential CPU utilization percentage and RAM utilization percentage isolated from REST polling | `src/monitoring/resources.go`, `src/service/supervisor.go`, `src/sysinfo/metrics.go` |
 | THR:main#monitoring -> storage.Store | In-process thread-safe `HistoryStore.RecordBatch` via `storageHistoryAdapter` | In-memory time-series database (`Supervisor.store`) | Canonical `cpu.usage_percent` and `memory.used_percent` metrics sharing one UTC timestamp | `src/monitoring/resources.go`, `src/service/supervisor.go`, `src/storage/database.go` |
 | THR:main#monitoring -> THR:main#alerting | Bounded non-blocking in-process Go channel | `Supervisor.sampleCh` (capacity 64) | Cloned alertable `monitoring.Sample` observations (`SkipAlerting == false`: `module`, `key`, `healthy`, `state`, `failed_units`, `error`, `checked_at`) | `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/alerting/engine.go` |
-| PROC:main -> THR:main#alerting | Bounded in-process Go channel (non-blocking async or bounded wait) | `Engine.lifecycleCh` (capacity 16) | `lifecycleRequest` (`eventType`: `startup`/`reload`/`shutdown`, non-secret runtime metadata `detail`, optional cancellation `ctx`, completion `done` channel) | `src/service/supervisor.go`, `src/alerting/engine.go` |
+| PROC:main -> THR:main#alerting | Bounded in-process Go channel (non-blocking async or bounded wait) | `Engine.lifecycleCh` (capacity 16) | `lifecycleRequest` (`eventType`: `startup`/`reload`/`shutdown`/`update`, non-secret runtime metadata `detail`, optional cancellation `ctx`, completion `done` channel) | `src/service/supervisor.go`, `src/alerting/engine.go` |
 | PROC:main / THR:main#rest-server / THR:main#alerting -> filesystem | Atomic read/write (`0700` dir, `0600` file, fsync, rename) | Configured `alerting:web-push-state-file` or `$HOME/.local/state/systemmonitor/webpush.json` | JSON storing P-256 VAPID keypair and deduplicated browser Web Push subscriptions | `src/alerting/webpush.go`, `src/alerting/engine.go`, `src/service/config.go` |
 | THR:main#alerting -> Pushover API | Parallel HTTPS POST (`application/x-www-form-urlencoded`) | `https://api.pushover.net/1/messages.json` (injectable in Go tests only) | `token`, `user`, `title`, `message`, `priority`, `timestamp` (plus `retry=60`, `expire=1800` when `priority == 2`) | `src/alerting/pushover.go`, `src/alerting/engine.go` |
 | THR:main#alerting -> Browser Push Services | Parallel HTTPS POST (`Content-Encoding: aes128gcm`, RFC 8292 `vapid` Authorization) | Registered browser subscription endpoints | RFC 8291/8188 encrypted JSON notification payload (`title`, `body`, `tag`, `event_type`, `key`, `state`, `timestamp`, `url`) | `src/alerting/webpush.go`, `src/alerting/engine.go` |
 | PROC:main / THR:main#storage-sync -> filesystem | Boot read and atomic gzip-JSON write (`0700` dir, `0600` file, fsync, rename) | Configured `database:path` or `$HOME/.local/state/systemmonitor/monitoring.db.gz` | Versioned gzip-compressed JSON envelope containing timestamp-sorted numeric monitoring series | `src/storage/database.go`, `src/service/config.go`, `src/service/supervisor.go` |
+| THR:main#auto-update -> Go proxy | Bounded HTTPS GET (`User-Agent: systemmonitor/<version>`) | `https://proxy.golang.org/<escaped-module>/@latest` (injectable in tests) | JSON response with `Version` | `src/updater/updater.go` |
+| THR:main#auto-update -> PROC:go-update | Context-cancellable child process (`os/exec.CommandContext`) | `GOPROXY=https://proxy.golang.org GOBIN=<stageDir> go install .../cmd/systemmonitor@v<latest> .../cmd/sysmon@v<latest>` | Compiled staged `systemmonitor` and `sysmon` binaries and combined diagnostic output | `src/updater/updater.go` |
+| THR:main#auto-update -> filesystem | Writability probe, `debug/buildinfo.ReadFile`, same-dir `0755` `fsync`, and atomic `os.Rename` | Active executable directory (`filepath.Dir(evalSymlinks(os.Executable()))`) and isolated temporary staging directory | Verified `systemmonitor` and `sysmon` ELF binaries replacing running executables without `ETXTBSY` | `src/updater/updater.go` |

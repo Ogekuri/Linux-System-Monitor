@@ -12,12 +12,13 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/alerting"
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
+	"github.com/Ogekuri/Linux-System-Monitor/src/updater"
 )
 
 // Config holds the resolved runtime configuration for the supervised service.
-// @brief Carry validated service, shared TCP entry-point, REST CORS, monitoring, alerting, and database runtime settings.
+// @brief Carry validated service, shared TCP entry-point, REST CORS, monitoring, alerting, database, and auto-update runtime settings.
 // @details Constructed by the CLI configuration loader and reloaded on SIGHUP and SIGUSR1.
-// @satisfies DES-105 DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-100 REQ-107
+// @satisfies DES-105 DES-119 DES-124 DES-133 DES-145 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-100 REQ-107 REQ-123
 type Config struct {
 	PIDFile         string
 	SyslogEnabled   bool
@@ -30,6 +31,7 @@ type Config struct {
 	Monitoring      monitoring.Config
 	Alerting        alerting.Config
 	Database        storage.Config
+	AutoUpdate      updater.Config
 }
 
 // DefaultConfig returns a Config populated with safe local-only defaults.
@@ -38,7 +40,7 @@ type Config struct {
 // @param home User home directory for fallback PID, Web Push state, and database path resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment value.
 // @return Default Config instance.
-// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100
+// @satisfies CTN-017 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-123
 func DefaultConfig(home, xdgRuntimeDir string) Config {
 	alertCfg := alerting.DefaultConfig()
 	alertCfg.WebPushStateFile = ResolveWebPushStateFile("", home)
@@ -56,6 +58,7 @@ func DefaultConfig(home, xdgRuntimeDir string) Config {
 		Monitoring:      monitoring.DefaultConfig(),
 		Alerting:        alertCfg,
 		Database:        dbCfg,
+		AutoUpdate:      updater.DefaultConfig(),
 	}
 }
 
@@ -133,7 +136,7 @@ func (c Config) ListenAddr() string {
 // @brief Validate runtime service, monitoring, alerting, and database configuration invariants.
 // @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting/database bounds.
 // @return Nil if valid, or a descriptive validation error.
-// @satisfies DES-119 DES-124 DES-133 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107
+// @satisfies DES-119 DES-124 DES-133 DES-145 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107 REQ-123
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.PIDFile) == "" {
 		return fmt.Errorf("service pid-file must not be empty")
@@ -184,6 +187,9 @@ func (c Config) Validate() error {
 	}
 	if c.Database.RetentionDays < 0 || c.Database.RetentionDays > storage.MaxRetentionDays {
 		return fmt.Errorf("database:retention-days must be between 1 and 3650 days")
+	}
+	if c.AutoUpdate.CheckInterval < 0 || (c.AutoUpdate.CheckInterval > 0 && c.AutoUpdate.CheckInterval < updater.MinCheckInterval) || c.AutoUpdate.CheckInterval > updater.MaxCheckInterval {
+		return fmt.Errorf("auto_update:check-interval-sec must be between 60 and 86400 seconds")
 	}
 	return nil
 }

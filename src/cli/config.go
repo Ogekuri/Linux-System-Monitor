@@ -18,6 +18,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
 	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
+	"github.com/Ogekuri/Linux-System-Monitor/src/updater"
 )
 
 type paramKind int
@@ -46,7 +47,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -286,6 +287,27 @@ var schema = []section{
 				def:         30,
 				min:         1,
 				max:         3650,
+			},
+		},
+	},
+	{
+		name:        "auto_update",
+		description: "Automatic periodic service self-update from the Go module proxy on Linux.",
+		params: []parameter{
+			{
+				name:        "enabled",
+				description: "Enable automatic periodic self-updates in service mode (--serve).",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "check-interval-sec",
+				description: "Interval in seconds between automatic update checks in service mode.",
+				kind:        kindInteger,
+				def:         300,
+				min:         60,
+				max:         86400,
 			},
 		},
 	},
@@ -630,7 +652,7 @@ func checkDisabled(path string) bool {
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 // @return Validated service.Config or a descriptive error.
-// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107
+// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 DES-145 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123
 func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
 	root := object{}
 	data, err := os.ReadFile(path)
@@ -654,6 +676,7 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 	monSec, _, _ := resolve("monitoring")
 	alertSec, _, _ := resolve("alerting")
 	dbSec, _, _ := resolve("database")
+	autoSec, _, _ := resolve("auto_update")
 
 	svcVals := svcSec.effective(root)
 	httpVals := httpSec.effective(root)
@@ -661,6 +684,7 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 	monVals := monSec.effective(root)
 	alertVals := alertSec.effective(root)
 	dbVals := dbSec.effective(root)
+	autoVals := autoSec.effective(root)
 
 	httpHost := httpVals["host"].(string)
 	httpPort := httpVals["port"].(int)
@@ -699,6 +723,10 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 			Path:          service.ResolveDatabaseFile(dbVals["path"].(string), home),
 			SaveInterval:  time.Duration(dbVals["save-interval-sec"].(int)) * time.Second,
 			RetentionDays: dbVals["retention-days"].(int),
+		},
+		AutoUpdate: updater.Config{
+			Enabled:       autoVals["enabled"].(string) == "yes",
+			CheckInterval: time.Duration(autoVals["check-interval-sec"].(int)) * time.Second,
 		},
 	}
 	if err := cfg.Validate(); err != nil {

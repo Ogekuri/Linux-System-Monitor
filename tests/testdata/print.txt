@@ -277,38 +277,59 @@ Application_Configuration - Current configuration
 │       ├──────────┼────────┤
 │       │ Default  │ ""     │
 │       ╰──────────┴────────╯
-└── database - [Path: database] In-memory monitoring time-series database persistence and retention settings.
-    ├── path = "" (default)
-    │   ╭──────────┬────────╮
-    │   │ Property │ Value  │
-    │   ╞══════════╪════════╡
-    │   │ Type     │ String │
-    │   ├──────────┼────────┤
-    │   │ Current  │ ""     │
-    │   ├──────────┼────────┤
-    │   │ Default  │ ""     │
-    │   ╰──────────┴────────╯
-    ├── save-interval-sec = 60 (default)
-    │   ╭──────────┬──────────╮
-    │   │ Property │ Value    │
-    │   ╞══════════╪══════════╡
-    │   │ Type     │ Integer  │
-    │   ├──────────┼──────────┤
-    │   │ Range    │ 1..86400 │
-    │   ├──────────┼──────────┤
-    │   │ Current  │ 60       │
-    │   ├──────────┼──────────┤
-    │   │ Default  │ 60       │
-    │   ╰──────────┴──────────╯
-    └── retention-days = 30 (default)
-        ╭──────────┬─────────╮
-        │ Property │ Value   │
-        ╞══════════╪═════════╡
-        │ Type     │ Integer │
-        ├──────────┼─────────┤
-        │ Range    │ 1..3650 │
-        ├──────────┼─────────┤
-        │ Current  │ 30      │
-        ├──────────┼─────────┤
-        │ Default  │ 30      │
-        ╰──────────┴─────────╯
+├── database - [Path: database] In-memory monitoring time-series database persistence and retention settings.
+│   ├── path = "" (default)
+│   │   ╭──────────┬────────╮
+│   │   │ Property │ Value  │
+│   │   ╞══════════╪════════╡
+│   │   │ Type     │ String │
+│   │   ├──────────┼────────┤
+│   │   │ Current  │ ""     │
+│   │   ├──────────┼────────┤
+│   │   │ Default  │ ""     │
+│   │   ╰──────────┴────────╯
+│   ├── save-interval-sec = 60 (default)
+│   │   ╭──────────┬──────────╮
+│   │   │ Property │ Value    │
+│   │   ╞══════════╪══════════╡
+│   │   │ Type     │ Integer  │
+│   │   ├──────────┼──────────┤
+│   │   │ Range    │ 1..86400 │
+│   │   ├──────────┼──────────┤
+│   │   │ Current  │ 60       │
+│   │   ├──────────┼──────────┤
+│   │   │ Default  │ 60       │
+│   │   ╰──────────┴──────────╯
+│   └── retention-days = 30 (default)
+│       ╭──────────┬─────────╮
+│       │ Property │ Value   │
+│       ╞══════════╪═════════╡
+│       │ Type     │ Integer │
+│       ├──────────┼─────────┤
+│       │ Range    │ 1..3650 │
+│       ├──────────┼─────────┤
+│       │ Current  │ 30      │
+│       ├──────────┼─────────┤
+│       │ Default  │ 30      │
+│       ╰──────────┴─────────╯
+└── auto_update - [Path: auto_update] Automatic periodic service self-update from the Go module proxy on Linux.
+    ├── enabled = "yes" (default)
+    │   ╭─────┬───────╮
+    │   │ Sel │ Value │
+    │   ╞═════╪═══════╡
+    │   │ [*] │ "yes" │
+    │   ├─────┼───────┤
+    │   │ [ ] │ "no"  │
+    │   ╰─────┴───────╯
+    └── check-interval-sec = 300 (default)
+        ╭──────────┬───────────╮
+        │ Property │ Value     │
+        ╞══════════╪═══════════╡
+        │ Type     │ Integer   │
+        ├──────────┼───────────┤
+        │ Range    │ 60..86400 │
+        ├──────────┼───────────┤
+        │ Current  │ 300       │
+        ├──────────┼───────────┤
+        │ Default  │ 300       │
+        ╰──────────┴───────────╯

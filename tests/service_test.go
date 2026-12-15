@@ -3,8 +3,10 @@ package tests
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +25,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/service"
 	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
+	"github.com/Ogekuri/Linux-System-Monitor/src/updater"
 	"github.com/Ogekuri/Linux-System-Monitor/src/web"
 )
 
@@ -2084,5 +2087,410 @@ func TestSupervisorLifecycleNotificationsEndToEnd(t *testing.T) {
 	}
 	if usr2ShutdownCalls.Load() != 0 {
 		t.Fatalf("expected 0 shutdown notifications on SIGUSR2, got %d", usr2ShutdownCalls.Load())
+	}
+}
+
+// @satisfies TST-085 PRJ-010 PRJ-020 CTN-020 DES-116 DES-146 DES-148 REQ-061 REQ-129 REQ-130 REQ-131
+func TestSupervisorAutoUpdateLiveReloadAndRestartExit75(t *testing.T) {
+	realSysMon, realShort := buildLocalTestBinaries(t)
+	dir := t.TempDir()
+	procDir := syntheticProc(t)
+
+	const (
+		tok = "tok-autoupd-secret-111"
+		usr = "usr-autoupd-secret-222"
+	)
+
+	// Part A: SIGHUP live reload -> proxy check -> atomic replacement -> EventUpdate (Pushover + Web Push + redaction) -> DB flush -> PID release -> exit 75.
+	var (
+		pushMu        sync.Mutex
+		pushoverForms []url.Values
+		wpMu          sync.Mutex
+		wpUrgencies   []string
+		wpPayloads    []alerting.WebPushPayload
+		proxyHits     atomic.Int32
+	)
+
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(body))
+		pushMu.Lock()
+		pushoverForms = append(pushoverForms, vals)
+		pushMu.Unlock()
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushSrv.Close()
+
+	var uaPriv *ecdh.PrivateKey
+	var uaAuth []byte
+	webPushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urgency := r.Header.Get("Urgency")
+		body, _ := io.ReadAll(r.Body)
+		decrypted := decryptAES128GCM(t, uaPriv, uaAuth, body)
+		var payload alerting.WebPushPayload
+		if err := json.Unmarshal(decrypted, &payload); err != nil {
+			t.Errorf("unmarshal webpush update payload: %v", err)
+		}
+		wpMu.Lock()
+		wpUrgencies = append(wpUrgencies, urgency)
+		wpPayloads = append(wpPayloads, payload)
+		wpMu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer webPushSrv.Close()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		_, _ = w.Write([]byte(`{"Version":"v0.3.1"}`))
+	}))
+	defer proxySrv.Close()
+
+	binDir := filepath.Join(dir, "bin")
+	targetSysMon := filepath.Join(binDir, "systemmonitor")
+	targetShort := filepath.Join(binDir, "sysmon")
+	write(t, targetSysMon, "old-service-bin")
+	write(t, targetShort, "old-short-bin")
+
+	pidPath := filepath.Join(dir, "autoupdate.pid")
+	dbPath := filepath.Join(dir, "autoupdate.db.gz")
+	wpStatePath := filepath.Join(dir, "webpush.json")
+
+	baseCfg := service.DefaultConfig(dir, "")
+	baseCfg.PIDFile = pidPath
+	baseCfg.SyslogEnabled = false
+	baseCfg.HTTPPort = 0
+	baseCfg.ShutdownTimeout = 5 * time.Second
+	baseCfg.Monitoring.PollInterval = 60 * time.Second
+	baseCfg.Monitoring.ResourcesInterval = 60 * time.Second
+	baseCfg.Alerting.Enabled = true
+	baseCfg.Alerting.PushoverToken = tok
+	baseCfg.Alerting.PushoverUser = usr
+	baseCfg.Alerting.PushoverPriority = 2 // Must be clamped <= 0 for EventUpdate.
+	baseCfg.Alerting.WebPushEnabled = true
+	baseCfg.Alerting.WebPushStateFile = wpStatePath
+	baseCfg.Database.Path = dbPath
+	baseCfg.Database.SaveInterval = 60 * time.Second
+	baseCfg.AutoUpdate = updater.Config{
+		Enabled:       false, // Start disabled, then enable live via SIGHUP.
+		CheckInterval: 300 * time.Second,
+	}
+
+	var cfgMu sync.Mutex
+	reloadCfg := baseCfg
+
+	sigCh := make(chan os.Signal, 4)
+	readyCh := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Program:            "systemmonitor",
+		Version:            "0.3.0",
+		Config:             baseCfg,
+		ProcRoot:           procDir,
+		Stdout:             &outBuf,
+		Stderr:             &logBuf,
+		Signals:            sigCh,
+		PushoverEndpoint:   pushSrv.URL,
+		PushoverHTTPClient: pushSrv.Client(),
+		WebPushHTTPClient:  webPushSrv.Client(),
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return reloadCfg, nil
+		},
+		AutoUpdateProxyURL:      proxySrv.URL,
+		AutoUpdateHTTPClient:    proxySrv.Client(),
+		AutoUpdatePlatform:      "linux",
+		AutoUpdateCheckInterval: 25 * time.Millisecond,
+		AutoUpdateExecutablePath: func() (string, error) {
+			return targetSysMon, nil
+		},
+		AutoUpdateCommandRunner: func(ctx context.Context, goBin string, args, env []string) ([]byte, error) {
+			stage := extractEnvValue(env, "GOBIN")
+			copyFileBytes(t, realSysMon, filepath.Join(stage, "systemmonitor"), 0o755)
+			copyFileBytes(t, realShort, filepath.Join(stage, "sysmon"), 0o755)
+			return []byte("installed"), nil
+		},
+		OnReady: func(s *service.Supervisor) {
+			readyCh <- s
+		},
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+
+	s := <-readyCh
+	// Register a Web Push subscriber so both Pushover and Web Push deliver EventUpdate.
+	var sub alerting.WebPushSubscription
+	uaPriv, uaAuth, sub = makeTestSubscriber(t, webPushSrv.URL+"/svc-upd-sub")
+	if _, err := s.SubscribeWebPush(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify Supervisor.Threads() strictly remains the 4 canonical workers (PRJ-010, DES-146).
+	threads := s.Threads()
+	if len(threads) != 4 {
+		t.Fatalf("expected exactly 4 canonical workers in Supervisor.Threads(), got %d: %+v", len(threads), threads)
+	}
+	for i, wantID := range []string{service.WorkerHTTP, service.WorkerREST, service.WorkerMonitoring, service.WorkerAlerting} {
+		equal(t, threads[i].ID, wantID)
+	}
+
+	// Record a monitoring metric at a distinct past timestamp into storage.Store to verify final DB flush occurs before exit 75.
+	sampleTS := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Second)
+	s.Storage().Record("cpu.usage_percent", sampleTS, 42.5)
+
+	// Confirm zero proxy hits while disabled.
+	time.Sleep(80 * time.Millisecond)
+	if proxyHits.Load() != 0 {
+		t.Fatalf("expected 0 proxy requests while auto_update disabled, got %d", proxyHits.Load())
+	}
+
+	// Live SIGHUP reload enables auto_update and changes interval without changing PID.
+	pidBefore := s.AppStatus().PID
+	cfgMu.Lock()
+	reloadCfg = baseCfg
+	reloadCfg.AutoUpdate = updater.Config{
+		Enabled:       true,
+		CheckInterval: 120 * time.Second,
+	}
+	cfgMu.Unlock()
+	sigCh <- syscall.SIGHUP
+
+	// Wait for supervisor to complete update, emit EventUpdate, flush DB, release PID, and exit 75.
+	select {
+	case code := <-exitCh:
+		if code != service.ExitHardRestart {
+			t.Fatalf("expected ExitHardRestart (%d) after auto-update, got %d (logs:\n%s)", service.ExitHardRestart, code, logBuf.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for auto-update exit 75 (logs:\n%s)", logBuf.String())
+	}
+
+	// Verify SIGHUP updated AutoUpdater config live and kept PID unchanged.
+	if s.AutoUpdater().Config().CheckInterval != 120*time.Second || !s.AutoUpdater().Config().Enabled {
+		t.Fatalf("expected live reloaded AutoUpdater config (enabled=true, 120s), got %+v", s.AutoUpdater().Config())
+	}
+	if s.AppStatus().PID != pidBefore {
+		t.Fatalf("PID changed across SIGHUP reload: before=%d after=%d", pidBefore, s.AppStatus().PID)
+	}
+
+	// Verify both binaries were atomically replaced with real compiled Go binaries.
+	if read(t, targetSysMon) == "old-service-bin" || read(t, targetShort) == "old-short-bin" {
+		t.Fatal("expected both systemmonitor and sysmon binaries to be replaced")
+	}
+
+	// Verify PID file was released and unlinked.
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected PID file %s to be unlinked before exit 75, err=%v", pidPath, err)
+	}
+
+	// Verify final purged monitoring database was flushed to disk cleanly.
+	verifyStore := storage.NewStore(storage.StoreOptions{Config: storage.Config{Path: dbPath, RetentionDays: 30}})
+	if err := verifyStore.Load(); err != nil {
+		t.Fatalf("failed to load flushed monitoring database after auto-update: %v", err)
+	}
+	pts := verifyStore.Query("cpu.usage_percent", sampleTS, sampleTS)
+	if len(pts) != 1 || pts[0].Value != 42.5 {
+		t.Fatalf("expected flushed cpu.usage_percent=42.5 at %d in persisted DB, got %+v", sampleTS.Unix(), pts)
+	}
+
+	// Verify EventUpdate notification was delivered to Pushover and Web Push with clamped priority and tag.
+	pushMu.Lock()
+	var foundPushoverUpdate url.Values
+	for _, f := range pushoverForms {
+		if strings.Contains(f.Get("title"), "[UPDATE]") {
+			foundPushoverUpdate = f
+			break
+		}
+	}
+	pushMu.Unlock()
+	if foundPushoverUpdate == nil {
+		t.Fatalf("expected Pushover [UPDATE] notification, got forms=%+v", pushoverForms)
+	}
+	equal(t, foundPushoverUpdate.Get("priority"), "0")
+	equal(t, foundPushoverUpdate.Get("retry"), "")
+	equal(t, foundPushoverUpdate.Get("expire"), "")
+	contains(t, foundPushoverUpdate.Get("message"),
+		"Event: update",
+		"program=systemmonitor",
+		"previous_version=0.3.0",
+		"new_version=0.3.1",
+		"pid="+strconv.Itoa(pidBefore),
+		"exit_code=75",
+	)
+
+	wpMu.Lock()
+	var foundWPUpdate *alerting.WebPushPayload
+	var foundWPUrgency string
+	for i := range wpPayloads {
+		if wpPayloads[i].EventType == alerting.EventUpdate {
+			p := wpPayloads[i]
+			foundWPUpdate = &p
+			foundWPUrgency = wpUrgencies[i]
+			break
+		}
+	}
+	wpMu.Unlock()
+	if foundWPUpdate == nil {
+		t.Fatalf("expected Web Push update notification, got %+v", wpPayloads)
+	}
+	equal(t, foundWPUrgency, "normal")
+	equal(t, foundWPUpdate.Tag, "systemmonitor:service:lifecycle:update")
+	contains(t, foundWPUpdate.Body, "0.3.0", "0.3.1", "exit_code=75")
+
+	// Verify completion log and zero secret leakage.
+	logsText := logBuf.String()
+	contains(t, logsText, "auto-update completed (0.3.0 -> 0.3.1)", "auto-update restart complete (from=0.3.0 to=0.3.1 exit=75)")
+	for _, secret := range []string{tok, usr, sub.Keys.Auth, sub.Keys.P256DH} {
+		if strings.Contains(logsText, secret) {
+			t.Fatalf("secret %q leaked in supervisor auto-update logs", secret)
+		}
+	}
+
+	// Part B: Service SIGTERM during an in-flight go install cancels the build immediately and exits ExitOK (0).
+	inFlightBuild := make(chan struct{})
+	buildCanceled := make(chan struct{})
+	binDirB := filepath.Join(dir, "binB")
+	targetB := filepath.Join(binDirB, "systemmonitor")
+	write(t, targetB, "orig-bin-b")
+
+	cfgB := baseCfg
+	cfgB.PIDFile = filepath.Join(dir, "cancel-build.pid")
+	cfgB.Database.Path = filepath.Join(dir, "cancel-build.db.gz")
+	cfgB.Alerting.Enabled = false
+	cfgB.AutoUpdate = updater.Config{Enabled: true, CheckInterval: 300 * time.Second}
+
+	sigB := make(chan os.Signal, 4)
+	var outB, logB syncBuffer
+	supB := service.NewSupervisor(service.Options{
+		Program:                  "systemmonitor",
+		Version:                  "0.3.0",
+		Config:                   cfgB,
+		ProcRoot:                 procDir,
+		Stdout:                   &outB,
+		Stderr:                   &logB,
+		Signals:                  sigB,
+		AutoUpdateProxyURL:       proxySrv.URL,
+		AutoUpdateHTTPClient:     proxySrv.Client(),
+		AutoUpdatePlatform:       "linux",
+		AutoUpdateCheckInterval:  20 * time.Millisecond,
+		AutoUpdateExecutablePath: func() (string, error) { return targetB, nil },
+		AutoUpdateCommandRunner: func(ctx context.Context, goBin string, args, env []string) ([]byte, error) {
+			close(inFlightBuild)
+			<-ctx.Done()
+			close(buildCanceled)
+			return nil, ctx.Err()
+		},
+	})
+	exitB := make(chan int, 1)
+	go func() { exitB <- supB.Run() }()
+
+	select {
+	case <-inFlightBuild:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight go install never started")
+	}
+
+	termStart := time.Now()
+	sigB <- syscall.SIGTERM
+	select {
+	case <-buildCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight go install was not canceled on SIGTERM")
+	}
+	select {
+	case code := <-exitB:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK when SIGTERM cancels in-flight build, got %d", code)
+		}
+		if elapsed := time.Since(termStart); elapsed > 2*time.Second {
+			t.Fatalf("shutdown took too long after canceling build: %v", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM shutdown during in-flight build")
+	}
+	equal(t, read(t, targetB), "orig-bin-b")
+
+	// Part C: SIGTERM during a hanging EventUpdate notification aborts immediately with ExitError (1).
+	updateNotifyHit := make(chan struct{}, 2)
+	blockUpdateNotify := make(chan struct{})
+	slowUpdatePush := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(body))
+		if strings.Contains(vals.Get("title"), "[UPDATE]") {
+			select {
+			case updateNotifyHit <- struct{}{}:
+			default:
+			}
+			select {
+			case <-blockUpdateNotify:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer func() {
+		close(blockUpdateNotify)
+		slowUpdatePush.Close()
+	}()
+
+	binDirC := filepath.Join(dir, "binC")
+	targetC := filepath.Join(binDirC, "systemmonitor")
+	write(t, targetC, "orig-bin-c")
+	write(t, filepath.Join(binDirC, "sysmon"), "orig-short-c")
+
+	cfgC := baseCfg
+	cfgC.PIDFile = filepath.Join(dir, "abort-update-notify.pid")
+	cfgC.Database.Path = filepath.Join(dir, "abort-update-notify.db.gz")
+	cfgC.ShutdownTimeout = 10 * time.Second
+	cfgC.Alerting.WebPushEnabled = false
+	cfgC.AutoUpdate = updater.Config{Enabled: true, CheckInterval: 300 * time.Second}
+
+	sigC := make(chan os.Signal, 4)
+	var outC, logC syncBuffer
+	supC := service.NewSupervisor(service.Options{
+		Program:                  "systemmonitor",
+		Version:                  "0.3.0",
+		Config:                   cfgC,
+		ProcRoot:                 procDir,
+		Stdout:                   &outC,
+		Stderr:                   &logC,
+		Signals:                  sigC,
+		PushoverEndpoint:         slowUpdatePush.URL,
+		PushoverHTTPClient:       slowUpdatePush.Client(),
+		AutoUpdateProxyURL:       proxySrv.URL,
+		AutoUpdateHTTPClient:     proxySrv.Client(),
+		AutoUpdatePlatform:       "linux",
+		AutoUpdateCheckInterval:  20 * time.Millisecond,
+		AutoUpdateExecutablePath: func() (string, error) { return targetC, nil },
+		AutoUpdateCommandRunner: func(ctx context.Context, goBin string, args, env []string) ([]byte, error) {
+			stage := extractEnvValue(env, "GOBIN")
+			copyFileBytes(t, realSysMon, filepath.Join(stage, "systemmonitor"), 0o755)
+			copyFileBytes(t, realShort, filepath.Join(stage, "sysmon"), 0o755)
+			return nil, nil
+		},
+	})
+	exitC := make(chan int, 1)
+	go func() { exitC <- supC.Run() }()
+
+	select {
+	case <-updateNotifyHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("EventUpdate notification never reached slow server")
+	}
+	abortStart := time.Now()
+	sigC <- syscall.SIGTERM
+	select {
+	case code := <-exitC:
+		if code != service.ExitError {
+			t.Fatalf("expected ExitError on SIGTERM during hanging EventUpdate, got %d", code)
+		}
+		if elapsed := time.Since(abortStart); elapsed > 1500*time.Millisecond {
+			t.Fatalf("SIGTERM did not abort hanging EventUpdate promptly: %v", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM abort during EventUpdate")
 	}
 }

@@ -330,44 +330,72 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼────────┤
 │       │ Default    │ ""     │
 │       ╰────────────┴────────╯
-└── database - [Path: database] In-memory monitoring time-series database persistence and retention settings.
-    Full overwrite : --set database '{"path":"","retention-days":30,"save-interval-sec":60}'
-    Reset block : --unset database
-    ├── path - [String] Monitoring database file path; empty uses $HOME/.local/state/systemmonitor/monitoring.db.gz.
-    │   Default : "" (restored via: --unset database:path)
-    │   Set cmd : --set database:path ""
-    │   ╭────────────┬────────╮
-    │   │ Constraint │ Value  │
-    │   ╞════════════╪════════╡
-    │   │ Type       │ String │
-    │   ├────────────┼────────┤
-    │   │ Default    │ ""     │
-    │   ╰────────────┴────────╯
-    ├── save-interval-sec - [Integer: 1..86400] Periodic interval in seconds for flushing dirty in-memory database changes to disk.
-    │   Default : 60 (restored via: --unset database:save-interval-sec)
-    │   Set cmd : --set database:save-interval-sec 60
-    │   ╭────────────┬─────────╮
-    │   │ Constraint │ Value   │
-    │   ╞════════════╪═════════╡
-    │   │ Type       │ Integer │
-    │   ├────────────┼─────────┤
-    │   │ Minimum    │ 1       │
-    │   ├────────────┼─────────┤
-    │   │ Maximum    │ 86400   │
-    │   ├────────────┼─────────┤
-    │   │ Default    │ 60      │
-    │   ╰────────────┴─────────╯
-    └── retention-days - [Integer: 1..3650] Maximum age in days before monitoring database records are automatically purged.
-        Default : 30 (restored via: --unset database:retention-days)
-        Set cmd : --set database:retention-days 30
+├── database - [Path: database] In-memory monitoring time-series database persistence and retention settings.
+│   Full overwrite : --set database '{"path":"","retention-days":30,"save-interval-sec":60}'
+│   Reset block : --unset database
+│   ├── path - [String] Monitoring database file path; empty uses $HOME/.local/state/systemmonitor/monitoring.db.gz.
+│   │   Default : "" (restored via: --unset database:path)
+│   │   Set cmd : --set database:path ""
+│   │   ╭────────────┬────────╮
+│   │   │ Constraint │ Value  │
+│   │   ╞════════════╪════════╡
+│   │   │ Type       │ String │
+│   │   ├────────────┼────────┤
+│   │   │ Default    │ ""     │
+│   │   ╰────────────┴────────╯
+│   ├── save-interval-sec - [Integer: 1..86400] Periodic interval in seconds for flushing dirty in-memory database changes to disk.
+│   │   Default : 60 (restored via: --unset database:save-interval-sec)
+│   │   Set cmd : --set database:save-interval-sec 60
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 86400   │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 60      │
+│   │   ╰────────────┴─────────╯
+│   └── retention-days - [Integer: 1..3650] Maximum age in days before monitoring database records are automatically purged.
+│       Default : 30 (restored via: --unset database:retention-days)
+│       Set cmd : --set database:retention-days 30
+│       ╭────────────┬─────────╮
+│       │ Constraint │ Value   │
+│       ╞════════════╪═════════╡
+│       │ Type       │ Integer │
+│       ├────────────┼─────────┤
+│       │ Minimum    │ 1       │
+│       ├────────────┼─────────┤
+│       │ Maximum    │ 3650    │
+│       ├────────────┼─────────┤
+│       │ Default    │ 30      │
+│       ╰────────────┴─────────╯
+└── auto_update - [Path: auto_update] Automatic periodic service self-update from the Go module proxy on Linux.
+    Full overwrite : --set auto_update '{"check-interval-sec":300,"enabled":"yes"}'
+    Reset block : --unset auto_update
+    ├── enabled - [Selection: 2 allowed values] Enable automatic periodic self-updates in service mode (--serve).
+    │   Default : "yes" (restored via: --unset auto_update:enabled)
+    │   Set cmd : --set auto_update:enabled yes
+    │   Allowed Values:
+    │   ╭───────┬─────────┬─────────╮
+    │   │ Value │ Default │ Meaning │
+    │   ╞═══════╪═════════╪═════════╡
+    │   │ yes   │ default │ -       │
+    │   ├───────┼─────────┼─────────┤
+    │   │ no    │         │ -       │
+    │   ╰───────┴─────────┴─────────╯
+    └── check-interval-sec - [Integer: 60..86400] Interval in seconds between automatic update checks in service mode.
+        Default : 300 (restored via: --unset auto_update:check-interval-sec)
+        Set cmd : --set auto_update:check-interval-sec 300
         ╭────────────┬─────────╮
         │ Constraint │ Value   │
         ╞════════════╪═════════╡
         │ Type       │ Integer │
         ├────────────┼─────────┤
-        │ Minimum    │ 1       │
+        │ Minimum    │ 60      │
         ├────────────┼─────────┤
-        │ Maximum    │ 3650    │
+        │ Maximum    │ 86400   │
         ├────────────┼─────────┤
-        │ Default    │ 30      │
+        │ Default    │ 300     │
         ╰────────────┴─────────╯

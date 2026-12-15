@@ -1,7 +1,7 @@
 "use strict";
 
 // @brief Verify embedded web assets, interactive history histogram, responsive/theme CSS, PWA metadata, Service Worker, and Web Push UI behavior.
-// @satisfies TST-052 TST-062 TST-069 TST-079 TST-081 PRJ-018 PRJ-019 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-122
+// @satisfies TST-052 TST-062 TST-069 TST-079 TST-081 TST-084 PRJ-018 PRJ-019 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-148 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-122 REQ-132
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -517,7 +517,7 @@ async function main() {
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Enable Web Push");
   assert.ok(pushRun.fetchCalls.some((c) => c.url === "/api/v1/push/unsubscribe"));
 
-  // Scenario 6: Foreground fallback notifications deduplicate initial + repeated alert and lifecycle events (REQ-098, REQ-122, TST-081).
+  // Scenario 6: Foreground fallback notifications deduplicate initial + repeated alert and lifecycle events (REQ-098, REQ-122, REQ-132, TST-081, TST-084).
   const emittedNotifs = [];
   function FakeNotification(title, opts) {
     emittedNotifs.push({ title, opts });
@@ -571,6 +571,15 @@ async function main() {
             sample_state: "shutdown",
             delivery_status: "sent",
             detail: "Service shutting down",
+          },
+          {
+            timestamp: "2026-12-15T12:09:00Z",
+            key: "service:lifecycle",
+            module: "service",
+            type: "update",
+            sample_state: "update",
+            delivery_status: "sent",
+            detail: "Service updated from 0.3.0 to 0.3.1 and restarting (program=systemmonitor, previous_version=0.3.0, new_version=0.3.1, pid=1234, exit_code=75)",
           }
         );
       }
@@ -590,18 +599,20 @@ async function main() {
   // Third poll with identical event => deduplicated (still 1).
   await pollIntervalFn();
   assert.equal(emittedNotifs.length, 1);
-  // Fourth poll introduces startup, reload, and shutdown lifecycle events => 3 new foreground notifications with distinct tags.
+  // Fourth poll introduces startup, reload, shutdown, and update lifecycle events => 4 new foreground notifications with distinct tags.
   await pollIntervalFn();
-  assert.equal(emittedNotifs.length, 4);
+  assert.equal(emittedNotifs.length, 5);
   assert.ok(emittedNotifs[1].title.includes("STARTUP"));
   assert.equal(emittedNotifs[1].opts.tag, "systemmonitor:service:lifecycle:startup");
   assert.ok(emittedNotifs[2].title.includes("RELOAD"));
   assert.equal(emittedNotifs[2].opts.tag, "systemmonitor:service:lifecycle:reload");
   assert.ok(emittedNotifs[3].title.includes("SHUTDOWN"));
   assert.equal(emittedNotifs[3].opts.tag, "systemmonitor:service:lifecycle:shutdown");
-  // Fifth poll with identical lifecycle events => deduplicated (still 4).
+  assert.ok(emittedNotifs[4].title.includes("UPDATE"));
+  assert.equal(emittedNotifs[4].opts.tag, "systemmonitor:service:lifecycle:update");
+  // Fifth poll with identical lifecycle events => deduplicated (still 5).
   await pollIntervalFn();
-  assert.equal(emittedNotifs.length, 4);
+  assert.equal(emittedNotifs.length, 5);
 
   // Scenario 7: Execute sw.js in isolated VM verifying install, activate, push, and notificationclick (REQ-098).
   const swListeners = new Map();

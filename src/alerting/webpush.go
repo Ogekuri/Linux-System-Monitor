@@ -717,7 +717,7 @@ func NewWebPushClient(httpClient *http.Client) *WebPushClient {
 // @param sub Destination browser WebPushSubscription.
 // @param payload Structured notification payload serialized as JSON before encryption.
 // @return Nil on HTTP 2xx, wrapped ErrSubscriptionGone on 404/410, or a secret-redacted error.
-// @satisfies PRJ-015 PRJ-019 CTN-018 CTN-020 DES-128 DES-143 REQ-085 REQ-094 REQ-121
+// @satisfies PRJ-015 PRJ-019 PRJ-020 CTN-018 CTN-020 DES-128 DES-143 DES-148 REQ-085 REQ-094 REQ-121 REQ-130
 func (c *WebPushClient) Send(
 	ctx context.Context,
 	store *WebPushStore,
@@ -760,7 +760,7 @@ func (c *WebPushClient) Send(
 	req.Header.Set("TTL", strconv.Itoa(defaultWebPushTTLSeconds))
 	urgency := "high"
 	switch payload.EventType {
-	case EventResolved, EventStartup, EventReload, EventShutdown:
+	case EventResolved, EventStartup, EventReload, EventShutdown, EventUpdate:
 		urgency = "normal"
 	}
 	req.Header.Set("Urgency", urgency)

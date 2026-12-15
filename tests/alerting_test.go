@@ -1090,3 +1090,177 @@ func TestAlertingNotifyLifecycle(t *testing.T) {
 		t.Fatalf("expected 410 subscription pruned, snap=%d store=%d", snap.WebPushSubscribers, store.SubscriberCount())
 	}
 }
+
+// @satisfies TST-084 PRJ-020 CTN-020 DES-148 REQ-130
+func TestAlertingUpdateLifecycleNotification(t *testing.T) {
+	const (
+		tok = "tok-update-secret-999"
+		usr = "usr-update-secret-888"
+	)
+
+	var (
+		mu             sync.Mutex
+		pushoverForms  []url.Values
+		pushoverStatus = http.StatusOK
+		wpUrgencies    []string
+		wpPayloads     []alerting.WebPushPayload
+	)
+
+	pushoverSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(body))
+		mu.Lock()
+		pushoverForms = append(pushoverForms, vals)
+		code := pushoverStatus
+		mu.Unlock()
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte("pushover error for " + tok + " / " + usr))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushoverSrv.Close()
+
+	statePath := filepath.Join(t.TempDir(), "webpush-update.json")
+	store, err := alerting.NewWebPushStore(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var uaPriv *ecdh.PrivateKey
+	var uaAuth []byte
+	webPushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urgency := r.Header.Get("Urgency")
+		body, _ := io.ReadAll(r.Body)
+		decrypted := decryptAES128GCM(t, uaPriv, uaAuth, body)
+		var payload alerting.WebPushPayload
+		if uErr := json.Unmarshal(decrypted, &payload); uErr != nil {
+			t.Errorf("unmarshal decrypted update payload: %v", uErr)
+		}
+		mu.Lock()
+		wpUrgencies = append(wpUrgencies, urgency)
+		wpPayloads = append(wpPayloads, payload)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer webPushSrv.Close()
+
+	var sub alerting.WebPushSubscription
+	uaPriv, uaAuth, sub = makeTestSubscriber(t, webPushSrv.URL+"/update-sub")
+	if _, err := store.Subscribe(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := newFakeClock(time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC))
+	logs := &alertingLogCapture{}
+	baseCfg := alerting.Config{
+		Enabled:                 true,
+		FailThreshold:           1,
+		RecoveryThreshold:       1,
+		Cooldown:                5 * time.Minute,
+		RepeatInterval:          0,
+		MaxNotificationsPerHour: 1,
+		PushoverToken:           tok,
+		PushoverUser:            usr,
+		PushoverPriority:        2, // Must clamp to 0 for EventUpdate.
+		WebPushEnabled:          true,
+		WebPushSubject:          alerting.DefaultWebPushSubject,
+	}
+
+	engine := alerting.NewEngine(alerting.EngineOptions{
+		Config:        baseCfg,
+		Client:        alerting.NewPushoverClient(pushoverSrv.URL, pushoverSrv.Client()),
+		WebPushClient: alerting.NewWebPushClient(webPushSrv.Client()),
+		WebPushStore:  store,
+		Hostname:      "node-upd",
+		Now:           clk.Now,
+		Logger:        logs,
+	})
+
+	// Saturate hourly budget with a monitoring alert first to confirm EventUpdate bypasses caps and hysteresis.
+	engine.ProcessSample(context.Background(), sampleDegraded())
+	if engine.Snapshot().NotificationsLastHour != 1 {
+		t.Fatalf("expected hourly budget saturated at 1, got %d", engine.Snapshot().NotificationsLastHour)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		engine.Run(runCtx, nil)
+	}()
+
+	clk.Advance(time.Second)
+	detail := "Service updated from 0.3.0 to 0.3.1 and restarting (program=systemmonitor, previous_version=0.3.0, new_version=0.3.1, pid=4242, exit_code=75)"
+	if !engine.EnqueueLifecycleWait(context.Background(), alerting.EventUpdate, detail) {
+		t.Fatal("EnqueueLifecycleWait(EventUpdate) returned false")
+	}
+	cancelRun()
+	<-runDone
+
+	mu.Lock()
+	if len(pushoverForms) != 2 {
+		t.Fatalf("expected 2 pushover forms (1 alert + 1 update), got %d", len(pushoverForms))
+	}
+	updForm := pushoverForms[1]
+	if len(wpPayloads) != 2 {
+		t.Fatalf("expected 2 webpush payloads, got %d", len(wpPayloads))
+	}
+	updUrgency := wpUrgencies[1]
+	updPayload := wpPayloads[1]
+	mu.Unlock()
+
+	equal(t, updForm.Get("priority"), "0")
+	equal(t, updForm.Get("retry"), "")
+	equal(t, updForm.Get("expire"), "")
+	contains(t, updForm.Get("title"), "[UPDATE]", "node-upd", alerting.LifecycleKey)
+	contains(t, updForm.Get("message"), "Event: update", "0.3.0", "0.3.1", "pid=4242", "exit_code=75")
+
+	equal(t, updUrgency, "normal")
+	equal(t, updPayload.EventType, alerting.EventUpdate)
+	equal(t, updPayload.Key, alerting.LifecycleKey)
+	equal(t, updPayload.Tag, "systemmonitor:service:lifecycle:update")
+
+	snap := engine.Snapshot()
+	if snap.NotificationsLastHour != 1 {
+		t.Fatalf("EventUpdate must not consume hourly budget, got %d", snap.NotificationsLastHour)
+	}
+	if len(snap.Alerts) != 1 {
+		t.Fatalf("EventUpdate must not add Alerts entries, got %+v", snap.Alerts)
+	}
+	equal(t, snap.RecentEvents[0].Type, alerting.EventUpdate)
+	equal(t, snap.RecentEvents[0].Key, alerting.LifecycleKey)
+	equal(t, snap.RecentEvents[0].Channels, "pushover,webpush")
+
+	// Alerting disabled suppresses EventUpdate.
+	disCfg := baseCfg
+	disCfg.Enabled = false
+	engine.UpdateConfig(disCfg)
+	engine.NotifyLifecycle(context.Background(), alerting.EventUpdate, "suppressed when disabled")
+	mu.Lock()
+	if len(pushoverForms) != 2 || len(wpPayloads) != 2 {
+		t.Fatalf("disabled alerting must suppress EventUpdate, got pushover=%d webpush=%d", len(pushoverForms), len(wpPayloads))
+	}
+	mu.Unlock()
+
+	// Secret redaction on error and detail.
+	engine.UpdateConfig(baseCfg)
+	mu.Lock()
+	pushoverStatus = http.StatusInternalServerError
+	mu.Unlock()
+	clk.Advance(time.Second)
+	engine.NotifyLifecycle(context.Background(), alerting.EventUpdate, "update detail leaking "+tok+" "+usr)
+	snap = engine.Snapshot()
+	equal(t, snap.LastDeliveryStatus, alerting.DeliverySent)
+	equal(t, snap.RecentEvents[0].Type, alerting.EventUpdate)
+	contains(t, snap.LastDeliveryError, "[REDACTED]")
+	contains(t, snap.RecentEvents[0].Detail, "[REDACTED]")
+	for _, secret := range []string{tok, usr, sub.Keys.Auth, sub.Keys.P256DH} {
+		if strings.Contains(snap.LastDeliveryError, secret) ||
+			strings.Contains(snap.RecentEvents[0].Detail, secret) ||
+			strings.Contains(logs.Joined(), secret) {
+			t.Fatalf("secret %q leaked in EventUpdate output", secret)
+		}
+	}
+}

@@ -470,8 +470,12 @@
         const first = seenEventKeys.values().next().value;
         seenEventKeys.delete(first);
       }
+      // @satisfies DES-148 REQ-122 REQ-132
       const isLifecycle =
-        ev.type === "startup" || ev.type === "reload" || ev.type === "shutdown";
+        ev.type === "startup" ||
+        ev.type === "reload" ||
+        ev.type === "shutdown" ||
+        ev.type === "update";
       const isNotifiableType =
         ev.type === "firing" ||
         ev.type === "resolved" ||

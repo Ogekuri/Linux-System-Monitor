@@ -35,7 +35,7 @@ const (
 
 // Alert event type constants recorded in the bounded recent-events ring buffer.
 // @brief Enumerate alert and service lifecycle notification event types.
-// @satisfies DES-122 DES-143 REQ-081 REQ-082 REQ-083 REQ-118 REQ-119 REQ-120 REQ-121
+// @satisfies DES-122 DES-143 DES-148 REQ-081 REQ-082 REQ-083 REQ-118 REQ-119 REQ-120 REQ-121 REQ-130
 const (
 	EventFiring   = "firing"
 	EventRepeat   = "repeat"
@@ -43,6 +43,7 @@ const (
 	EventStartup  = "startup"
 	EventReload   = "reload"
 	EventShutdown = "shutdown"
+	EventUpdate   = "update"
 )
 
 // Lifecycle notification key and module identifiers.
@@ -524,7 +525,7 @@ func (e *Engine) EnqueueLifecycle(eventType, detail string) bool {
 // @param eventType Lifecycle event type (EventStartup, EventReload, or EventShutdown).
 // @param detail Non-secret human-readable runtime metadata describing the lifecycle transition.
 // @return True when delivery completed before ctx expired; false on cancellation, timeout, or invalid eventType.
-// @satisfies PRJ-019 DES-143 REQ-120
+// @satisfies PRJ-019 DES-143 DES-148 REQ-120 REQ-130
 func (e *Engine) EnqueueLifecycleWait(ctx context.Context, eventType, detail string) bool {
 	if !isLifecycleEvent(eventType) || e.lifecycleCh == nil {
 		return false
@@ -574,13 +575,13 @@ func (e *Engine) handleLifecycleRequest(workerCtx context.Context, req lifecycle
 	e.NotifyLifecycle(dispatchCtx, req.eventType, req.detail)
 }
 
-// NotifyLifecycle dispatches a service lifecycle notification (startup, reload, or shutdown) via configured Pushover and Web Push channels.
+// NotifyLifecycle dispatches a service lifecycle notification (startup, reload, shutdown, or update) via configured Pushover and Web Push channels.
 // @brief Dispatch one service lifecycle notification bypassing hysteresis, cooldown, hourly rate caps, and AlertKeySnapshot state.
 // @details Honors alerting:enabled, clamps Pushover priority to <= 0, uses Web Push normal urgency with distinct per-event tags, records recent_events, and redacts all secrets.
 // @param ctx Context bounding outbound Pushover and Web Push HTTP calls.
-// @param eventType Lifecycle event type (EventStartup, EventReload, or EventShutdown).
+// @param eventType Lifecycle event type (EventStartup, EventReload, EventShutdown, or EventUpdate).
 // @param detail Non-secret human-readable runtime metadata describing the lifecycle transition.
-// @satisfies PRJ-019 CTN-020 DES-143 REQ-118 REQ-119 REQ-120 REQ-121
+// @satisfies PRJ-019 PRJ-020 CTN-020 DES-143 DES-148 REQ-118 REQ-119 REQ-120 REQ-121 REQ-130
 func (e *Engine) NotifyLifecycle(ctx context.Context, eventType, detail string) {
 	if !isLifecycleEvent(eventType) {
 		return
@@ -1121,9 +1122,9 @@ func (e *Engine) formatLifecycleMessage(eventType, detail string, priority int, 
 }
 
 // @brief Report whether eventType is a recognized service lifecycle notification type.
-// @satisfies DES-143 REQ-121
+// @satisfies DES-143 DES-148 REQ-121 REQ-130
 func isLifecycleEvent(eventType string) bool {
-	return eventType == EventStartup || eventType == EventReload || eventType == EventShutdown
+	return eventType == EventStartup || eventType == EventReload || eventType == EventShutdown || eventType == EventUpdate
 }
 
 // @brief Clamp Pushover priority for lifecycle notifications to <= 0 so emergency/high levels are never sent.

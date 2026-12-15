@@ -77,6 +77,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-017**: MUST provide a pluggable CPU and memory load monitoring module inside `THR:main#monitoring` capturing periodic samples with configurable cadence and storing historical time-series values.
 - **PRJ-018**: MUST expose historical CPU and memory utilization over REST with time-bucket aggregation and render an interactive, hover-inspectable, zoomable histogram with selectable time windows in the embedded Web UI.
 - **PRJ-019**: MUST send service lifecycle notifications on startup, configuration reload, and graceful shutdown through the configured Pushover and Web Push alerting channels.
+- **PRJ-020**: MUST provide automatic periodic self-update in Linux service mode (`--serve`), replacing `systemmonitor` and `sysmon` atomically, emitting an update notification, and triggering a systemd restart.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -101,6 +102,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-020**: MUST NOT expose `pushover-token`, `pushover-user`, VAPID private keys, or Web Push subscription `auth` and `p256dh` secrets in REST responses, `/config.json`, assets, or logs.
 - **CTN-021**: MUST hardcode the production Pushover API URL to `https://api.pushover.net/1/messages.json` without exposing a user configuration parameter, while allowing test-only Go option injection.
 - **CTN-022**: MUST implement the in-memory monitoring database and its compressed disk persistence using only Go standard library packages without third-party dependencies.
+- **CTN-023**: MUST implement the automatic service self-updater using only Go standard library packages without adding third-party dependencies or altering `version_check` constraints (`CTN-006`..`CTN-008`).
 
 ## 3. Requirements
 
@@ -286,6 +288,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-142**: MUST style the history histogram card, controls, tooltip, and selection brush using theme-aware CSS custom properties, responsive breakpoints, zero overflow, and 44px tap targets while preserving existing DOM IDs (`DES-126`).
 - **DES-143**: MUST extend `src/alerting/` with lifecycle event constants, `Engine.NotifyLifecycle`, and an internal buffered lifecycle queue processed inside `THR:main#alerting` reusing parallel Pushover and Web Push dispatch, fault isolation, pruning, and secret redaction.
 - **DES-144**: MUST wire supervisor lifecycle hooks in `src/service/supervisor.go` for non-blocking startup and `SIGHUP` reload notifications and a bounded, second-signal-abortable synchronous `SIGTERM`/`SIGINT` shutdown notification before `stopAll`, skipping failed paths, `SIGUSR1`, and `SIGUSR2`.
+- **DES-145**: MUST isolate periodic self-update proxy checking, Go toolchain installation, `debug/buildinfo` verification, and atomic binary replacement under `src/updater/` with injectable HTTP, path, platform, and runner hooks.
+- **DES-146**: MUST run periodic auto-update checks in a supervisor-managed background goroutine (`THR:main#auto-update`) while keeping `Supervisor.Threads()` restricted to the four canonical supervised workers (`PRJ-010`).
+- **DES-147**: MUST stage new binaries via `go install` in an isolated temporary directory with context-cancellable execution and atomic same-directory `chmod`/`fsync`/`rename` replacement preventing `ETXTBSY`.
+- **DES-148**: MUST extend `src/alerting/` with `EventUpdate = "update"` in the lifecycle event pipeline and `src/web/assets/app.js` foreground fallback additively without altering existing event types.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -436,6 +442,16 @@ Options:
 - **REQ-120**: MUST emit a `shutdown` lifecycle notification on `SIGTERM` or `SIGINT` before stopping workers, bounded by `min(5s, max(500ms, shutdownTimeout/2))` and canceled immediately on a second termination signal without blocking graceful exit.
 - **REQ-121**: MUST honor `alerting:enabled`, bypass hysteresis, cooldown, hourly caps, and `Alerts` entries, clamp Pushover priority `<=0`, use `normal` Web Push urgency with distinct tags, record `recent_events`, and redact secrets (`CTN-020`).
 - **REQ-122**: MUST extend embedded Web UI foreground fallback notifications in `src/web/assets/app.js` additively to emit deduplicated browser notifications for `startup`, `reload`, and `shutdown` events alongside `firing`, `resolved`, and `repeat`.
+- **REQ-123**: MUST define canonical section `auto_update` with `enabled` (Selection `yes`/`no`, default `yes`) and `check-interval-sec` (Integer `60..86400`, default `300`) preserving sparse default pruning.
+- **REQ-124**: MUST query `https://proxy.golang.org/<escaped-module>/@latest` with a bounded HTTP timeout and `User-Agent: systemmonitor/<version>`, comparing versions via tolerant tuple parsing (`REQ-047`) after waiting one interval.
+- **REQ-125**: MUST skip installation with a warning log on non-Linux hosts (`CTN-009`) and verify Linux target directory writability compatible with `NoNewPrivileges=true` (`DES-117`) before building.
+- **REQ-126**: MUST resolve the `go` binary from `PATH` with standard Linux fallbacks (`/usr/local/go/bin/go`, `/usr/bin/go`, `/snap/bin/go`) and build `cmd/systemmonitor` and `cmd/sysmon` at `@v<latest>` via `proxy.golang.org`.
+- **REQ-127**: MUST verify staged `systemmonitor` and `sysmon` binaries are non-empty and match expected module package paths via `debug/buildinfo.ReadFile` before atomically replacing binaries in the executable directory.
+- **REQ-128**: MUST guard against concurrent updates, preserve existing binaries on any failure, clean staging directories unconditionally, and keep the service running on error until the next tick.
+- **REQ-129**: MUST update `auto_update:enabled` and `auto_update:check-interval-sec` live on `SIGHUP` without changing PID and cancel any in-flight update immediately on service shutdown (`TimeoutStopSec=20`).
+- **REQ-130**: MUST emit a bounded, second-signal-abortable synchronous `update` lifecycle notification (`EventUpdate`) via Pushover and Web Push with non-secret version and PID details, clamped priority `<=0`, and tag `systemmonitor:service:lifecycle:update`.
+- **REQ-131**: MUST after atomic binary replacement log the update, send the `update` lifecycle notification, stop all workers, flush the purged database, release the PID file, and exit `75`.
+- **REQ-132**: MUST emit deduplicated foreground browser fallback notifications for `update` events in `src/web/assets/app.js` alongside `startup`, `reload`, and `shutdown`.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -517,3 +533,7 @@ Options:
 - **TST-079**: MUST verify `DES-141`, `DES-142`, `REQ-114` through `REQ-117`, `CTN-016`, and `CTN-020` via `node tests/web_ui_test.js` covering SVG histogram, empty state, window buttons, hover tooltip, zoom/reset flows, zoom-safe polling, CSS, and legacy DOM IDs.
 - **TST-080**: MUST verify `DES-143` and `REQ-121` in `tests/alerting_test.go` covering `startup`/`reload`/`shutdown` parallel dispatch, priority clamping, `normal` Web Push urgency and tags, cap/hysteresis bypass, disabled/unconfigured handling, fault isolation, and redaction.
 - **TST-081**: MUST verify `DES-144`, `REQ-118` through `REQ-120`, and `REQ-122` in `tests/service_test.go` and `tests/web_ui_test.js` covering startup, valid/failed `SIGHUP`, bounded/aborted `SIGTERM` shutdown, `SIGUSR2` exit `75`, and UI fallback deduplication.
+- **TST-082**: MUST verify `REQ-123` and `TST-008` in `tests/cli_test.go` covering `auto_update` CLI `--get`, `--set`, `--unset`, `--print`, `--info`, bounds (`60..86400`), `LoadServiceConfig`, and updated golden files.
+- **TST-083**: MUST verify `CTN-023`, `DES-145`, `DES-147`, and `REQ-124` through `REQ-128` in `tests/updater_test.go` covering proxy check, version comparison, non-Linux skip, staging, `buildinfo`, atomic replacement, failures, and cancellation.
+- **TST-084**: MUST verify `DES-148`, `REQ-130`, and `REQ-132` in `tests/alerting_test.go` and `tests/web_ui_test.js` covering `EventUpdate` parallel Pushover/Web Push delivery, secret redaction, priority clamping, tag, and UI fallback.
+- **TST-085**: MUST verify `PRJ-020`, `DES-146`, `REQ-129`, and `REQ-131` in `tests/service_test.go` covering live `SIGHUP` reload, end-to-end update notification, DB flush, PID release, exit `75`, and four-worker `Threads()`.

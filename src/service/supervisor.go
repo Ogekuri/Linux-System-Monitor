@@ -19,6 +19,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 	"github.com/Ogekuri/Linux-System-Monitor/src/storage"
 	"github.com/Ogekuri/Linux-System-Monitor/src/sysinfo"
+	"github.com/Ogekuri/Linux-System-Monitor/src/updater"
 	"github.com/Ogekuri/Linux-System-Monitor/src/web"
 )
 
@@ -69,28 +70,34 @@ const (
 type ConfigLoader func() (Config, error)
 
 // Options configures a Supervisor instance.
-// @brief Configure supervisor version, initial config, hooks, monitoring/alerting test injectors, and signal injection.
-// @details Optional Signals, OnReady, WorkerHooks, CommandRunner, ResourceSampler, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, and MonitoringModules enable deterministic testing without global state.
-// @satisfies DES-105 DES-112 DES-124 DES-139 CTN-021 REQ-060
+// @brief Configure supervisor version, initial config, hooks, monitoring/alerting/auto-update test injectors, and signal injection.
+// @details Optional Signals, OnReady, WorkerHooks, CommandRunner, ResourceSampler, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, MonitoringModules, and AutoUpdate* hooks enable deterministic testing without external network access.
+// @satisfies DES-105 DES-112 DES-124 DES-139 DES-145 DES-146 CTN-021 REQ-060
 type Options struct {
-	Program            string
-	Version            string
-	Config             Config
-	LoadConfig         ConfigLoader
-	ProcRoot           string
-	Stdout             io.Writer
-	Stderr             io.Writer
-	Signals            chan os.Signal
-	OnReady            func(*Supervisor)
-	WorkerHooks        map[string]func(context.Context) error
-	CommandRunner      monitoring.CommandRunner
-	ResourceSampler    monitoring.ResourceSampler
-	PushoverEndpoint   string
-	PushoverHTTPClient *http.Client
-	WebPushHTTPClient  *http.Client
-	Now                func() time.Time
-	ProbeTimeout       time.Duration
-	MonitoringModules  []monitoring.Module
+	Program                  string
+	Version                  string
+	Config                   Config
+	LoadConfig               ConfigLoader
+	ProcRoot                 string
+	Stdout                   io.Writer
+	Stderr                   io.Writer
+	Signals                  chan os.Signal
+	OnReady                  func(*Supervisor)
+	WorkerHooks              map[string]func(context.Context) error
+	CommandRunner            monitoring.CommandRunner
+	ResourceSampler          monitoring.ResourceSampler
+	PushoverEndpoint         string
+	PushoverHTTPClient       *http.Client
+	WebPushHTTPClient        *http.Client
+	Now                      func() time.Time
+	ProbeTimeout             time.Duration
+	MonitoringModules        []monitoring.Module
+	AutoUpdateProxyURL       string
+	AutoUpdateHTTPClient     *http.Client
+	AutoUpdateCommandRunner  updater.CommandRunner
+	AutoUpdateExecutablePath func() (string, error)
+	AutoUpdatePlatform       string
+	AutoUpdateCheckInterval  time.Duration
 }
 
 type storageHistoryAdapter struct {
@@ -178,10 +185,10 @@ type workerSlot struct {
 	done     chan struct{}
 }
 
-// Supervisor orchestrates the single TCP/IP entry point, four service workers, in-memory database sync loop, PID file, syslog logger, and OS signals.
-// @brief Coordinate one shared TCP/IP listener, four supervised goroutines, background database persistence, and signal-driven lifecycle transitions.
-// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, background storage sync, and WaitGroup tracking.
-// @satisfies PRJ-010 PRJ-014 PRJ-015 PRJ-016 CTN-005 CTN-014 CTN-018 CTN-022 DES-105 DES-112 DES-119 DES-124 DES-125 DES-136 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087 REQ-102 REQ-104 REQ-105 REQ-106
+// Supervisor orchestrates the single TCP/IP entry point, four service workers, in-memory database sync loop, periodic auto-updater, PID file, syslog logger, and OS signals.
+// @brief Coordinate one shared TCP/IP listener, four supervised goroutines, background database persistence, periodic auto-update, and signal-driven lifecycle transitions.
+// @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, background storage sync, background auto-updater, and WaitGroup tracking.
+// @satisfies PRJ-010 PRJ-014 PRJ-015 PRJ-016 PRJ-020 CTN-005 CTN-014 CTN-018 CTN-022 CTN-023 DES-105 DES-112 DES-119 DES-124 DES-125 DES-136 DES-146 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087 REQ-102 REQ-104 REQ-105 REQ-106 REQ-129 REQ-131
 type Supervisor struct {
 	opts          Options
 	collector     *sysinfo.Collector
@@ -189,6 +196,8 @@ type Supervisor struct {
 	sampleCh      chan monitoring.Sample
 	monitorRunner *monitoring.Runner
 	alertEngine   *alerting.Engine
+	autoUpdater   *updater.Updater
+	updateCh      chan updater.Result
 
 	mu               sync.RWMutex
 	cfg              Config
@@ -205,6 +214,8 @@ type Supervisor struct {
 	entryDone        chan struct{}
 	storageCancel    context.CancelFunc
 	storageDone      chan struct{}
+	autoUpdateCancel context.CancelFunc
+	autoUpdateDone   chan struct{}
 	workerOrder      []string
 	workers          map[string]*workerSlot
 	wg               sync.WaitGroup
@@ -304,6 +315,17 @@ func NewSupervisor(opts Options) *Supervisor {
 		WebPushClient: webPushClient,
 		Now:           opts.Now,
 	})
+	autoUpd := updater.New(updater.Options{
+		Program:               opts.Program,
+		Version:               opts.Version,
+		Config:                opts.Config.AutoUpdate,
+		ProxyBaseURL:          opts.AutoUpdateProxyURL,
+		HTTPClient:            opts.AutoUpdateHTTPClient,
+		CheckIntervalOverride: opts.AutoUpdateCheckInterval,
+		Platform:              opts.AutoUpdatePlatform,
+		ExecutablePath:        opts.AutoUpdateExecutablePath,
+		CommandRunner:         opts.AutoUpdateCommandRunner,
+	})
 
 	return &Supervisor{
 		opts:          opts,
@@ -312,6 +334,8 @@ func NewSupervisor(opts Options) *Supervisor {
 		sampleCh:      sampleCh,
 		monitorRunner: monRunner,
 		alertEngine:   alertEng,
+		autoUpdater:   autoUpd,
+		updateCh:      make(chan updater.Result, 1),
 		cfg:           opts.Config,
 		workerOrder:   order,
 		workers:       workers,
@@ -322,7 +346,7 @@ func NewSupervisor(opts Options) *Supervisor {
 // @brief Execute the supervised service lifecycle until terminated.
 // @details Acquires the PID lock, reloads the persisted database, binds one shared TCP listener, launches all four workers plus background database sync, emits lifecycle notifications, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
 // @return ExitOK (0) on graceful shutdown, ExitHardRestart (75) on SIGUSR2, or ExitError (1) on startup failure or forced abort.
-// @satisfies PRJ-010 PRJ-016 PRJ-019 DES-110 DES-111 DES-112 DES-119 DES-136 DES-144 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067 REQ-102 REQ-104 REQ-105 REQ-106 REQ-118
+// @satisfies PRJ-010 PRJ-016 PRJ-019 PRJ-020 DES-110 DES-111 DES-112 DES-119 DES-136 DES-144 DES-146 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067 REQ-102 REQ-104 REQ-105 REQ-106 REQ-118 REQ-129 REQ-130 REQ-131
 func (s *Supervisor) Run() int {
 	s.mu.Lock()
 	cfg := s.cfg
@@ -383,32 +407,43 @@ func (s *Supervisor) Run() int {
 		s.opts.OnReady(s)
 	}
 
-	for sig := range sigCh {
-		switch sig {
-		case syscall.SIGHUP:
-			s.handleReload()
-		case syscall.SIGUSR1:
-			s.handleSoftRestart()
-		case syscall.SIGUSR2:
-			s.getLogger().Warning("received SIGUSR2: performing hard restart (exit %d)", ExitHardRestart)
-			s.abortAll()
+	for {
+		select {
+		case res := <-s.updateCh:
+			code := s.handleAutoUpdateRestart(res, sigCh)
 			if err := pidFile.Release(); err != nil {
-				s.getLogger().Error("pid file release error during hard restart: %v", err)
+				s.getLogger().Error("pid file release error during auto-update restart: %v", err)
 			}
-			return ExitHardRestart
-		case syscall.SIGTERM, syscall.SIGINT:
-			s.getLogger().Info("received %v: initiating graceful shutdown", sig)
-			code := s.handleGracefulShutdown(sigCh)
-			if err := pidFile.Release(); err != nil {
-				s.getLogger().Error("pid file release error during shutdown: %v", err)
-			}
-			s.getLogger().Info("service shutdown complete (exit %d)", code)
+			s.getLogger().Info("auto-update restart complete (from=%s to=%s exit=%d)", res.CurrentVersion, res.LatestVersion, code)
 			return code
+		case sig, ok := <-sigCh:
+			if !ok {
+				s.stopAll(s.currentConfig().ShutdownTimeout, StateStopped)
+				return ExitOK
+			}
+			switch sig {
+			case syscall.SIGHUP:
+				s.handleReload()
+			case syscall.SIGUSR1:
+				s.handleSoftRestart()
+			case syscall.SIGUSR2:
+				s.getLogger().Warning("received SIGUSR2: performing hard restart (exit %d)", ExitHardRestart)
+				s.abortAll()
+				if err := pidFile.Release(); err != nil {
+					s.getLogger().Error("pid file release error during hard restart: %v", err)
+				}
+				return ExitHardRestart
+			case syscall.SIGTERM, syscall.SIGINT:
+				s.getLogger().Info("received %v: initiating graceful shutdown", sig)
+				code := s.handleGracefulShutdown(sigCh)
+				if err := pidFile.Release(); err != nil {
+					s.getLogger().Error("pid file release error during shutdown: %v", err)
+				}
+				s.getLogger().Info("service shutdown complete (exit %d)", code)
+				return code
+			}
 		}
 	}
-
-	s.stopAll(s.currentConfig().ShutdownTimeout, StateStopped)
-	return ExitOK
 }
 
 // AppStatus implements web.StatusProvider returning current service metadata.
@@ -575,6 +610,15 @@ func (s *Supervisor) Storage() *storage.Store {
 	return s.store
 }
 
+// AutoUpdater returns the supervisor's periodic auto-updater instance.
+// @brief Expose the supervised background Updater for diagnostics and testing.
+// @details Complexity: O(1). Side effects: none.
+// @return Pointer to the active updater.Updater instance.
+// @satisfies PRJ-020 DES-145 DES-146 REQ-129
+func (s *Supervisor) AutoUpdater() *updater.Updater {
+	return s.autoUpdater
+}
+
 // MonitoringHistory implements web.StatusProvider returning historical time-series samples recorded by monitoring modules.
 // @brief Provide thread-safe range-query access to historical monitoring metrics.
 // @details Delegates to monitoring.Runner.History backed by storage.Store; returns an empty non-nil slice when unavailable.
@@ -627,6 +671,9 @@ func (s *Supervisor) setLogger(l *Logger) {
 	}
 	if s.store != nil {
 		s.store.SetLogger(l)
+	}
+	if s.autoUpdater != nil {
+		s.autoUpdater.SetLogger(l)
 	}
 	if old != nil && old != l {
 		_ = old.Close()
@@ -884,8 +931,61 @@ func (s *Supervisor) stopStorageSync() {
 	}
 }
 
-// @brief Bind the single shared TCP listener, launch all four supervised workers, start storage sync, and start dispatching traffic.
-// @satisfies DES-112 DES-119 DES-136 REQ-061 REQ-104
+// @brief Launch the supervisor-managed background auto-update goroutine (THR:main#auto-update).
+// @satisfies PRJ-020 DES-146 REQ-124 REQ-129 REQ-131
+func (s *Supervisor) startAutoUpdate() {
+	if s.autoUpdater == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.autoUpdateDone != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.autoUpdateCancel = cancel
+	s.autoUpdateDone = done
+	s.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				if l := s.getLogger(); l != nil {
+					l.Error("auto-update goroutine recovered from panic: %v", r)
+				}
+			}
+		}()
+		s.autoUpdater.Run(ctx, func(res updater.Result) {
+			select {
+			case s.updateCh <- res:
+			default:
+			}
+		})
+	}()
+}
+
+// @brief Cancel the supervisor-managed background auto-update goroutine and wait for exit.
+// @satisfies DES-146 REQ-129
+func (s *Supervisor) stopAutoUpdate() {
+	s.mu.Lock()
+	cancel := s.autoUpdateCancel
+	done := s.autoUpdateDone
+	s.autoUpdateCancel = nil
+	s.autoUpdateDone = nil
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// @brief Bind the single shared TCP listener, launch all four supervised workers, start storage sync and auto-update, and start dispatching traffic.
+// @satisfies DES-112 DES-119 DES-136 DES-146 REQ-061 REQ-104 REQ-124
 func (s *Supervisor) startAll(isRestart bool) error {
 	cfg := s.currentConfig()
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
@@ -907,6 +1007,7 @@ func (s *Supervisor) startAll(isRestart bool) error {
 	}
 
 	s.startStorageSync()
+	s.startAutoUpdate()
 	s.startEntryPointWithListener(ln)
 	if l := s.getLogger(); l != nil {
 		l.Info("shared TCP/IP entry point listening on http://%s", actualAddr)
@@ -1041,8 +1142,8 @@ func alertingWorkerDetail(cfg alerting.Config) string {
 	return fmt.Sprintf("alerting %s (pushover: %s, web-push: %s)", mode, pushover, webPush)
 }
 
-// @brief Propagate updated monitoring, alerting, and database configuration to active subsystems and refresh worker details.
-// @satisfies DES-124 DES-136 REQ-087 REQ-105
+// @brief Propagate updated monitoring, alerting, database, and auto-update configuration to active subsystems and refresh worker details.
+// @satisfies DES-124 DES-136 DES-146 REQ-087 REQ-105 REQ-129
 func (s *Supervisor) applyRuntimeSubconfigs(cfg Config) {
 	monCfg := cfg.Monitoring
 	if s.opts.ProbeTimeout > 0 {
@@ -1056,6 +1157,9 @@ func (s *Supervisor) applyRuntimeSubconfigs(cfg Config) {
 	}
 	if s.store != nil {
 		s.store.UpdateConfig(cfg.Database)
+	}
+	if s.autoUpdater != nil {
+		s.autoUpdater.UpdateConfig(cfg.AutoUpdate)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.mu.Lock()
@@ -1210,9 +1314,12 @@ func (s *Supervisor) stopWorker(id string, targetState string) {
 	<-done
 }
 
-// @brief Gracefully drain the shared entry point, stop all four workers, halt storage sync, and flush the final purged database snapshot.
-// @satisfies DES-112 DES-119 DES-136 REQ-065 REQ-066 REQ-106
+// @brief Gracefully cancel auto-update, drain the shared entry point, stop all four workers, halt storage sync, and flush the final purged database snapshot.
+// @satisfies DES-112 DES-119 DES-136 DES-146 REQ-065 REQ-066 REQ-106 REQ-129 REQ-131
 func (s *Supervisor) stopAll(timeout time.Duration, targetState string) {
+	// Cancel any in-flight auto-update check/build immediately so shutdown respects TimeoutStopSec.
+	s.stopAutoUpdate()
+
 	// Drain the shared TCP entry point first while dispatch workers remain available to complete in-flight requests.
 	s.stopEntryPoint(timeout)
 
@@ -1244,19 +1351,23 @@ func (s *Supervisor) stopAll(timeout time.Duration, targetState string) {
 	}
 }
 
-// @brief Immediately close the shared entry-point listener and cancel all workers and storage sync without waiting for drain.
-// @satisfies DES-119 DES-136 REQ-066 REQ-067
+// @brief Immediately close the shared entry-point listener and cancel all workers, storage sync, and auto-update without waiting for drain.
+// @satisfies DES-119 DES-136 DES-146 REQ-066 REQ-067 REQ-129
 func (s *Supervisor) abortAll() {
 	s.mu.Lock()
 	srv := s.entryServer
 	entryDone := s.entryDone
 	storageCancel := s.storageCancel
 	storageDone := s.storageDone
+	autoUpdateCancel := s.autoUpdateCancel
+	autoUpdateDone := s.autoUpdateDone
 	s.entryServer = nil
 	s.entryListener = nil
 	s.entryDone = nil
 	s.storageCancel = nil
 	s.storageDone = nil
+	s.autoUpdateCancel = nil
+	s.autoUpdateDone = nil
 
 	var cancels []context.CancelFunc
 	for _, id := range s.workerOrder {
@@ -1273,6 +1384,9 @@ func (s *Supervisor) abortAll() {
 	if srv != nil {
 		_ = srv.Close()
 	}
+	if autoUpdateCancel != nil {
+		autoUpdateCancel()
+	}
 	if storageCancel != nil {
 		storageCancel()
 	}
@@ -1284,6 +1398,9 @@ func (s *Supervisor) abortAll() {
 	go func() {
 		if entryDone != nil {
 			<-entryDone
+		}
+		if autoUpdateDone != nil {
+			<-autoUpdateDone
 		}
 		if storageDone != nil {
 			<-storageDone
@@ -1439,6 +1556,9 @@ func (s *Supervisor) handleSoftRestart() {
 			if s.store != nil {
 				s.store.UpdateConfig(newCfg.Database)
 			}
+			if s.autoUpdater != nil {
+				s.autoUpdater.UpdateConfig(newCfg.AutoUpdate)
+			}
 		}
 	}
 
@@ -1500,6 +1620,87 @@ func shutdownNotifyTimeout(shutdownTimeout time.Duration) time.Duration {
 		half = 5 * time.Second
 	}
 	return half
+}
+
+// @brief Format non-secret update metadata for automatic self-update lifecycle notifications.
+// @satisfies CTN-020 DES-146 DES-148 REQ-130 REQ-131
+func (s *Supervisor) updateLifecycleDetail(res updater.Result) string {
+	status := s.AppStatus()
+	return fmt.Sprintf("Service updated from %s to %s and restarting (program=%s, previous_version=%s, new_version=%s, pid=%d, exit_code=%d)",
+		res.CurrentVersion, res.LatestVersion, status.Program, res.CurrentVersion, res.LatestVersion, status.PID, ExitHardRestart)
+}
+
+// @brief Execute the systemd-compatible graceful restart sequence after atomic binary replacement, returning ExitHardRestart (75).
+// @satisfies PRJ-020 DES-116 DES-146 DES-148 REQ-130 REQ-131
+func (s *Supervisor) handleAutoUpdateRestart(res updater.Result, sigCh chan os.Signal) int {
+	s.getLogger().Info("auto-update completed (%s -> %s); initiating graceful restart (exit %d)",
+		res.CurrentVersion, res.LatestVersion, ExitHardRestart)
+	timeout := s.currentConfig().ShutdownTimeout
+
+	if workerDone, ok := s.alertingWorkerRunningDone(); ok {
+		notifyTimeout := shutdownNotifyTimeout(timeout)
+		notifyCtx, cancelNotify := context.WithTimeout(context.Background(), notifyTimeout)
+		notifyDone := make(chan struct{})
+		detail := s.updateLifecycleDetail(res)
+		go func() {
+			defer close(notifyDone)
+			_ = s.alertEngine.EnqueueLifecycleWait(notifyCtx, alerting.EventUpdate, detail)
+		}()
+
+		aborted := false
+	notifyWait:
+		for {
+			select {
+			case <-notifyDone:
+				break notifyWait
+			case <-workerDone:
+				cancelNotify()
+				<-notifyDone
+				break notifyWait
+			case sig, ok := <-sigCh:
+				if !ok {
+					<-notifyDone
+					break notifyWait
+				}
+				if sig == syscall.SIGTERM || sig == syscall.SIGINT {
+					s.getLogger().Warning("received %v during auto-update restart notification: forcing immediate abort", sig)
+					cancelNotify()
+					s.abortAll()
+					<-notifyDone
+					aborted = true
+					break notifyWait
+				}
+			}
+		}
+		cancelNotify()
+		if aborted {
+			return ExitError
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.stopAll(timeout, StateStopping)
+		close(done)
+	}()
+
+	for {
+		select {
+		case <-done:
+			return ExitHardRestart
+		case sig, ok := <-sigCh:
+			if !ok {
+				<-done
+				return ExitHardRestart
+			}
+			if sig == syscall.SIGTERM || sig == syscall.SIGINT {
+				s.getLogger().Warning("received %v during auto-update graceful stop: forcing immediate abort", sig)
+				s.abortAll()
+				<-done
+				return ExitError
+			}
+		}
+	}
 }
 
 // @brief Perform graceful shutdown on SIGTERM/SIGINT, emitting a bounded shutdown notification before stopping workers and aborting immediately on a second signal.

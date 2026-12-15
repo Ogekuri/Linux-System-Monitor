@@ -111,7 +111,7 @@ func TestHelpAndStandaloneModifiers(t *testing.T) {
 	}
 }
 
-// @satisfies TST-008 TST-009 TST-024 TST-074 REQ-019 REQ-020 REQ-107 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
+// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 REQ-019 REQ-020 REQ-107 REQ-123 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
 func TestConfigurationTrees(t *testing.T) {
 	config := gated(t)
 	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
@@ -126,13 +126,15 @@ func TestConfigurationTrees(t *testing.T) {
 				"├── rest_server - [Path: rest_server]",
 				"├── monitoring - [Path: monitoring]",
 				"├── alerting - [Path: alerting]",
-				"└── database - [Path: database]",
+				"├── database - [Path: database]",
+				"└── auto_update - [Path: auto_update]",
 				"\n│   └── disable-version-check",
 				"\n│   └── cors-origin",
 				"\n│   ├── systemctl-enabled",
 				"\n│   └── resources-interval-sec",
 				"\n│   └── web-push-state-file",
-				"\n    └── retention-days",
+				"\n│   └── retention-days",
+				"\n    └── check-interval-sec",
 				"\n        ╭",
 				"\n        ╞",
 				"\n        ├",
@@ -680,5 +682,90 @@ func TestResourcesMonitoringConfigurationSchema(t *testing.T) {
 
 	// Unsetting restores schema defaults and prunes config back to empty object.
 	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-082 TST-008 CTN-023 REQ-123 DES-108 DES-109
+func TestAutoUpdateConfigurationSchema(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	// Verify auto_update schema defaults via CLI and LoadServiceConfig without altering version_check.
+	equal(t, invoke(t, 0, "--get", "auto_update:enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "auto_update:check-interval-sec"), "300\n")
+	equal(t, invoke(t, 0, "--get", "version_check:disable-version-check"), "\"no\"\n")
+
+	defCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !defCfg.AutoUpdate.Enabled {
+		t.Fatal("expected AutoUpdate.Enabled=true by default")
+	}
+	if defCfg.AutoUpdate.CheckInterval != 300*time.Second {
+		t.Fatalf("expected default AutoUpdate.CheckInterval 300s, got %v", defCfg.AutoUpdate.CheckInterval)
+	}
+
+	// Set custom overrides and verify --print, --info, sparse persistence, and LoadServiceConfig mapping.
+	equal(t, invoke(t, 0, "--set", "auto_update:enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "auto_update:check-interval-sec", "900"), "")
+
+	contains(t, invoke(t, 0, "--print", "auto_update:enabled"), `enabled = "no" (custom | default: "yes")`)
+	contains(t, invoke(t, 0, "--print", "auto_update:check-interval-sec"), "check-interval-sec = 900 (custom | default: 300)")
+	contains(t, invoke(t, 0, "--info", "auto_update:enabled"), "[Selection: 2 allowed values]", "Set cmd : --set auto_update:enabled yes")
+	contains(t, invoke(t, 0, "--info", "auto_update:check-interval-sec"), "[Integer: 60..86400]", "Set cmd : --set auto_update:check-interval-sec 300")
+
+	customCfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customCfg.AutoUpdate.Enabled {
+		t.Fatal("expected AutoUpdate.Enabled=false after override")
+	}
+	if customCfg.AutoUpdate.CheckInterval != 900*time.Second {
+		t.Fatalf("expected custom AutoUpdate.CheckInterval 900s, got %v", customCfg.AutoUpdate.CheckInterval)
+	}
+
+	// Verify boundary values (60 and 86400) succeed.
+	equal(t, invoke(t, 0, "--set", "auto_update:check-interval-sec", "60"), "")
+	equal(t, invoke(t, 0, "--get", "auto_update:check-interval-sec"), "60\n")
+	equal(t, invoke(t, 0, "--set", "auto_update:check-interval-sec", "86400"), "")
+	equal(t, invoke(t, 0, "--get", "auto_update:check-interval-sec"), "86400\n")
+
+	// Verify out-of-range and invalid values are rejected without mutating config.
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "auto_update:enabled", "maybe"},
+		{"--set", "auto_update:enabled", "true"},
+		{"--set", "auto_update:check-interval-sec", "59"},
+		{"--set", "auto_update:check-interval-sec", "0"},
+		{"--set", "auto_update:check-interval-sec", "-60"},
+		{"--set", "auto_update:check-interval-sec", "86401"},
+		{"--set", "auto_update:check-interval-sec", "fast"},
+		{"--get", "auto_update:unknown-key"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	// Verify service.Config.Validate() rejects negative, <60s, and >86400s intervals.
+	badNeg := customCfg
+	badNeg.AutoUpdate.CheckInterval = -1 * time.Second
+	if err := badNeg.Validate(); err == nil {
+		t.Fatal("expected Validate error for negative AutoUpdate.CheckInterval")
+	}
+	badLow := customCfg
+	badLow.AutoUpdate.CheckInterval = 59 * time.Second
+	if err := badLow.Validate(); err == nil {
+		t.Fatal("expected Validate error for AutoUpdate.CheckInterval < 60s")
+	}
+	badHigh := customCfg
+	badHigh.AutoUpdate.CheckInterval = 86401 * time.Second
+	if err := badHigh.Validate(); err == nil {
+		t.Fatal("expected Validate error for AutoUpdate.CheckInterval > 86400s")
+	}
+
+	// Unsetting restores schema defaults and prunes config back to empty object.
+	equal(t, invoke(t, 0, "--unset", "auto_update"), "")
 	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
 }
