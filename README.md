@@ -215,7 +215,7 @@ The installed unit runs `Type=simple` with `ExecStart=<binary> --serve`, reloads
 The embedded UI is served by the `http-server` worker through the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) and provides a self-contained monitoring dashboard (HTML, CSS, and vanilla JavaScript embedded directly in the binary with no external assets).
 
 - `GET /`: Serves the monitoring web dashboard displaying live local and UTC clocks, connection status, application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, and live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters).
-- `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"http://127.0.0.1:8080","refreshIntervalMs":2000}`) so the dashboard automatically discovers the active shared REST API base URL even when a custom host or port is configured.
+- `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"","refreshIntervalMs":2000}`) with an empty `restBaseUrl` so the dashboard polls `/api/v1/status` on the same origin through the shared TCP/IP entry point across custom hosts or ports, wildcard binds, port-forwarding, and reverse proxies.
 
 ### REST API endpoints (`rest-server`)
 
