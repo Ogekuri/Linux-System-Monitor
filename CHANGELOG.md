@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.3](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.3.3) - 2026-12-16
+## [0.3.4](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.3.4) - 2026-12-16
 ### ⛰️  Features
 - add periodic service self-update and update alerts [useReq] *(updater)*
 
@@ -8,9 +8,11 @@
 - serve PWA icons via ServeContent and fix head icon ordering [useReq] *(web)*
 
 ### 🚜  Changes
+- align PWA icons, relative paths, caching, and SW [useReq] *(web)*
 - update PWA icons, dashboard UI, mobile tabs, chart zoom [useReq] *(web)*
 
 ### 📚  Documentation
+- document nginx HTTPS proxy and iOS PWA auth_basic rules [useReq] *(readme)*
 - document periodic service self-update and update alerts [useReq] *(readme)*
 
 ## [0.3.0](https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0) - 2026-12-15
@@ -43,7 +45,7 @@
 # History
 
 - \[0.3.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
-- \[0.3.3\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.3
+- \[0.3.4\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.4
 
 [0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
-[0.3.3]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.3.3
+[0.3.4]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.3.4

@@ -20,7 +20,7 @@ import (
 // @brief Identify the installed release.
 // @details Updated together with script headers and README by galias.
 // @satisfies DES-072 REQ-002 REQ-012
-const Version = "0.3.3"
+const Version = "0.3.4"
 
 const (
 	program    = "systemmonitor"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# VERSION: 0.3.3
+# VERSION: 0.3.4
 # AUTHORS: Ogekuri
 # @brief Launch the Go CLI from any directory.
 # @satisfies PRJ-002 CTN-003 CTN-012 CTN-013
