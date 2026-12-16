@@ -192,11 +192,12 @@ func TestHTTPAndRESTHandlers(t *testing.T) {
 		return web.HTTPConfig{RestBaseURL: "", RefreshIntervalMs: 1500}
 	})
 
-	// Verify embedded static assets (zero external CDN URLs).
+	// Verify embedded static assets (zero external CDN URLs) and direct /index.html 200 OK with no-store.
 	for _, asset := range []struct {
 		path, fragment string
 	}{
 		{"/", "Linux System Monitor"},
+		{"/index.html", "Linux System Monitor"},
 		{"/app.js", "/api/v1/status"},
 		{"/style.css", "--panel"},
 	} {
@@ -206,8 +207,9 @@ func TestHTTPAndRESTHandlers(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s returned %d", asset.path, rec.Code)
 		}
+		equal(t, rec.Header().Get("Cache-Control"), "no-store")
 		contains(t, rec.Body.String(), asset.fragment)
-		if asset.path == "/" {
+		if asset.path == "/" || asset.path == "/index.html" {
 			if body := rec.Body.String(); containsAny(body, "https://", "http://") {
 				t.Fatalf("embedded index.html must not reference external URLs")
 			}
@@ -333,51 +335,65 @@ func TestRESTMonitoringAndAlertingEndpointsAndNoSecretLeak(t *testing.T) {
 func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 	httpHandler := web.NewHTTPHandler(nil)
 
-	// 1) /manifest.webmanifest MIME type and standalone PWA fields.
+	// 1) /manifest.webmanifest MIME type, no-store header, relative paths, and standalone PWA fields.
 	mRec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
 	if mRec.Code != http.StatusOK {
 		t.Fatalf("GET /manifest.webmanifest returned %d", mRec.Code)
 	}
 	equal(t, mRec.Header().Get("Content-Type"), "application/manifest+json; charset=utf-8")
-	if containsAny(mRec.Body.String(), "http://", "https://") {
-		t.Fatalf("manifest.webmanifest must not contain external URLs")
+	equal(t, mRec.Header().Get("Cache-Control"), "no-store")
+	if containsAny(mRec.Body.String(), "http://", "https://", "?v=2") {
+		t.Fatalf("manifest.webmanifest must not contain external URLs or ?v=2 query strings")
 	}
 	var manifest map[string]any
 	if err := json.Unmarshal(mRec.Body.Bytes(), &manifest); err != nil {
 		t.Fatalf("invalid manifest JSON: %v", err)
 	}
+	equal(t, manifest["id"].(string), "./")
+	equal(t, manifest["start_url"].(string), "./")
+	equal(t, manifest["scope"].(string), "./")
 	equal(t, manifest["display"].(string), "standalone")
 	has180Icon := false
 	if icons, ok := manifest["icons"].([]any); ok {
 		for _, entry := range icons {
-			if m, ok := entry.(map[string]any); ok && m["sizes"] == "180x180" {
-				has180Icon = true
+			if m, ok := entry.(map[string]any); ok {
+				src, _ := m["src"].(string)
+				if !strings.HasPrefix(src, "./icons/") {
+					t.Fatalf("manifest icon src must be relative ./icons/..., got %q", src)
+				}
+				if m["sizes"] == "180x180" && src == "./icons/apple-touch-icon-180x180.png" {
+					has180Icon = true
+				}
 			}
 		}
 	}
 	if !has180Icon {
-		t.Fatalf("manifest.webmanifest must include a 180x180 icon entry")
+		t.Fatalf("manifest.webmanifest must include a clean relative 180x180 icon entry")
 	}
 
-	// 2) /sw.js Service-Worker-Allowed and Cache-Control headers.
+	// 2) /sw.js Service-Worker-Allowed, Cache-Control: no-store, precaching, and fetch/push handlers.
 	swRec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
 	if swRec.Code != http.StatusOK {
 		t.Fatalf("GET /sw.js returned %d", swRec.Code)
 	}
 	equal(t, swRec.Header().Get("Service-Worker-Allowed"), "/")
-	equal(t, swRec.Header().Get("Cache-Control"), "no-cache")
-	contains(t, swRec.Body.String(), "push", "notificationclick", "showNotification")
+	equal(t, swRec.Header().Get("Cache-Control"), "no-store")
+	contains(t, swRec.Body.String(), "systemmonitor-shell-v1", "./apple-touch-icon.png", "./icons/apple-touch-icon-180x180.png", "fetch", "push", "notificationclick", "showNotification")
 	if containsAny(swRec.Body.String(), "http://", "https://") {
 		t.Fatalf("sw.js must not contain external URLs")
 	}
 
-	// 3) /favicon.ico and all bundled + generated PNG icons.
-	favRec := httptest.NewRecorder()
-	httpHandler.ServeHTTP(favRec, httptest.NewRequest(http.MethodGet, "/favicon.ico", nil))
-	if favRec.Code != http.StatusOK || favRec.Body.Len() < 100 {
-		t.Fatalf("GET /favicon.ico failed: status=%d len=%d", favRec.Code, favRec.Body.Len())
+	// 3) /favicon.ico, /icons/favicon.ico, and all bundled + generated PNG icons with immutable cache control.
+	for _, favPath := range []string{"/favicon.ico", "/icons/favicon.ico"} {
+		favRec := httptest.NewRecorder()
+		httpHandler.ServeHTTP(favRec, httptest.NewRequest(http.MethodGet, favPath, nil))
+		if favRec.Code != http.StatusOK || favRec.Body.Len() < 100 {
+			t.Fatalf("GET %s failed: status=%d len=%d", favPath, favRec.Code, favRec.Body.Len())
+		}
+		equal(t, favRec.Header().Get("Content-Type"), "image/x-icon")
+		equal(t, favRec.Header().Get("Cache-Control"), "public, max-age=86400, immutable")
 	}
 
 	for _, iconPath := range []string{
@@ -404,6 +420,8 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s returned %d", iconPath, rec.Code)
 		}
+		equal(t, rec.Header().Get("Content-Type"), "image/png")
+		equal(t, rec.Header().Get("Cache-Control"), "public, max-age=86400, immutable")
 		img, err := png.Decode(bytes.NewReader(rec.Body.Bytes()))
 		if err != nil {
 			t.Fatalf("GET %s invalid PNG: %v", iconPath, err)
@@ -416,7 +434,7 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 		}
 	}
 
-	// 3b) Explicit root iOS /apple-touch-icon*.png routes with image/png, Cache-Control, exact sizes, and opaque corners (REQ-068, REQ-097, DES-131).
+	// 3b) Explicit root iOS /apple-touch-icon*.png routes with image/png, immutable Cache-Control, exact sizes, and opaque corners (REQ-068, REQ-097, DES-130, DES-131).
 	for _, tc := range []struct {
 		route string
 		size  int
@@ -437,7 +455,7 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 			t.Fatalf("GET %s returned %d", tc.route, rec.Code)
 		}
 		equal(t, rec.Header().Get("Content-Type"), "image/png")
-		equal(t, rec.Header().Get("Cache-Control"), "public, max-age=86400")
+		equal(t, rec.Header().Get("Cache-Control"), "public, max-age=86400, immutable")
 		img, err := png.Decode(bytes.NewReader(rec.Body.Bytes()))
 		if err != nil {
 			t.Fatalf("GET %s invalid PNG: %v", tc.route, err)
@@ -466,30 +484,128 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 	equal(t, optRec.Header().Get("Access-Control-Allow-Methods"), "GET, POST, DELETE, OPTIONS")
 }
 
-// @satisfies TST-067 DES-114 DES-130 DES-131 REQ-068 REQ-097
+// @satisfies TST-067 DES-114 DES-130 DES-131 REQ-068 REQ-097 REQ-098
 func TestHTTPPWAAssetsFramingHEADAndCaching(t *testing.T) {
 	srv := httptest.NewServer(web.NewHTTPHandler(nil))
 	defer srv.Close()
-	client := srv.Client()
+	client := &http.Client{
+		Transport: srv.Client().Transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
-	cases := []struct {
+	// A) App-shell, manifest, and Service Worker routes: direct 200 OK (no 301 redirect), Cache-Control: no-store, exact Content-Length, no ETag/304, HEAD empty body.
+	noStoreCases := []struct {
+		path        string
+		contentType string
+		swAllowed   string
+	}{
+		{"/", "text/html; charset=utf-8", ""},
+		{"/index.html", "text/html; charset=utf-8", ""},
+		{"/style.css", "text/css; charset=utf-8", ""},
+		{"/app.js", "application/javascript; charset=utf-8", ""},
+		{"/manifest.webmanifest", "application/manifest+json; charset=utf-8", ""},
+		{"/sw.js", "application/javascript; charset=utf-8", "/"},
+	}
+
+	for _, tc := range noStoreCases {
+		t.Run("no-store"+tc.path, func(t *testing.T) {
+			getResp, err := client.Get(srv.URL + tc.path)
+			if err != nil {
+				t.Fatalf("GET %s error: %v", tc.path, err)
+			}
+			body, readErr := io.ReadAll(getResp.Body)
+			_ = getResp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("GET %s read error: %v", tc.path, readErr)
+			}
+			if getResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s status=%d (Location=%q), want direct 200", tc.path, getResp.StatusCode, getResp.Header.Get("Location"))
+			}
+			if len(body) == 0 {
+				t.Fatalf("GET %s returned empty body", tc.path)
+			}
+			if len(getResp.TransferEncoding) != 0 {
+				t.Fatalf("GET %s unexpected Transfer-Encoding=%v", tc.path, getResp.TransferEncoding)
+			}
+			if getResp.ContentLength != int64(len(body)) {
+				t.Fatalf("GET %s ContentLength=%d, want %d", tc.path, getResp.ContentLength, len(body))
+			}
+			equal(t, getResp.Header.Get("Content-Length"), strconv.Itoa(len(body)))
+			equal(t, getResp.Header.Get("Content-Type"), tc.contentType)
+			equal(t, getResp.Header.Get("Cache-Control"), "no-store")
+			equal(t, getResp.Header.Get("ETag"), "")
+			if tc.swAllowed != "" {
+				equal(t, getResp.Header.Get("Service-Worker-Allowed"), tc.swAllowed)
+			}
+
+			// HEAD returns 200 OK with exact Content-Length and empty body.
+			headReq, err := http.NewRequest(http.MethodHead, srv.URL+tc.path, nil)
+			if err != nil {
+				t.Fatalf("HEAD %s new request error: %v", tc.path, err)
+			}
+			headResp, err := client.Do(headReq)
+			if err != nil {
+				t.Fatalf("HEAD %s error: %v", tc.path, err)
+			}
+			headBody, readErr := io.ReadAll(headResp.Body)
+			_ = headResp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("HEAD %s read error: %v", tc.path, readErr)
+			}
+			if headResp.StatusCode != http.StatusOK {
+				t.Fatalf("HEAD %s status=%d, want 200", tc.path, headResp.StatusCode)
+			}
+			if len(headBody) != 0 {
+				t.Fatalf("HEAD %s expected empty body, got %d bytes", tc.path, len(headBody))
+			}
+			equal(t, headResp.Header.Get("Content-Length"), strconv.Itoa(len(body)))
+			equal(t, headResp.Header.Get("Content-Type"), tc.contentType)
+			equal(t, headResp.Header.Get("Cache-Control"), "no-store")
+			equal(t, headResp.Header.Get("ETag"), "")
+
+			// Conditional GET with If-None-Match still returns 200 OK (never 304) for no-store shell assets.
+			condReq, err := http.NewRequest(http.MethodGet, srv.URL+tc.path, nil)
+			if err != nil {
+				t.Fatalf("conditional GET %s new request error: %v", tc.path, err)
+			}
+			condReq.Header.Set("If-None-Match", `"any-etag"`)
+			condResp, err := client.Do(condReq)
+			if err != nil {
+				t.Fatalf("conditional GET %s error: %v", tc.path, err)
+			}
+			condBody, readErr := io.ReadAll(condResp.Body)
+			_ = condResp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("conditional GET %s read error: %v", tc.path, readErr)
+			}
+			if condResp.StatusCode != http.StatusOK {
+				t.Fatalf("conditional GET %s status=%d, want 200", tc.path, condResp.StatusCode)
+			}
+			if len(condBody) != len(body) {
+				t.Fatalf("conditional GET %s body len=%d, want %d", tc.path, len(condBody), len(body))
+			}
+		})
+	}
+
+	// B) Immutable icon and favicon routes: public, max-age=86400, immutable, exact Content-Length, ETag, Accept-Ranges, HEAD, and 304 Not Modified.
+	immutableCases := []struct {
 		path         string
 		contentType  string
 		cacheControl string
-		swAllowed    string
 	}{
-		{"/apple-touch-icon.png", "image/png", "public, max-age=86400", ""},
-		{"/apple-touch-icon.png?v=2", "image/png", "public, max-age=86400", ""},
-		{"/apple-touch-icon-180x180.png", "image/png", "public, max-age=86400", ""},
-		{"/apple-touch-icon-180x180.png?v=2", "image/png", "public, max-age=86400", ""},
-		{"/icons/apple-touch-icon-180x180.png", "image/png", "public, max-age=86400", ""},
-		{"/icons/apple-touch-icon-180x180.png?v=2", "image/png", "public, max-age=86400", ""},
-		{"/manifest.webmanifest", "application/manifest+json; charset=utf-8", "no-cache", ""},
-		{"/sw.js", "application/javascript; charset=utf-8", "no-cache", "/"},
+		{"/favicon.ico", "image/x-icon", "public, max-age=86400, immutable"},
+		{"/icons/favicon.ico", "image/x-icon", "public, max-age=86400, immutable"},
+		{"/apple-touch-icon.png", "image/png", "public, max-age=86400, immutable"},
+		{"/apple-touch-icon-precomposed.png", "image/png", "public, max-age=86400, immutable"},
+		{"/apple-touch-icon-180x180.png", "image/png", "public, max-age=86400, immutable"},
+		{"/icons/apple-touch-icon-180x180.png", "image/png", "public, max-age=86400, immutable"},
+		{"/icons/icon-192x192.png", "image/png", "public, max-age=86400, immutable"},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.path, func(t *testing.T) {
+	for _, tc := range immutableCases {
+		t.Run("immutable"+tc.path, func(t *testing.T) {
 			// 1) HTTP/1.1 GET: exact Content-Length, no chunked framing, ETag, Accept-Ranges.
 			getResp, err := client.Get(srv.URL + tc.path)
 			if err != nil {
@@ -516,9 +632,6 @@ func TestHTTPPWAAssetsFramingHEADAndCaching(t *testing.T) {
 			equal(t, getResp.Header.Get("Content-Type"), tc.contentType)
 			equal(t, getResp.Header.Get("Cache-Control"), tc.cacheControl)
 			equal(t, getResp.Header.Get("Accept-Ranges"), "bytes")
-			if tc.swAllowed != "" {
-				equal(t, getResp.Header.Get("Service-Worker-Allowed"), tc.swAllowed)
-			}
 			etag := getResp.Header.Get("ETag")
 			if len(etag) < 3 || etag[0] != '"' || etag[len(etag)-1] != '"' {
 				t.Fatalf("GET %s expected strong quoted ETag, got %q", tc.path, etag)

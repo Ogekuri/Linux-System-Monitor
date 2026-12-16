@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
+const { URL } = require("node:url");
 
 const assetsDir = path.resolve(__dirname, "..", "src", "web", "assets");
 const indexHtml = fs.readFileSync(path.join(assetsDir, "index.html"), "utf8");
@@ -34,29 +35,38 @@ assert.ok(indexHtml.includes("app-listen-addr"), "index.html must display unifie
 assert.ok(indexHtml.includes("monitoring-body"), "index.html must include monitoring card");
 assert.ok(indexHtml.includes("alert-events-body"), "index.html must include alerting card");
 assert.ok(indexHtml.includes("viewport-fit=cover"), "index.html must include viewport-fit=cover for iOS safe areas");
-assert.ok(indexHtml.includes('rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"'), "index.html must link manifest.webmanifest with use-credentials");
+assert.ok(indexHtml.includes('rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials"'), "index.html must link relative ./manifest.webmanifest with use-credentials");
+assert.ok(indexHtml.includes('rel="icon" href="./favicon.ico" sizes="any"'), "index.html must link relative ./favicon.ico");
+assert.ok(indexHtml.includes('rel="icon" type="image/png" sizes="32x32" href="./icons/icon-32x32.png"'), "index.html must link relative 32x32 icon");
+assert.ok(indexHtml.includes('rel="icon" type="image/png" sizes="16x16" href="./icons/icon-16x16.png"'), "index.html must link relative 16x16 icon");
+assert.ok(!indexHtml.includes('sizes="192x192"'), "index.html must omit transparent 192x192 <link rel=icon> from <head>");
+assert.ok(!indexHtml.includes("?v=2"), "index.html must not contain ?v=2 query strings");
 assert.ok(indexHtml.includes('name="apple-mobile-web-app-capable"'), "index.html must include iOS standalone meta");
-assert.ok(indexHtml.includes('rel="apple-touch-icon" href="/apple-touch-icon.png?v=2"'), "index.html must include default un-sized versioned root apple-touch-icon link");
+assert.ok(indexHtml.includes('rel="apple-touch-icon" href="./icons/apple-touch-icon-180x180.png"'), "index.html must include default un-sized relative apple-touch-icon link");
+assert.ok(indexHtml.includes('rel="apple-touch-icon-precomposed" sizes="180x180" href="./icons/apple-touch-icon-180x180.png"'), "index.html must include 180x180 apple-touch-icon-precomposed link");
 assert.ok(
-  indexHtml.includes('sizes="180x180" href="/icons/apple-touch-icon-180x180.png?v=2"') &&
-  indexHtml.includes('sizes="167x167" href="/icons/apple-touch-icon-167x167.png?v=2"') &&
-  indexHtml.includes('sizes="152x152" href="/icons/apple-touch-icon-152x152.png?v=2"') &&
-  indexHtml.includes('sizes="120x120" href="/icons/apple-touch-icon-120x120.png?v=2"'),
-  "index.html must include versioned sized iOS apple-touch-icon links"
+  indexHtml.includes('rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180x180.png"') &&
+  indexHtml.includes('rel="apple-touch-icon" sizes="167x167" href="./icons/apple-touch-icon-167x167.png"') &&
+  indexHtml.includes('rel="apple-touch-icon" sizes="152x152" href="./icons/apple-touch-icon-152x152.png"') &&
+  indexHtml.includes('rel="apple-touch-icon" sizes="120x120" href="./icons/apple-touch-icon-120x120.png"'),
+  "index.html must include clean relative sized iOS apple-touch-icon links"
 );
+assert.ok(indexHtml.includes('src="./icons/icon-72x72.png"'), "index.html brand icon must use relative ./icons/icon-72x72.png");
+assert.ok(indexHtml.includes('<script src="./app.js" defer></script>'), "index.html must load relative ./app.js");
 const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
 assert.ok(headMatch, "index.html must contain a <head> block");
 const headHtml = headMatch[1];
 const manifestIdx = headHtml.indexOf('<link rel="manifest"');
 const touchIconIdx = headHtml.indexOf('<link rel="apple-touch-icon"');
+const precomposedIdx = headHtml.indexOf('<link rel="apple-touch-icon-precomposed"');
 const lastTouchIconIdx = headHtml.lastIndexOf('<link rel="apple-touch-icon"');
 const inlineScriptIdx = headHtml.indexOf("<script>");
-const stylesheetIdx = headHtml.indexOf('<link rel="stylesheet" href="/style.css">');
-assert.ok(manifestIdx >= 0 && touchIconIdx >= 0 && inlineScriptIdx >= 0 && stylesheetIdx >= 0, "index.html <head> must contain manifest, apple-touch-icon, pre-paint script, and stylesheet");
+const stylesheetIdx = headHtml.indexOf('<link rel="stylesheet" href="./style.css">');
+assert.ok(manifestIdx >= 0 && touchIconIdx >= 0 && precomposedIdx >= 0 && inlineScriptIdx >= 0 && stylesheetIdx >= 0, "index.html <head> must contain manifest, apple-touch-icon, apple-touch-icon-precomposed, pre-paint script, and relative stylesheet");
 assert.ok(manifestIdx < inlineScriptIdx, '<link rel="manifest"> must appear before inline <script> inside <head>');
-assert.ok(lastTouchIconIdx < inlineScriptIdx, 'all <link rel="apple-touch-icon"> tags must appear before inline <script> inside <head>');
+assert.ok(lastTouchIconIdx < inlineScriptIdx && precomposedIdx < inlineScriptIdx, 'all <link rel="apple-touch-icon*"> tags must appear before inline <script> inside <head>');
 assert.ok(inlineScriptIdx < stylesheetIdx, 'inline pre-paint <script> must appear before <link rel="stylesheet"> inside <head>');
-assert.ok(!/rel="apple-touch-icon"[^>]*href="data:/i.test(headHtml), "apple-touch-icon links must not use data: URIs");
+assert.ok(!/rel="apple-touch-icon[^"]*"[^>]*href="data:/i.test(headHtml), "apple-touch-icon links must not use data: URIs");
 assert.ok(indexHtml.includes("systemmonitor-theme-mode") && indexHtml.includes("systemmonitor_theme_mode"), "index.html must include pre-paint dual-storage theme initialization");
 assert.ok(indexHtml.includes("theme-auto") && indexHtml.includes("theme-light") && indexHtml.includes("theme-dark"), "index.html must include theme controls");
 assert.ok(indexHtml.includes("push-toggle-btn") && indexHtml.includes("push-ios-guide"), "index.html must include Web Push controls");
@@ -78,9 +88,9 @@ assert.ok(
   "index.html must include pan and zoom controls"
 );
 assert.ok(appJs.includes("app-listen-addr"), "app.js must populate unified listen endpoint");
-assert.ok(appJs.includes("/config.json"), "app.js must load /config.json");
-assert.ok(appJs.includes("/api/v1/status"), "app.js must poll /api/v1/status");
-assert.ok(appJs.includes("/api/v1/monitoring/history"), "app.js must query /api/v1/monitoring/history");
+assert.ok(appJs.includes("./config.json"), "app.js must load ./config.json");
+assert.ok(appJs.includes("/api/v1/status"), "app.js must poll ./api/v1/status");
+assert.ok(appJs.includes("/api/v1/monitoring/history"), "app.js must query ./api/v1/monitoring/history");
 
 // Theme palette, responsive breakpoints, safe-area insets, mobile tab bar, and 75%-scaled 33px compact controls (DES-132, DES-142, REQ-095, REQ-096).
 assert.ok(styleCss.includes("#03142a") && styleCss.includes("#7c9bb0") && styleCss.includes("#c6d8e4"), "style.css must align with icon palette");
@@ -92,9 +102,13 @@ assert.ok(styleCss.includes(".mobile-tabbar") && styleCss.includes("max-width: 7
 assert.ok(styleCss.includes("max-width: 1024px") && styleCss.includes("max-width: 640px"), "style.css must include tablet and phone breakpoints");
 
 const parsedManifest = JSON.parse(manifestJson);
+assert.equal(parsedManifest.id, "./");
+assert.equal(parsedManifest.start_url, "./");
+assert.equal(parsedManifest.scope, "./");
 assert.equal(parsedManifest.display, "standalone");
 assert.ok(Array.isArray(parsedManifest.icons) && parsedManifest.icons.some((i) => i.purpose === "maskable"));
-assert.ok(parsedManifest.icons.some((i) => i.sizes === "180x180" && i.src === "/icons/apple-touch-icon-180x180.png?v=2"), "manifest.webmanifest must include versioned 180x180 apple-touch-icon entry");
+assert.ok(parsedManifest.icons.every((i) => i.src.startsWith("./icons/") && !i.src.includes("?v=2")), "manifest.webmanifest icon src entries must be clean relative ./icons/... paths");
+assert.ok(parsedManifest.icons.some((i) => i.sizes === "180x180" && i.src === "./icons/apple-touch-icon-180x180.png"), "manifest.webmanifest must include clean relative 180x180 apple-touch-icon entry");
 
 function createFakeElement(tag, namespaceURI) {
   const classes = new Set();
@@ -211,7 +225,7 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
     },
     fetch: async (url, opts) => {
       fetchCalls.push({ url, opts });
-      if (url === "/config.json") {
+      if (url === "./config.json") {
         return {
           ok: true,
           status: 200,
@@ -378,20 +392,26 @@ async function main() {
     raw_counts: { cpu: 6, memory: 6 },
   };
 
-  // Scenario 1: empty restBaseUrl polls relative same-origin "/api/v1/status" and "/api/v1/monitoring/history".
+  // Scenario 1: empty restBaseUrl polls relative same-origin "./api/v1/status" and "./api/v1/monitoring/history" with same-origin credentials.
   const okRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
     async (url) => {
-      if (url.startsWith("/api/v1/monitoring/history")) {
+      if (url.startsWith("./api/v1/monitoring/history")) {
         return { ok: true, status: 200, json: async () => sampleHistory };
       }
       return { ok: true, status: 200, json: async () => sampleStatus };
     }
   );
-  assert.equal(okRun.fetchCalls.length, 3, "must fetch /config.json, /api/v1/status, then /api/v1/monitoring/history");
-  assert.equal(okRun.fetchCalls[0].url, "/config.json");
-  assert.equal(okRun.fetchCalls[1].url, "/api/v1/status");
-  assert.equal(okRun.fetchCalls[2].url, "/api/v1/monitoring/history?window=1h&buckets=72");
+  assert.equal(okRun.fetchCalls.length, 3, "must fetch ./config.json, ./api/v1/status, then ./api/v1/monitoring/history");
+  assert.equal(okRun.fetchCalls[0].url, "./config.json");
+  assert.equal(okRun.fetchCalls[0].opts.credentials, "same-origin");
+  assert.equal(okRun.fetchCalls[0].opts.cache, "no-store");
+  assert.equal(okRun.fetchCalls[1].url, "./api/v1/status");
+  assert.equal(okRun.fetchCalls[1].opts.credentials, "same-origin");
+  assert.equal(okRun.fetchCalls[1].opts.cache, "no-store");
+  assert.equal(okRun.fetchCalls[2].url, "./api/v1/monitoring/history?window=1h&buckets=72");
+  assert.equal(okRun.fetchCalls[2].opts.credentials, "same-origin");
+  assert.equal(okRun.fetchCalls[2].opts.cache, "no-store");
   assert.equal(okRun.elements.get("connection-status").textContent, "Connected");
   assert.ok(okRun.elements.get("error-banner").classList.contains("hidden"));
   assert.equal(okRun.elements.get("app-listen-addr").textContent, "0.0.0.0:8080");
@@ -408,24 +428,30 @@ async function main() {
   assert.equal(okRun.elements.get("alerts-body").children.length, 1);
   assert.equal(okRun.elements.get("alert-events-body").children.length, 1);
 
-  // Scenario 2: trailing slash restBaseUrl ("/") normalizes cleanly to "/api/v1/status".
+  // Scenario 2: trailing slash restBaseUrl ("/") normalizes cleanly to "./api/v1/status", and subpath prefix ("/sysmon/") normalizes to "/sysmon/api/v1/status".
   const slashRun = await runAppScenario(
     { restBaseUrl: "/", refreshIntervalMs: 1500 },
     async () => ({ ok: true, status: 200, json: async () => sampleStatus })
   );
-  assert.equal(slashRun.fetchCalls[1].url, "/api/v1/status");
+  assert.equal(slashRun.fetchCalls[1].url, "./api/v1/status");
 
-  // Scenario 3: HTTP 503 failure surfaces clear same-origin path in error banner.
+  const subpathRun = await runAppScenario(
+    { restBaseUrl: "/sysmon/", refreshIntervalMs: 1500 },
+    async () => ({ ok: true, status: 200, json: async () => sampleStatus })
+  );
+  assert.equal(subpathRun.fetchCalls[1].url, "/sysmon/api/v1/status");
+
+  // Scenario 3: HTTP 503 failure surfaces clear same-origin relative path in error banner.
   const errRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
     async () => ({ ok: false, status: 503, json: async () => ({ error: "worker rest-server unavailable" }) })
   );
-  assert.equal(errRun.fetchCalls[1].url, "/api/v1/status");
+  assert.equal(errRun.fetchCalls[1].url, "./api/v1/status");
   assert.equal(errRun.elements.get("connection-status").textContent, "Disconnected");
   assert.ok(!errRun.elements.get("error-banner").classList.contains("hidden"));
   assert.equal(
     errRun.elements.get("error-banner").textContent,
-    "REST API unreachable (/api/v1/status): HTTP 503"
+    "REST API unreachable (./api/v1/status): HTTP 503"
   );
 
   // Scenario 4: Theme auto-detection, live prefers-color-scheme updates, dual-storage (localStorage + cookie) persistence, cookie fallback, and cross-tab sync (REQ-095).
@@ -537,26 +563,27 @@ async function main() {
     },
   };
   let swRegisteredPath = "";
+  let swRegisteredOpts = null;
   const pushRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
     async (url, opts) => {
-      if (url === "/api/v1/status") {
+      if (url === "./api/v1/status") {
         return { ok: true, status: 200, json: async () => sampleStatus };
       }
-      if (url.startsWith("/api/v1/monitoring/history")) {
+      if (url.startsWith("./api/v1/monitoring/history")) {
         return { ok: true, status: 200, json: async () => sampleHistory };
       }
-      if (url === "/api/v1/push/config") {
+      if (url === "./api/v1/push/config") {
         return {
           ok: true,
           status: 200,
           json: async () => ({ enabled: true, publicKey: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U", subject: "mailto:systemmonitor@localhost", subscriberCount: 0 }),
         };
       }
-      if (url === "/api/v1/push/subscribe" && opts && opts.method === "POST") {
+      if (url === "./api/v1/push/subscribe" && opts && opts.method === "POST") {
         return { ok: true, status: 200, json: async () => ({ status: "subscribed", subscriberCount: 1 }) };
       }
-      if (url === "/api/v1/push/unsubscribe" && opts && opts.method === "POST") {
+      if (url === "./api/v1/push/unsubscribe" && opts && opts.method === "POST") {
         return { ok: true, status: 200, json: async () => ({ status: "unsubscribed", removed: true, subscriberCount: 0 }) };
       }
       return { ok: false, status: 404, json: async () => ({}) };
@@ -570,8 +597,9 @@ async function main() {
         userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
         standalone: false,
         serviceWorker: {
-          register: async (scriptPath) => {
+          register: async (scriptPath, regOpts) => {
             swRegisteredPath = scriptPath;
+            swRegisteredOpts = regOpts;
             return {
               pushManager: {
                 getSubscription: async () => currentSub,
@@ -592,17 +620,21 @@ async function main() {
       },
     }
   );
-  assert.equal(swRegisteredPath, "/sw.js");
+  assert.equal(swRegisteredPath, "./sw.js");
+  assert.equal(swRegisteredOpts && swRegisteredOpts.scope, "./");
+  assert.equal(swRegisteredOpts && swRegisteredOpts.updateViaCache, "none");
   assert.ok(!pushRun.elements.get("push-ios-guide").classList.contains("hidden"), "iOS non-standalone must show Add-to-Home-Screen guide");
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Enable Web Push");
 
   await pushRun.elements.get("push-toggle-btn").click();
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Disable Web Push");
-  assert.ok(pushRun.fetchCalls.some((c) => c.url === "/api/v1/push/subscribe"));
+  const subCall = pushRun.fetchCalls.find((c) => c.url === "./api/v1/push/subscribe");
+  assert.ok(subCall && subCall.opts.credentials === "same-origin", "subscribe POST must use relative path and same-origin credentials");
 
   await pushRun.elements.get("push-toggle-btn").click();
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Enable Web Push");
-  assert.ok(pushRun.fetchCalls.some((c) => c.url === "/api/v1/push/unsubscribe"));
+  const unsubCall = pushRun.fetchCalls.find((c) => c.url === "./api/v1/push/unsubscribe");
+  assert.ok(unsubCall && unsubCall.opts.credentials === "same-origin", "unsubscribe POST must use relative path and same-origin credentials");
 
   // Scenario 6: Foreground fallback notifications deduplicate initial + repeated alert and lifecycle events (REQ-098, REQ-122, REQ-132, TST-081, TST-084).
   const emittedNotifs = [];
@@ -614,7 +646,7 @@ async function main() {
   const fgRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
     async (url) => {
-      if (url.startsWith("/api/v1/monitoring/history")) {
+      if (url.startsWith("./api/v1/monitoring/history")) {
         return { ok: true, status: 200, json: async () => sampleHistory };
       }
       pollTurn += 1;
@@ -678,11 +710,12 @@ async function main() {
   );
   // Initial poll seeded existing event => 0 notifications.
   assert.equal(emittedNotifs.length, 0);
-  // Second poll introduces a new resolved event => 1 foreground notification.
+  // Second poll introduces a new resolved event => 1 foreground notification with relative icon path.
   const pollIntervalFn = fgRun.intervals[1].fn;
   await pollIntervalFn();
   assert.equal(emittedNotifs.length, 1);
   assert.ok(emittedNotifs[0].title.includes("RESOLVED"));
+  assert.equal(emittedNotifs[0].opts.icon, "./icons/icon-192x192.png");
   // Third poll with identical event => deduplicated (still 1).
   await pollIntervalFn();
   assert.equal(emittedNotifs.length, 1);
@@ -701,14 +734,63 @@ async function main() {
   await pollIntervalFn();
   assert.equal(emittedNotifs.length, 5);
 
-  // Scenario 7: Execute sw.js in isolated VM verifying install, activate, push, and notificationclick (REQ-098).
+  // Scenario 7: Execute sw.js in isolated VM verifying install precaching, activate cache pruning, fetch strategies, push, and scope-resolved notificationclick (REQ-097, REQ-098, TST-069).
   const swListeners = new Map();
   const shownNotifications = [];
   let focused = false;
   let openedUrl = "";
   let skipWaitingCalled = false;
   let claimCalled = false;
+  const swCachesMap = new Map();
+  swCachesMap.set("systemmonitor-shell-v0-old", new Map());
+  const deletedCaches = [];
+  const swFetchCalls = [];
+  let swNetworkShouldFail = false;
+  const makeResp = (tag) => ({
+    ok: true,
+    status: 200,
+    tag,
+    clone() {
+      return makeResp(tag);
+    },
+  });
+  const wrapCache = (store) => ({
+    put: async (req, resp) => {
+      const key = typeof req === "string" ? req : req.url;
+      store.set(key, resp);
+    },
+    match: async (req) => {
+      const key = typeof req === "string" ? req : req.url;
+      return store.get(key);
+    },
+  });
   const swSelf = {
+    URL,
+    location: {
+      origin: "https://proxy.example",
+      href: "https://proxy.example/sysmon/sw.js",
+    },
+    caches: {
+      open: async (name) => {
+        if (!swCachesMap.has(name)) {
+          swCachesMap.set(name, new Map());
+        }
+        return wrapCache(swCachesMap.get(name));
+      },
+      keys: async () => Array.from(swCachesMap.keys()),
+      delete: async (name) => {
+        deletedCaches.push(name);
+        return swCachesMap.delete(name);
+      },
+    },
+    fetch: async (input, opts) => {
+      const urlStr = typeof input === "string" ? input : input.url;
+      swFetchCalls.push({ url: urlStr, opts });
+      if (swNetworkShouldFail) {
+        throw new Error("offline");
+      }
+      return makeResp("net:" + urlStr);
+    },
     addEventListener(type, fn) {
       swListeners.set(type, fn);
     },
@@ -716,6 +798,7 @@ async function main() {
       skipWaitingCalled = true;
     },
     registration: {
+      scope: "https://proxy.example/sysmon/",
       showNotification: async (title, opts) => {
         shownNotifications.push({ title, opts });
       },
@@ -730,38 +813,111 @@ async function main() {
       },
     },
   };
-  vm.runInNewContext(swJs, { self: swSelf, console }, { filename: "sw.js" });
-
-  swListeners.get("install")();
-  assert.equal(skipWaitingCalled, true);
+  vm.runInNewContext(swJs, { self: swSelf, console, Promise }, { filename: "sw.js" });
 
   let waitPromise = null;
+  swListeners.get("install")({ waitUntil: (p) => { waitPromise = p; } });
+  await waitPromise;
+  assert.equal(skipWaitingCalled, true);
+  assert.ok(swCachesMap.has("systemmonitor-shell-v1"), "install must open versioned shell cache");
+  const precachedStore = swCachesMap.get("systemmonitor-shell-v1");
+  for (const expectedAsset of [
+    "./",
+    "./index.html",
+    "./style.css",
+    "./app.js",
+    "./manifest.webmanifest",
+    "./apple-touch-icon.png",
+    "./icons/apple-touch-icon-180x180.png",
+    "./icons/icon-192x192.png",
+    "./icons/icon-72x72.png",
+  ]) {
+    assert.ok(precachedStore.has(expectedAsset), `install must precache ${expectedAsset}`);
+    assert.ok(
+      swFetchCalls.some((c) => c.url === expectedAsset && c.opts && c.opts.cache === "no-cache"),
+      `install must fetch ${expectedAsset} with cache: no-cache`
+    );
+  }
+
   swListeners.get("activate")({ waitUntil: (p) => { waitPromise = p; } });
   await waitPromise;
   assert.equal(claimCalled, true);
+  assert.deepEqual(deletedCaches, ["systemmonitor-shell-v0-old"], "activate must prune obsolete caches");
+
+  // Fetch handler: bypass non-GET, cross-origin, /api/, and /config.json.
+  for (const bypassReq of [
+    { method: "POST", url: "https://proxy.example/sysmon/index.html" },
+    { method: "GET", url: "https://other.example/sysmon/app.js" },
+    { method: "GET", url: "https://proxy.example/sysmon/api/v1/status" },
+    { method: "GET", url: "https://proxy.example/sysmon/config.json" },
+  ]) {
+    let responded = false;
+    swListeners.get("fetch")({
+      request: bypassReq,
+      respondWith: () => { responded = true; },
+    });
+    assert.equal(responded, false, `SW fetch must bypass ${bypassReq.method} ${bypassReq.url}`);
+  }
+
+  // Fetch handler: network-first for app-shell/manifest with offline cache fallback.
+  let shellRespPromise = null;
+  const shellReq = { method: "GET", mode: "cors", url: "https://proxy.example/sysmon/app.js" };
+  swListeners.get("fetch")({
+    request: shellReq,
+    respondWith: (p) => { shellRespPromise = p; },
+  });
+  const onlineShellResp = await shellRespPromise;
+  assert.equal(onlineShellResp.tag, "net:https://proxy.example/sysmon/app.js");
+
+  swNetworkShouldFail = true;
+  swListeners.get("fetch")({
+    request: shellReq,
+    respondWith: (p) => { shellRespPromise = p; },
+  });
+  const offlineShellResp = await shellRespPromise;
+  assert.equal(offlineShellResp.tag, "net:https://proxy.example/sysmon/app.js", "network-first must fall back to cached shell asset when offline");
+
+  // Fetch handler: cache-first with background refresh for immutable icons.
+  swNetworkShouldFail = false;
+  const iconReq = { method: "GET", mode: "no-cors", url: "https://proxy.example/sysmon/icons/apple-touch-icon-180x180.png" };
+  precachedStore.set(iconReq.url, makeResp("cached:icon-180"));
+  let iconRespPromise = null;
+  let bgRefreshPromise = null;
+  swListeners.get("fetch")({
+    request: iconReq,
+    respondWith: (p) => { iconRespPromise = p; },
+    waitUntil: (p) => { bgRefreshPromise = p; },
+  });
+  const iconResp = await iconRespPromise;
+  assert.equal(iconResp.tag, "cached:icon-180", "immutable icon must serve cached response immediately (cache-first)");
+  assert.ok(bgRefreshPromise, "cache-first icon hit must schedule background refresh via waitUntil");
+  await bgRefreshPromise;
+  assert.equal(precachedStore.get(iconReq.url).tag, "net:https://proxy.example/sysmon/icons/apple-touch-icon-180x180.png", "background refresh must update cached icon");
 
   swListeners.get("push")({
     data: {
-      json: () => ({ title: "[ALERT] node-1", body: "systemd degraded", tag: "sysmon:1", url: "/" }),
+      json: () => ({ title: "[ALERT] node-1", body: "systemd degraded", tag: "sysmon:1", url: "./" }),
     },
     waitUntil: (p) => { waitPromise = p; },
   });
   await waitPromise;
   assert.equal(shownNotifications.length, 1);
   assert.equal(shownNotifications[0].title, "[ALERT] node-1");
-  assert.equal(shownNotifications[0].opts.icon, "/icons/icon-192x192.png");
+  assert.equal(shownNotifications[0].opts.icon, "./icons/icon-192x192.png");
+  assert.equal(shownNotifications[0].opts.badge, "./icons/icon-72x72.png");
+  assert.equal(shownNotifications[0].opts.data.url, "./");
 
   let closed = false;
   swListeners.get("notificationclick")({
     notification: {
       close: () => { closed = true; },
-      data: { url: "/" },
+      data: { url: "./" },
     },
     waitUntil: (p) => { waitPromise = p; },
   });
   await waitPromise;
   assert.equal(closed, true);
-  assert.equal(openedUrl, "/");
+  assert.equal(openedUrl, "https://proxy.example/sysmon/", "notificationclick must resolve target URL against self.registration.scope");
 
   // Also test focusing an existing window client on notificationclick.
   swSelf.clients.matchAll = async () => [{ focus: async () => { focused = true; } }];
@@ -778,7 +934,7 @@ async function main() {
   const histRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
     async (url) => {
-      if (url.startsWith("/api/v1/monitoring/history")) {
+      if (url.startsWith("./api/v1/monitoring/history")) {
         historyRequests.push(url);
         return { ok: true, status: 200, json: async () => nextHistoryPayload };
       }
@@ -837,7 +993,7 @@ async function main() {
   for (const win of ["2h", "6h", "24h", "3d", "7d", "1h"]) {
     await histRun.elements.get("history-win-" + win).click();
     assert.equal(histRun.elements.get("history-win-" + win).getAttribute("aria-pressed"), "true", `${win} button must set aria-pressed=true`);
-    assert.equal(historyRequests[historyRequests.length - 1], `/api/v1/monitoring/history?window=${win}&buckets=72`);
+    assert.equal(historyRequests[historyRequests.length - 1], `./api/v1/monitoring/history?window=${win}&buckets=72`);
     for (const other of ["1h", "2h", "6h", "24h", "3d", "7d"]) {
       if (other !== win) {
         assert.equal(histRun.elements.get("history-win-" + other).getAttribute("aria-pressed"), "false");
@@ -937,14 +1093,14 @@ async function main() {
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
   assert.equal(histRun.elements.get("history-pan-left").disabled, true);
   assert.equal(histRun.elements.get("history-pan-right").disabled, true);
-  assert.equal(historyRequests[historyRequests.length - 1], "/api/v1/monitoring/history?window=1h&buckets=72");
+  assert.equal(historyRequests[historyRequests.length - 1], "./api/v1/monitoring/history?window=1h&buckets=72");
 
   // Double-click also resets active zoom.
   await histRun.elements.get("history-zoom-in").click();
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, false);
   await svg.dispatchEvent("dblclick", {});
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
-  assert.equal(historyRequests[historyRequests.length - 1], "/api/v1/monitoring/history?window=1h&buckets=72");
+  assert.equal(historyRequests[historyRequests.length - 1], "./api/v1/monitoring/history?window=1h&buckets=72");
 
   // 8e) Empty-data state renders explicit empty message and "--" KPIs (REQ-114).
   nextHistoryPayload = {

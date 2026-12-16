@@ -10,12 +10,15 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
 
 //go:embed assets
 var assetsFS embed.FS
+
+const immutableAssetCacheControl = "public, max-age=86400, immutable"
 
 // HTTPConfig describes runtime UI settings exposed at GET /config.json.
 // @brief Carry runtime configuration for the embedded web application.
@@ -28,7 +31,7 @@ type HTTPConfig struct {
 
 // NewHTTPHandler builds the HTTP handler serving embedded web assets, PWA manifest, service worker, icons, and /config.json.
 // @brief Construct the embedded HTTP server handler.
-// @details Uses Go 1.22 ServeMux routing with no-store caching on /config.json, Content-Length/ETag/Accept-Ranges framing via http.ServeContent on /manifest.webmanifest, /sw.js (with Service-Worker-Allowed), /icons/ PNG routes, and explicit root /apple-touch-icon*.png aliases, and embedded static files at /.
+// @details Uses Go 1.22 ServeMux routing serving /, /index.html (direct 200 OK without 301 redirect), /style.css, /app.js, /manifest.webmanifest, /sw.js (with Service-Worker-Allowed: /), and /config.json with Cache-Control: no-store and exact Content-Length, while serving /favicon.ico, /icons/favicon.ico, /icons/*.png, and all nine root /apple-touch-icon*.png aliases with Cache-Control: public, max-age=86400, immutable via http.ServeContent.
 // @param cfgFn Callback returning the current runtime HTTPConfig snapshot.
 // @return Configured http.Handler.
 // @satisfies PRJ-005 PRJ-013 CTN-005 CTN-014 CTN-016 DES-107 DES-114 DES-130 DES-131 DES-132 REQ-068 REQ-071 REQ-097 REQ-098
@@ -40,6 +43,18 @@ func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 	fileServer := http.FileServer(http.FS(sub))
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		serveNoStoreAsset(w, r, sub, "index.html", "text/html; charset=utf-8")
+	})
+	mux.HandleFunc("GET /index.html", func(w http.ResponseWriter, r *http.Request) {
+		serveNoStoreAsset(w, r, sub, "index.html", "text/html; charset=utf-8")
+	})
+	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, r *http.Request) {
+		serveNoStoreAsset(w, r, sub, "style.css", "text/css; charset=utf-8")
+	})
+	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
+		serveNoStoreAsset(w, r, sub, "app.js", "application/javascript; charset=utf-8")
+	})
 	mux.HandleFunc("GET /config.json", func(w http.ResponseWriter, r *http.Request) {
 		cfg := HTTPConfig{RefreshIntervalMs: 2000}
 		if cfgFn != nil {
@@ -51,11 +66,17 @@ func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 		writeJSON(w, http.StatusOK, cfg)
 	})
 	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
-		serveEmbeddedAsset(w, r, sub, "manifest.webmanifest", "application/manifest+json; charset=utf-8", "no-cache")
+		serveNoStoreAsset(w, r, sub, "manifest.webmanifest", "application/manifest+json; charset=utf-8")
 	})
 	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Service-Worker-Allowed", "/")
-		serveEmbeddedAsset(w, r, sub, "sw.js", "application/javascript; charset=utf-8", "no-cache")
+		serveNoStoreAsset(w, r, sub, "sw.js", "application/javascript; charset=utf-8")
+	})
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		serveEmbeddedAsset(w, r, sub, "favicon.ico", "image/x-icon", immutableAssetCacheControl)
+	})
+	mux.HandleFunc("GET /icons/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		serveEmbeddedAsset(w, r, sub, "favicon.ico", "image/x-icon", immutableAssetCacheControl)
 	})
 	mux.HandleFunc("GET /icons/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -89,11 +110,30 @@ func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 	return mux
 }
 
-// @brief Serve one embedded PNG asset with image/png content type, strong ETag, and daily cache control.
-// @details Delegates to serveEmbeddedAsset so GET and HEAD responses carry exact Content-Length, Accept-Ranges, ETag, and no chunked framing.
-// @satisfies DES-131 REQ-068 REQ-097
+// @brief Serve one embedded app-shell, manifest, or service-worker asset with Cache-Control: no-store and exact Content-Length.
+// @details Reads asset bytes from sub, sets Content-Type, Cache-Control: no-store, and exact Content-Length without ETag or 304 conditional handling, returning an empty body for HEAD requests and HTTP 200 without redirects.
+// @satisfies DES-114 DES-130 REQ-068 REQ-098
+func serveNoStoreAsset(w http.ResponseWriter, r *http.Request, sub fs.FS, assetPath, contentType string) {
+	data, readErr := fs.ReadFile(sub, assetPath)
+	if readErr != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data)
+}
+
+// @brief Serve one embedded PNG asset with image/png content type, strong ETag, and immutable daily cache control.
+// @details Delegates to serveEmbeddedAsset so GET and HEAD responses carry exact Content-Length, Accept-Ranges, ETag, and public, max-age=86400, immutable without chunked framing.
+// @satisfies DES-130 DES-131 REQ-068 REQ-097
 func servePNGAsset(w http.ResponseWriter, r *http.Request, sub fs.FS, assetPath string) {
-	serveEmbeddedAsset(w, r, sub, assetPath, "image/png", "public, max-age=86400")
+	serveEmbeddedAsset(w, r, sub, assetPath, "image/png", immutableAssetCacheControl)
 }
 
 // @brief Serve one embedded static asset via http.ServeContent with deterministic strong ETag and exact Content-Length framing.

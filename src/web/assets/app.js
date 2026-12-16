@@ -1,6 +1,6 @@
 /**
  * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
- * @details Polls same-origin /api/v1/status and /api/v1/monitoring/history, renders live hero telemetry cards and a rounded inline SVG CPU/memory histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers /sw.js for Web Push, and emits deduplicated foreground fallback alerts.
+ * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live hero telemetry cards and a rounded inline SVG CPU/memory histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
  * @satisfies PRJ-013 PRJ-018 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117
  */
 (function () {
@@ -36,6 +36,10 @@
   let currentActiveTab = "dashboard";
   let themeMediaQuery = null;
   let restBaseUrl = "";
+
+  function apiPath(suffix) {
+    return (restBaseUrl || ".") + suffix;
+  }
   let pushState = {
     supported: false,
     serverEnabled: false,
@@ -494,7 +498,10 @@
     }
 
     try {
-      const cfgResp = await fetch(restBaseUrl + "/api/v1/push/config", { cache: "no-store" });
+      const cfgResp = await fetch(apiPath("/api/v1/push/config"), {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
       if (!cfgResp.ok) {
         throw new Error("HTTP " + cfgResp.status);
       }
@@ -514,7 +521,10 @@
     }
 
     try {
-      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const reg = await navigator.serviceWorker.register("./sw.js", {
+        scope: "./",
+        updateViaCache: "none",
+      });
       pushState.registration = reg;
       const canPush = Boolean(reg && reg.pushManager && typeof reg.pushManager.getSubscription === "function");
       pushState.supported = canPush;
@@ -546,8 +556,9 @@
         if (existing) {
           const endpoint = existing.endpoint;
           await existing.unsubscribe();
-          await fetch(restBaseUrl + "/api/v1/push/unsubscribe", {
+          await fetch(apiPath("/api/v1/push/unsubscribe"), {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ endpoint }),
           });
@@ -572,8 +583,9 @@
         applicationServerKey: urlBase64ToUint8Array(pushState.publicKey),
       });
       const subJSON = typeof sub.toJSON === "function" ? sub.toJSON() : sub;
-      const resp = await fetch(restBaseUrl + "/api/v1/push/subscribe", {
+      const resp = await fetch(apiPath("/api/v1/push/subscribe"), {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(subJSON),
       });
@@ -639,7 +651,7 @@
           new Notification("Linux System Monitor: " + String(ev.type || "alert").toUpperCase(), {
             body: (ev.key || "system") + " — " + (ev.detail || ev.sample_state || "state changed"),
             tag: tag,
-            icon: "/icons/icon-192x192.png",
+            icon: "./icons/icon-192x192.png",
           });
         } catch {
           // Ignore environments where Notification constructor is restricted.
@@ -926,7 +938,7 @@
   }
 
   function buildHistoryUrl() {
-    const base = restBaseUrl + "/api/v1/monitoring/history";
+    const base = apiPath("/api/v1/monitoring/history");
     const bucketsParam = "buckets=" + encodeURIComponent(String(historyState.buckets));
     if (isHistoryZoomed()) {
       return (
@@ -1289,7 +1301,7 @@
     historyState.lastFetchMs = Date.now();
     const url = buildHistoryUrl();
     try {
-      const resp = await fetch(url, { cache: "no-store" });
+      const resp = await fetch(url, { credentials: "same-origin", cache: "no-store" });
       if (!resp.ok) {
         throw new Error("HTTP " + resp.status);
       }
@@ -1873,9 +1885,12 @@
 
     let refreshMs = 2000;
     try {
-      const cfgResp = await fetch("/config.json", { cache: "no-store" });
+      const cfgResp = await fetch("./config.json", {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
       if (!cfgResp.ok) {
-        throw new Error("HTTP " + cfgResp.status + " loading /config.json");
+        throw new Error("HTTP " + cfgResp.status + " loading ./config.json");
       }
       const cfg = await cfgResp.json();
       restBaseUrl =
@@ -1902,9 +1917,12 @@
     async function poll() {
       const banner = byId("error-banner");
       const pill = byId("connection-status");
-      const statusUrl = restBaseUrl + "/api/v1/status";
+      const statusUrl = apiPath("/api/v1/status");
       try {
-        const resp = await fetch(statusUrl, { cache: "no-store" });
+        const resp = await fetch(statusUrl, {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
         if (!resp.ok) {
           throw new Error("HTTP " + resp.status);
         }
