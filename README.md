@@ -228,8 +228,115 @@ The embedded UI is served by the `http-server` worker through the single shared 
 
 - `GET /`: Serves the responsive monitoring PWA across desktop, tablet, iPad, and iPhone viewports (`viewport-fit=cover` safe-area support). The header provides an icon-derived color theme switcher (`Auto`, `Light`, `Dark`, persisted in `localStorage` and tracking `prefers-color-scheme` in `Auto` mode), live local and UTC clocks, and connection status. Cards display application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters), the interactive **CPU and Memory History** histogram (`1h`..`7d` presets, hover/tap inspection, and drag/wheel zoom), the **Monitoring Modules** card (poll interval, active module count, dropped samples, and per-module state, check/error counters, detail/failed units, and last check timestamp), and the **Alerting & Notifications** card (engine status, secret-free Pushover and Web Push status/subscriber count, active alert count, hourly rate usage, last delivery status, interactive **Enable Web Push** / **Disable Web Push** controls with iOS/TLS guidance, deduplicated foreground browser fallback notifications for alert and service lifecycle events including `update`, evaluated alert keys table, and recent alert events table).
 - `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"","refreshIntervalMs":2000}`) with an empty `restBaseUrl` so the dashboard polls `/api/v1/status` on the same origin through the shared TCP/IP entry point across custom hosts or ports, wildcard binds, port-forwarding, and reverse proxies.
-- `GET /manifest.webmanifest`, `GET /sw.js`, `GET /favicon.ico`, and `GET /icons/*`: Serve the PWA web app manifest (`application/manifest+json`), the root-scoped Service Worker (`Service-Worker-Allowed: /`) that displays background Web Push notifications and focuses or opens the dashboard on notification click, and embedded favicons, maskable icons, and Apple touch icons (`180x180`, `167x167`, `152x152`).
+- `GET /manifest.webmanifest`, `GET /sw.js`, `GET /favicon.ico`, `GET /apple-touch-icon*.png`, and `GET /icons/*`: Serve the PWA web app manifest (`application/manifest+json; charset=utf-8`), the root-scoped Service Worker (`Service-Worker-Allowed: /`, registered at `./sw.js` with scope `./`) that precaches the app shell, handles background Web Push notifications, and resolves notification clicks relative to the active scope, and embedded favicons, maskable icons, and Apple touch icons (`180x180`, `167x167`, `152x152`, `120x120`, plus all nine root `/apple-touch-icon*.png` aliases). App-shell assets (`/`, `/index.html`, `/style.css`, `/app.js`, `/manifest.webmanifest`, `/sw.js`) and `/config.json` are served with `Cache-Control: no-store`, while `/favicon.ico`, `/icons/favicon.ico`, `/icons/*.png`, and `/apple-touch-icon*.png` carry `Cache-Control: public, max-age=86400, immutable` with strong SHA-256 `ETag` and exact `Content-Length` headers for both `GET` and `HEAD`.
 - **iPhone & iPad installation (Add to Home Screen)**: Open the dashboard in Safari over HTTPS, tap **Share -> Add to Home Screen**, and launch the installed **SysMon** standalone app. Opening in standalone mode over HTTPS enables background Web Push notifications on iOS/iPadOS 16.4+.
+
+### HTTPS reverse proxy deployment (nginx)
+
+All embedded frontend assets, the Web App Manifest (`./manifest.webmanifest`), the Service Worker (`./sw.js`), runtime settings (`./config.json`), icon links (`./favicon.ico`, `./icons/*`), and REST API calls (`./api/v1/*`) use relative URLs over the single shared upstream listener (`http://127.0.0.1:8080` by default). TLS termination and user authentication (for example `auth_basic`, `auth_request`, or OIDC/SSO) belong in `nginx`, and the dashboard works unchanged either at the domain root (`/`) or under a subpath (such as `/sysmon/`).
+
+Root deployment (`https://monitor.example.com/`):
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name monitor.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/monitor.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/monitor.example.com/privkey.pem;
+
+    # Delegate authentication to nginx (HTTP Basic Auth, auth_request, or SSO).
+    auth_basic "Linux System Monitor";
+    auth_basic_user_file /etc/nginx/htpasswd-sysmon;
+
+    # Allow iOS Safari LinkPresentation and SpringBoard to fetch non-sensitive PWA manifest and icons cleanly under HTTP Basic Auth.
+    location ~ ^/(manifest\.webmanifest|apple-touch-icon(-[0-9]+x[0-9]+)?(-precomposed)?\.png|favicon\.ico|icons/) {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+    }
+}
+```
+
+Subpath deployment (`https://monitor.example.com/sysmon/`):
+
+```nginx
+location = /sysmon {
+    return 301 $scheme://$http_host/sysmon/;
+}
+
+# Allow iOS Safari LinkPresentation and SpringBoard to fetch non-sensitive PWA manifest and icons cleanly under HTTP Basic Auth.
+location ~ ^/sysmon/(manifest\.webmanifest|apple-touch-icon(-[0-9]+x[0-9]+)?(-precomposed)?\.png|favicon\.ico|icons/) {
+    auth_basic off;
+    rewrite ^/sysmon/(.*)$ /$1 break;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+
+location /sysmon/ {
+    # Delegate authentication to nginx (HTTP Basic Auth, auth_request, or SSO).
+    auth_basic "Linux System Monitor";
+    auth_basic_user_file /etc/nginx/htpasswd-sysmon;
+
+    # Trailing slash strips /sysmon/ so upstream receives /, /index.html, /sw.js, /config.json, /api/v1/*, etc.
+    proxy_pass http://127.0.0.1:8080/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+}
+```
+
+When using HTTP Basic Auth (`auth_basic`) with iOS Home Screen PWAs, allow unauthenticated access (`auth_basic off;`) for the non-sensitive static PWA metadata and icon routes (`manifest.webmanifest`, `apple-touch-icon*.png`, `favicon.ico`, and `icons/`) — or use cookie/SSO authentication — so iOS Safari LinkPresentation and SpringBoard can load the custom **SysMon** Home Screen icon and web manifest cleanly while `/`, `/index.html`, `/style.css`, `/app.js`, `/sw.js`, `/config.json`, and all `/api/v1/*` endpoints remain authenticated.
+
+#### iOS Home Screen verification (`curl -I`) and Safari cache troubleshooting
+
+Verify from outside the browser that non-sensitive icon and manifest routes return unauthenticated `HTTP 200` responses with expected `Content-Type` headers, while application, Service Worker, config, and REST routes remain protected (`HTTP 401` under `auth_basic`):
+
+```bash
+# Replace https://monitor.example.com with https://monitor.example.com/sysmon for subpath deployments.
+curl -I https://monitor.example.com/manifest.webmanifest
+curl -I https://monitor.example.com/apple-touch-icon.png
+curl -I https://monitor.example.com/apple-touch-icon-180x180.png
+curl -I https://monitor.example.com/icons/apple-touch-icon-180x180.png
+curl -I https://monitor.example.com/favicon.ico
+
+# Protected routes must still return HTTP 401 when credentials are omitted.
+curl -I https://monitor.example.com/
+curl -I https://monitor.example.com/sw.js
+curl -I https://monitor.example.com/config.json
+curl -I https://monitor.example.com/api/v1/health
+```
+
+Expected headers on the unauthenticated checks:
+- `manifest.webmanifest`: `HTTP/2 200` (or `HTTP/1.1 200 OK`), `Content-Type: application/manifest+json; charset=utf-8`, `Cache-Control: no-store`.
+- `apple-touch-icon.png`, `apple-touch-icon-180x180.png`, `icons/apple-touch-icon-180x180.png`: `HTTP 200`, `Content-Type: image/png`, `Cache-Control: public, max-age=86400, immutable`.
+- `favicon.ico`: `HTTP 200`, `Content-Type: image/x-icon`, `Cache-Control: public, max-age=86400, immutable`.
+
+- **Home Screen icon shows a fallback monogram letter (e.g., `S`)**: behind reverse-proxy `auth_basic` or SSO, iOS Safari LinkPresentation and SpringBoard fetch the manifest and Apple touch icons without prompting for credentials, so an `HTTP 401`/`403` causes iOS to fall back to a generic letter icon. Once the `auth_basic off;` nginx rules are applied and confirmed with `curl -I` above:
+  1. Delete the existing **SysMon** icon from the iPhone or iPad Home Screen.
+  2. Clear Safari website data for the host (**Settings > Apps > Safari > Advanced > Website Data**, or **Settings > Safari > Advanced > Website Data** on earlier iOS versions — search for your host and delete its entry).
+  3. Reopen the HTTPS dashboard URL in Safari, authenticate, and tap **Share -> Add to Home Screen** to cache the custom icon cleanly.
 
 ### REST API endpoints (`rest-server`)
 
@@ -389,7 +496,7 @@ When started with `--serve`, the main process binds a single shared TCP/IP entry
 
 | Worker ID | Status | Role |
 | --- | --- | --- |
-| `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded responsive PWA (`/`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/*`) and runtime configuration (`/config.json`). |
+| `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded responsive PWA (`/`, `/index.html`, `/style.css`, `/app.js`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/apple-touch-icon*.png`, `/icons/*`) and runtime configuration (`/config.json`). |
 | `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, and `/api/v1/push/{config,subscribe,unsubscribe}` with CORS and live Linux procfs, monitoring, and alerting snapshots. |
 | `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (`systemctl` and `resources` modules), stores CPU/memory history in the monitoring database, maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
 | `alerting` | Implemented (`running`) | Consumes monitoring samples and service lifecycle requests (`startup`, `reload`, `shutdown`, `update`), evaluates per-key hysteresis and anti-flood rules, records recent events, and delivers Pushover and RFC 8291/8292 Web Push notifications in parallel without exposing secrets. |
