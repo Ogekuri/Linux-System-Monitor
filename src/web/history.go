@@ -11,7 +11,7 @@ import (
 	"github.com/Ogekuri/Linux-System-Monitor/src/monitoring"
 )
 
-// Default and bounded parameters for historical CPU and memory histogram queries.
+// Default and bounded parameters for historical CPU, memory, and swap histogram queries.
 // @brief Define canonical window presets and bucket bounds for /api/v1/monitoring/history.
 // @details Shared across query validation, time-bucket aggregation, and REST responses.
 // @satisfies PRJ-018 DES-140 REQ-112 REQ-113
@@ -54,9 +54,9 @@ type HistorySeriesSummary struct {
 	Samples int      `json:"samples"`
 }
 
-// HistoryBucket holds uniform chronological bucket bounds and aggregated CPU and memory statistics.
+// HistoryBucket holds uniform chronological bucket bounds and aggregated CPU, memory, and swap statistics.
 // @brief Represent one uniform time bucket in the historical histogram response.
-// @details Nil CPU or Memory fields serialize as JSON null when no samples fall within the bucket.
+// @details Nil CPU, Memory, or Swap fields serialize as JSON null when no samples fall within the bucket.
 // @satisfies DES-140 REQ-113
 type HistoryBucket struct {
 	Start     string              `json:"start"`
@@ -65,28 +65,31 @@ type HistoryBucket struct {
 	EndUnix   int64               `json:"end_unix"`
 	CPU       *HistoryMetricStats `json:"cpu"`
 	Memory    *HistoryMetricStats `json:"memory"`
+	Swap      *HistoryMetricStats `json:"swap"`
 }
 
-// HistorySummary groups CPU and memory summary statistics over the requested history range.
-// @brief Group window-level summary statistics for CPU and memory utilization series.
+// HistorySummary groups CPU, memory, and swap summary statistics over the requested history range.
+// @brief Group window-level summary statistics for CPU, memory, and swap utilization series.
 // @details Embedded in HistoryResponse for dashboard KPI cards.
 // @satisfies DES-140 REQ-113
 type HistorySummary struct {
 	CPU    HistorySeriesSummary `json:"cpu"`
 	Memory HistorySeriesSummary `json:"memory"`
+	Swap   HistorySeriesSummary `json:"swap"`
 }
 
 // HistoryRawCounts reports total raw valid samples included in the queried range per series.
-// @brief Report raw sample totals for cpu.usage_percent and memory.used_percent in [from, to].
+// @brief Report raw sample totals for cpu.usage_percent, memory.used_percent, and swap.used_percent in [from, to].
 // @details Embedded in HistoryResponse to detect empty data states cleanly.
 // @satisfies DES-140 REQ-113
 type HistoryRawCounts struct {
 	CPU    int `json:"cpu"`
 	Memory int `json:"memory"`
+	Swap   int `json:"swap"`
 }
 
 // HistoryResponse is the canonical JSON payload returned by GET /api/v1/monitoring/history.
-// @brief Carry aggregated CPU and memory histogram buckets, window bounds, and summary KPIs.
+// @brief Carry aggregated CPU, memory, and swap histogram buckets, window bounds, and summary KPIs.
 // @details Contains strictly non-secret monitoring telemetry with UTC timestamps and Unix epoch bounds.
 // @satisfies PRJ-018 CTN-014 CTN-020 DES-140 REQ-112 REQ-113
 type HistoryResponse struct {
@@ -193,7 +196,8 @@ func handleMonitoringHistory(provider StatusProvider) http.HandlerFunc {
 
 		cpuPoints := provider.MonitoringHistory(monitoring.SeriesCPUUsagePercent, query.from, query.to)
 		memPoints := provider.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, query.from, query.to)
-		resp := BuildHistoryResponse(now, query.from, query.to, query.window, query.buckets, cpuPoints, memPoints)
+		swapPoints := provider.MonitoringHistory(monitoring.SeriesSwapUsedPercent, query.from, query.to)
+		resp := BuildHistoryResponse(now, query.from, query.to, query.window, query.buckets, cpuPoints, memPoints, swapPoints)
 		writeJSON(w, http.StatusOK, resp)
 	}
 }
@@ -295,8 +299,8 @@ func parseHistoryTimestamp(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("expected unix epoch seconds or RFC3339 timestamp, got %q", raw)
 }
 
-// BuildHistoryResponse aggregates raw CPU and memory metric points into uniform chronological time buckets.
-// @brief Aggregate historical CPU and memory samples over [from, to] into uniform buckets and summary KPIs.
+// BuildHistoryResponse aggregates raw CPU, memory, and swap metric points into uniform chronological time buckets.
+// @brief Aggregate historical CPU, memory, and swap samples over [from, to] into uniform buckets and summary KPIs.
 // @details Computes bucketWidthSec = max(1, ceil((to-from)/requestedBuckets)), ignores out-of-range or non-finite samples, leaves empty bucket metrics nil (JSON null), and rounds statistics to two decimal places. Complexity: O(N + B). Side effects: none.
 // @param now Current response timestamp in UTC.
 // @param from Inclusive lower time bound.
@@ -305,13 +309,14 @@ func parseHistoryTimestamp(raw string) (time.Time, error) {
 // @param requestedBuckets Requested bucket count clamped to [MinHistoryBuckets, MaxHistoryBuckets].
 // @param cpuPoints Raw cpu.usage_percent points from MonitoringHistory.
 // @param memPoints Raw memory.used_percent points from MonitoringHistory.
+// @param swapPoints Raw swap.used_percent points from MonitoringHistory.
 // @return Structured HistoryResponse ready for JSON serialization.
 // @satisfies PRJ-018 CTN-014 DES-140 REQ-113
 func BuildHistoryResponse(
 	now, from, to time.Time,
 	windowLabel string,
 	requestedBuckets int,
-	cpuPoints, memPoints []monitoring.MetricPoint,
+	cpuPoints, memPoints, swapPoints []monitoring.MetricPoint,
 ) HistoryResponse {
 	if requestedBuckets < MinHistoryBuckets {
 		requestedBuckets = MinHistoryBuckets
@@ -341,8 +346,10 @@ func BuildHistoryResponse(
 
 	cpuAccs := make([]metricAccumulator, bucketCount)
 	memAccs := make([]metricAccumulator, bucketCount)
+	swapAccs := make([]metricAccumulator, bucketCount)
 	var cpuSummary seriesSummaryAccumulator
 	var memSummary seriesSummaryAccumulator
+	var swapSummary seriesSummaryAccumulator
 
 	for _, pt := range cpuPoints {
 		if pt.Timestamp < fromUnix || pt.Timestamp > toUnix || math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
@@ -368,6 +375,18 @@ func BuildHistoryResponse(
 		memSummary.add(pt.Timestamp, pt.Value)
 	}
 
+	for _, pt := range swapPoints {
+		if pt.Timestamp < fromUnix || pt.Timestamp > toUnix || math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
+			continue
+		}
+		idx := int((pt.Timestamp - fromUnix) / bucketWidthSec)
+		if idx >= bucketCount {
+			idx = bucketCount - 1
+		}
+		swapAccs[idx].add(pt.Value)
+		swapSummary.add(pt.Timestamp, pt.Value)
+	}
+
 	buckets := make([]HistoryBucket, bucketCount)
 	for i := 0; i < bucketCount; i++ {
 		startUnix := fromUnix + int64(i)*bucketWidthSec
@@ -382,6 +401,7 @@ func BuildHistoryResponse(
 			EndUnix:   endUnix,
 			CPU:       cpuAccs[i].stats(),
 			Memory:    memAccs[i].stats(),
+			Swap:      swapAccs[i].stats(),
 		}
 	}
 
@@ -397,10 +417,12 @@ func BuildHistoryResponse(
 		Summary: HistorySummary{
 			CPU:    cpuSummary.finish(),
 			Memory: memSummary.finish(),
+			Swap:   swapSummary.finish(),
 		},
 		RawCounts: HistoryRawCounts{
 			CPU:    cpuSummary.acc.count,
 			Memory: memSummary.acc.count,
+			Swap:   swapSummary.acc.count,
 		},
 	}
 }

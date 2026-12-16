@@ -98,6 +98,14 @@
           <div class="hero-value" id="hero-mem-val">--%</div>
           <div class="hero-sub" id="hero-mem-meta">-- / --</div>
         </article>
+        <article class="hero-card hero-card-swap">
+          <div class="hero-card-head">
+            <span class="hero-label">Swap</span>
+            <span class="hero-chip" id="hero-swap-status">--</span>
+          </div>
+          <div class="hero-value" id="hero-swap-val">--%</div>
+          <div class="hero-sub" id="hero-swap-meta">-- / --</div>
+        </article>
         <article class="hero-card hero-card-health">
           <div class="hero-card-head">
             <span class="hero-label">System Health</span>
@@ -192,7 +200,7 @@
       <section class="card" id="history-card" aria-labelledby="history-title">
         <div class="history-header">
           <div class="history-title-group">
-            <h2 id="history-title">CPU &amp; Memory History</h2>
+            <h2 id="history-title">CPU, Memory &amp; Swap History</h2>
             <span id="history-range-label" class="history-range-label">Last 1h</span>
           </div>
           <div class="history-controls">
@@ -219,6 +227,7 @@
           <div class="history-legend" aria-label="Chart legend">
             <span class="legend-item"><span class="legend-swatch legend-cpu" aria-hidden="true"></span>CPU %</span>
             <span class="legend-item"><span class="legend-swatch legend-mem" aria-hidden="true"></span>Memory %</span>
+            <span class="legend-item"><span class="legend-swatch legend-swap" aria-hidden="true"></span>Swap %</span>
           </div>
           <span id="history-zoom-hint" class="history-hint muted">Hover/tap to inspect &middot; Drag, pinch, or scroll to zoom &middot; Double-click to reset</span>
         </div>
@@ -226,14 +235,15 @@
         <dl class="kv-grid history-kpis">
           <div><dt>CPU Avg / Max</dt><dd id="history-cpu-kpi">--</dd></div>
           <div><dt>Memory Avg / Max</dt><dd id="history-mem-kpi">--</dd></div>
-          <div><dt>Samples (CPU / Mem)</dt><dd id="history-samples-kpi">0 / 0</dd></div>
+          <div><dt>Swap Avg / Max</dt><dd id="history-swap-kpi">--</dd></div>
+          <div><dt>Samples (CPU / Mem / Swap)</dt><dd id="history-samples-kpi">0 / 0 / 0</dd></div>
           <div><dt>Bucket Width</dt><dd id="history-bucket-kpi">--</dd></div>
         </dl>
 
         <div id="history-chart-stage" class="history-chart-stage">
-          <svg id="history-chart" class="history-svg" viewBox="0 0 800 280" role="img" aria-label="CPU and memory usage history histogram"></svg>
+          <svg id="history-chart" class="history-svg" viewBox="0 0 800 280" role="img" aria-label="CPU, memory, and swap usage history histogram"></svg>
           <div id="history-brush-preview" class="history-brush-preview hidden" aria-live="polite"></div>
-          <div id="history-empty" class="history-empty hidden">No historical CPU or memory samples recorded in this range yet.</div>
+          <div id="history-empty" class="history-empty hidden">No historical CPU, memory, or swap samples recorded in this range yet.</div>
           <div id="history-tooltip" class="history-tooltip hidden" role="status" aria-live="polite"></div>
         </div>
         <div id="history-status" class="history-status muted"></div>

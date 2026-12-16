@@ -827,6 +827,14 @@ func TestRESTMonitoringHistoryEndpoint(t *testing.T) {
 				{Timestamp: base.Add(12 * time.Minute).Unix(), Value: 60.0},
 				{Timestamp: base.Add(58 * time.Minute).Unix(), Value: 75.25},
 			},
+			monitoring.SeriesSwapUsedPercent: {
+				{Timestamp: base.Add(3 * time.Minute).Unix(), Value: 10.0},
+				{Timestamp: base.Add(13 * time.Minute).Unix(), Value: 20.0},
+				// Bucket 1 (15m..30m) intentionally empty for Swap
+				{Timestamp: base.Add(36 * time.Minute).Unix(), Value: 0.0}, // explicit 0% swap distinct from null
+				{Timestamp: base.Add(56 * time.Minute).Unix(), Value: 33.336},
+				{Timestamp: base.Add(4 * time.Minute).Unix(), Value: math.NaN()},
+			},
 		},
 	}
 	restHandler := web.NewRESTHandler(prov)
@@ -908,20 +916,29 @@ func TestRESTMonitoringHistoryEndpoint(t *testing.T) {
 	if aggResp.Buckets[0].Memory == nil || aggResp.Buckets[0].Memory.Avg != 50 || aggResp.Buckets[0].Memory.Count != 2 {
 		t.Fatalf("unexpected bucket 0 Memory stats: %+v", aggResp.Buckets[0].Memory)
 	}
-	// Bucket 1: empty => both CPU and Memory MUST be nil (JSON null).
-	if aggResp.Buckets[1].CPU != nil || aggResp.Buckets[1].Memory != nil {
-		t.Fatalf("expected nil CPU/Memory on empty bucket 1, got cpu=%+v mem=%+v", aggResp.Buckets[1].CPU, aggResp.Buckets[1].Memory)
+	if aggResp.Buckets[0].Swap == nil || aggResp.Buckets[0].Swap.Avg != 15 || aggResp.Buckets[0].Swap.Min != 10 || aggResp.Buckets[0].Swap.Max != 20 || aggResp.Buckets[0].Swap.Count != 2 {
+		t.Fatalf("unexpected bucket 0 Swap stats: %+v", aggResp.Buckets[0].Swap)
 	}
-	contains(t, aggRec.Body.String(), `"cpu":null,"memory":null`)
-	// Bucket 2: CPU has explicit 0.0% sample => non-nil with avg=0, count=1.
+	// Bucket 1: empty => CPU, Memory, and Swap MUST all be nil (JSON null).
+	if aggResp.Buckets[1].CPU != nil || aggResp.Buckets[1].Memory != nil || aggResp.Buckets[1].Swap != nil {
+		t.Fatalf("expected nil CPU/Memory/Swap on empty bucket 1, got cpu=%+v mem=%+v swap=%+v", aggResp.Buckets[1].CPU, aggResp.Buckets[1].Memory, aggResp.Buckets[1].Swap)
+	}
+	contains(t, aggRec.Body.String(), `"cpu":null,"memory":null,"swap":null`)
+	// Bucket 2: CPU and Swap have explicit 0.0% samples => non-nil with avg=0, count=1.
 	if aggResp.Buckets[2].CPU == nil || aggResp.Buckets[2].CPU.Avg != 0 || aggResp.Buckets[2].CPU.Count != 1 {
 		t.Fatalf("expected explicit 0%% CPU bucket 2, got %+v", aggResp.Buckets[2].CPU)
 	}
-	// Bucket 3: CPU {80.555, 50.0} (including boundary timestamp == toUnix) => avg=65.28, min=50, max=80.56, count=2.
+	if aggResp.Buckets[2].Swap == nil || aggResp.Buckets[2].Swap.Avg != 0 || aggResp.Buckets[2].Swap.Count != 1 {
+		t.Fatalf("expected explicit 0%% Swap bucket 2, got %+v", aggResp.Buckets[2].Swap)
+	}
+	// Bucket 3: CPU {80.555, 50.0} (including boundary timestamp == toUnix) => avg=65.28, min=50, max=80.56, count=2; Swap {33.336} => avg=33.34.
 	if aggResp.Buckets[3].CPU == nil || aggResp.Buckets[3].CPU.Avg != 65.28 || aggResp.Buckets[3].CPU.Min != 50 || aggResp.Buckets[3].CPU.Max != 80.56 || aggResp.Buckets[3].CPU.Count != 2 {
 		t.Fatalf("unexpected bucket 3 CPU stats: %+v", aggResp.Buckets[3].CPU)
 	}
-	if aggResp.RawCounts.CPU != 6 || aggResp.RawCounts.Memory != 3 {
+	if aggResp.Buckets[3].Swap == nil || aggResp.Buckets[3].Swap.Avg != 33.34 || aggResp.Buckets[3].Swap.Count != 1 {
+		t.Fatalf("unexpected bucket 3 Swap stats: %+v", aggResp.Buckets[3].Swap)
+	}
+	if aggResp.RawCounts.CPU != 6 || aggResp.RawCounts.Memory != 3 || aggResp.RawCounts.Swap != 4 {
 		t.Fatalf("unexpected raw counts (NaN must be excluded): %+v", aggResp.RawCounts)
 	}
 	if aggResp.Summary.CPU.Samples != 6 || aggResp.Summary.CPU.Latest == nil || *aggResp.Summary.CPU.Latest != 50.0 || *aggResp.Summary.CPU.Min != 0 || *aggResp.Summary.CPU.Max != 80.56 {
@@ -929,6 +946,36 @@ func TestRESTMonitoringHistoryEndpoint(t *testing.T) {
 	}
 	if aggResp.Summary.Memory.Samples != 3 || aggResp.Summary.Memory.Latest == nil || *aggResp.Summary.Memory.Latest != 75.25 {
 		t.Fatalf("unexpected Memory summary: %+v", aggResp.Summary.Memory)
+	}
+	if aggResp.Summary.Swap.Samples != 4 || aggResp.Summary.Swap.Latest == nil || *aggResp.Summary.Swap.Latest != 33.34 || *aggResp.Summary.Swap.Min != 0 || *aggResp.Summary.Swap.Max != 33.34 {
+		t.Fatalf("unexpected Swap summary: %+v", aggResp.Summary.Swap)
+	}
+
+	// 3b) Legacy database without swap.used_percent degrades gracefully with null swap buckets and zero swap count.
+	legacyHandler := web.NewRESTHandler(fakeProvider{
+		origin: "http://127.0.0.1:8080",
+		now:    now,
+		history: map[string][]monitoring.MetricPoint{
+			monitoring.SeriesCPUUsagePercent:   {{Timestamp: base.Add(10 * time.Minute).Unix(), Value: 25.0}},
+			monitoring.SeriesMemoryUsedPercent: {{Timestamp: base.Add(10 * time.Minute).Unix(), Value: 50.0}},
+		},
+	})
+	legacyRec := httptest.NewRecorder()
+	legacyHandler.ServeHTTP(legacyRec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/history?window=1h&buckets=4", nil))
+	if legacyRec.Code != http.StatusOK {
+		t.Fatalf("legacy history returned %d: %s", legacyRec.Code, legacyRec.Body.String())
+	}
+	var legacyResp web.HistoryResponse
+	if err := json.Unmarshal(legacyRec.Body.Bytes(), &legacyResp); err != nil {
+		t.Fatal(err)
+	}
+	if legacyResp.RawCounts.CPU != 1 || legacyResp.RawCounts.Memory != 1 || legacyResp.RawCounts.Swap != 0 || legacyResp.Summary.Swap.Avg != nil {
+		t.Fatalf("unexpected legacy swap handling: %+v", legacyResp)
+	}
+	for i, b := range legacyResp.Buckets {
+		if b.Swap != nil {
+			t.Fatalf("expected nil swap in legacy bucket %d, got %+v", i, b.Swap)
+		}
 	}
 
 	// 4) Custom from/to via Unix seconds and RFC3339 timestamps.
@@ -972,7 +1019,8 @@ func TestRESTMonitoringHistoryEndpoint(t *testing.T) {
 	if err := json.Unmarshal(emptyRec.Body.Bytes(), &emptyResp); err != nil {
 		t.Fatal(err)
 	}
-	if emptyResp.RawCounts.CPU != 0 || emptyResp.RawCounts.Memory != 0 || emptyResp.Summary.CPU.Avg != nil || emptyResp.Summary.Memory.Avg != nil {
+	if emptyResp.RawCounts.CPU != 0 || emptyResp.RawCounts.Memory != 0 || emptyResp.RawCounts.Swap != 0 ||
+		emptyResp.Summary.CPU.Avg != nil || emptyResp.Summary.Memory.Avg != nil || emptyResp.Summary.Swap.Avg != nil {
 		t.Fatalf("expected nil summary stats on empty history, got %+v", emptyResp)
 	}
 

@@ -37,6 +37,7 @@
 
   --chart-cpu: #1d5d86;
   --chart-mem: #15803d;
+  --chart-swap: #c26a0a;
   --chart-grid: rgba(3, 20, 42, 0.13);
   --chart-selection: rgba(29, 93, 134, 0.24);
   --chart-hover: rgba(29, 93, 134, 0.1);
@@ -78,6 +79,7 @@
 
     --chart-cpu: #7cc4fa;
     --chart-mem: #4ade80;
+    --chart-swap: #f59e0b;
     --chart-grid: rgba(198, 216, 228, 0.16);
     --chart-selection: rgba(124, 196, 250, 0.28);
     --chart-hover: rgba(124, 196, 250, 0.14);
@@ -119,6 +121,7 @@
 
   --chart-cpu: #7cc4fa;
   --chart-mem: #4ade80;
+  --chart-swap: #f59e0b;
   --chart-grid: rgba(198, 216, 228, 0.16);
   --chart-selection: rgba(124, 196, 250, 0.28);
   --chart-hover: rgba(124, 196, 250, 0.14);
@@ -354,7 +357,7 @@ body {
 /* Live Hero Telemetry Overview */
 .hero-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.9rem;
 }
 
@@ -381,6 +384,10 @@ body {
 
 .hero-card-mem::before {
   background: var(--chart-mem);
+}
+
+.hero-card-swap::before {
+  background: var(--chart-swap);
 }
 
 .hero-card-health::before {
@@ -704,7 +711,7 @@ thead th {
   overflow-wrap: anywhere;
 }
 
-/* Historical CPU & Memory Histogram */
+/* Historical CPU, Memory & Swap Histogram */
 .history-header {
   display: flex;
   flex-wrap: wrap;
@@ -830,6 +837,10 @@ thead th {
   background: var(--chart-mem);
 }
 
+.legend-swap {
+  background: var(--chart-swap);
+}
+
 .history-hint {
   font-size: 0.73rem;
 }
@@ -891,6 +902,11 @@ thead th {
 .history-bar-mem {
   fill: var(--chart-mem);
   opacity: 0.88;
+}
+
+.history-bar-swap {
+  fill: var(--chart-swap);
+  opacity: 0.9;
 }
 
 .history-crosshair {

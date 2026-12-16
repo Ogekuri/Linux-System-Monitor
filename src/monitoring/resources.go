@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Canonical module, sample, and time-series identifiers for the CPU and memory monitoring module.
+// Canonical module, sample, and time-series identifiers for the CPU, memory, and swap monitoring module.
 // @brief Define canonical identifiers for the pluggable resources monitoring module and stored time series.
 // @details Used by ResourcesModule, monitoring snapshots, and historical range queries.
 // @satisfies PRJ-017 DES-137 REQ-108 REQ-109
@@ -16,6 +16,7 @@ const (
 	ResourcesSampleKey      = "resources:system"
 	SeriesCPUUsagePercent   = "cpu.usage_percent"
 	SeriesMemoryUsedPercent = "memory.used_percent"
+	SeriesSwapUsedPercent   = "swap.used_percent"
 )
 
 // MetricPoint represents one timestamped numeric monitoring sample.
@@ -36,8 +37,8 @@ type HistoryStore interface {
 	Query(series string, from, to time.Time) []MetricPoint
 }
 
-// ResourceReading holds one point-in-time aggregate CPU and RAM utilization reading.
-// @brief Carry sampled host CPU and memory percentages and byte totals.
+// ResourceReading holds one point-in-time aggregate CPU, RAM, and swap utilization reading.
+// @brief Carry sampled host CPU, memory, and swap percentages and byte totals.
 // @details Produced by an injected ResourceSampler backed by a dedicated sysinfo.Collector in production.
 // @satisfies DES-137 REQ-108
 type ResourceReading struct {
@@ -48,10 +49,13 @@ type ResourceReading struct {
 	MemoryUsedPercent float64
 	MemoryUsedBytes   uint64
 	MemoryTotalBytes  uint64
+	SwapUsedPercent   float64
+	SwapUsedBytes     uint64
+	SwapTotalBytes    uint64
 }
 
-// ResourceSampler abstracts host CPU and memory sampling for deterministic tests and architecture isolation.
-// @brief Sample current CPU and memory utilization bounded by ctx.
+// ResourceSampler abstracts host CPU, memory, and swap sampling for deterministic tests and architecture isolation.
+// @brief Sample current CPU, memory, and swap utilization bounded by ctx.
 // @details Production supervisor wiring injects a dedicated sysinfo.Collector isolated from REST polling.
 // @satisfies DES-137 DES-139 REQ-108
 type ResourceSampler func(ctx context.Context) (ResourceReading, error)
@@ -66,9 +70,9 @@ type ResourcesModuleOptions struct {
 	Now     func() time.Time
 }
 
-// ResourcesModule probes host CPU and memory utilization on an independent cadence and records historical time series.
-// @brief Implement the pluggable CPU and memory load monitoring module.
-// @details Implements Module and ScheduledModule using Go stdlib only; clamps percentages to [0, 100] with two-decimal precision, stores both series atomically under one UTC timestamp, and suppresses alerting dispatch.
+// ResourcesModule probes host CPU, memory, and swap utilization on an independent cadence and records historical time series.
+// @brief Implement the pluggable CPU, memory, and swap monitoring module.
+// @details Implements Module and ScheduledModule using Go stdlib only; clamps percentages to [0, 100] with two-decimal precision, stores all three series atomically under one UTC timestamp, and suppresses alerting dispatch.
 // @satisfies PRJ-017 CTN-018 CTN-019 DES-137 DES-138 REQ-107 REQ-108 REQ-109 REQ-110 REQ-111
 type ResourcesModule struct {
 	sampler ResourceSampler
@@ -77,7 +81,7 @@ type ResourcesModule struct {
 }
 
 // NewResourcesModule constructs a ResourcesModule from the provided options.
-// @brief Create a pluggable CPU and memory monitoring module instance.
+// @brief Create a pluggable CPU, memory, and swap monitoring module instance.
 // @details Defaults Now to time.Now().UTC() when unset. Complexity: O(1). Side effects: none.
 // @param opts ResourcesModuleOptions carrying Sampler, History store, and optional Now clock.
 // @return Initialized ResourcesModule pointer.
@@ -126,11 +130,11 @@ func (m *ResourcesModule) Interval(cfg Config) time.Duration {
 	return defaultResourcesInterval
 }
 
-// Probe samples host CPU and memory percentages, persists both series atomically, and returns a telemetry-only Sample.
-// @brief Execute one CPU and memory load probe cycle and persist valid measurements.
-// @details Honors ctx cancellation, rejects NaN/Inf values, clamps percentages to [0, 100] rounded to two decimals, writes cpu.usage_percent and memory.used_percent via HistoryStore.RecordBatch under one UTC timestamp, and sets SkipAlerting=true. On failure, records an error Sample without writing invalid metrics.
+// Probe samples host CPU, memory, and swap percentages, persists all three series atomically, and returns a telemetry-only Sample.
+// @brief Execute one CPU, memory, and swap probe cycle and persist valid measurements.
+// @details Honors ctx cancellation, rejects NaN/Inf values, clamps percentages to [0, 100] rounded to two decimals, writes cpu.usage_percent, memory.used_percent, and swap.used_percent via HistoryStore.RecordBatch under one UTC timestamp, and sets SkipAlerting=true. On failure, records an error Sample without writing invalid metrics.
 // @param ctx Bounded probe context.
-// @return Telemetry Sample carrying latest CPU/memory metrics or a sanitized probe error.
+// @return Telemetry Sample carrying latest CPU/memory/swap metrics or a sanitized probe error.
 // @satisfies PRJ-017 DES-137 DES-139 REQ-108 REQ-109 REQ-110 REQ-111
 func (m *ResourcesModule) Probe(ctx context.Context) Sample {
 	start := m.now().UTC()
@@ -184,7 +188,8 @@ func (m *ResourcesModule) Probe(ctx context.Context) Sample {
 	}
 
 	if math.IsNaN(reading.CPUUsagePercent) || math.IsInf(reading.CPUUsagePercent, 0) ||
-		math.IsNaN(reading.MemoryUsedPercent) || math.IsInf(reading.MemoryUsedPercent, 0) {
+		math.IsNaN(reading.MemoryUsedPercent) || math.IsInf(reading.MemoryUsedPercent, 0) ||
+		math.IsNaN(reading.SwapUsedPercent) || math.IsInf(reading.SwapUsedPercent, 0) {
 		return Sample{
 			Module:       ResourcesModuleName,
 			Key:          ResourcesSampleKey,
@@ -200,9 +205,11 @@ func (m *ResourcesModule) Probe(ctx context.Context) Sample {
 
 	cpuPct := clampPercent2(reading.CPUUsagePercent)
 	memPct := clampPercent2(reading.MemoryUsedPercent)
+	swapPct := clampPercent2(reading.SwapUsedPercent)
 	metrics := map[string]float64{
 		SeriesCPUUsagePercent:   cpuPct,
 		SeriesMemoryUsedPercent: memPct,
+		SeriesSwapUsedPercent:   swapPct,
 	}
 	if m.history != nil {
 		m.history.RecordBatch(ts, metrics)
@@ -213,7 +220,7 @@ func (m *ResourcesModule) Probe(ctx context.Context) Sample {
 		Key:          ResourcesSampleKey,
 		Healthy:      true,
 		State:        StateRunning,
-		Detail:       fmt.Sprintf("cpu: %.2f%%, memory: %.2f%%", cpuPct, memPct),
+		Detail:       fmt.Sprintf("cpu: %.2f%%, memory: %.2f%%, swap: %.2f%%", cpuPct, memPct, swapPct),
 		Metrics:      metrics,
 		SkipAlerting: true,
 		CheckedAt:    ts.Format(time.RFC3339),

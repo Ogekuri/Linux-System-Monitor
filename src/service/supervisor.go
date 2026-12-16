@@ -150,6 +150,9 @@ func newProcResourceSampler(procRoot string) monitoring.ResourceSampler {
 			MemoryUsedPercent: m.Memory.UsedPercent,
 			MemoryUsedBytes:   m.Memory.UsedBytes,
 			MemoryTotalBytes:  m.Memory.TotalBytes,
+			SwapUsedPercent:   m.Memory.SwapUsedPercent,
+			SwapUsedBytes:     m.Memory.SwapUsedBytes,
+			SwapTotalBytes:    m.Memory.SwapTotalBytes,
 		}, nil
 	}
 }
@@ -622,7 +625,7 @@ func (s *Supervisor) AutoUpdater() *updater.Updater {
 // MonitoringHistory implements web.StatusProvider returning historical time-series samples recorded by monitoring modules.
 // @brief Provide thread-safe range-query access to historical monitoring metrics.
 // @details Delegates to monitoring.Runner.History backed by storage.Store; returns an empty non-nil slice when unavailable.
-// @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent).
+// @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent, swap.used_percent).
 // @param from Inclusive lower time bound (zero leaves lower bound open).
 // @param to Inclusive upper time bound (zero leaves upper bound open).
 // @return Cloned slice of monitoring.MetricPoint values.

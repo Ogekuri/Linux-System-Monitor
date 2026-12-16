@@ -358,6 +358,7 @@ func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
 				return monitoring.ResourceReading{
 					CPUUsagePercent:   42.346,
 					MemoryUsedPercent: 67.894,
+					SwapUsedPercent:   12.345,
 				}, nil
 			},
 			History: hist,
@@ -383,12 +384,15 @@ func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
 		if !sample.SkipAlerting {
 			t.Fatal("expected SkipAlerting=true for telemetry-only resources sample")
 		}
-		equal(t, sample.Detail, "cpu: 42.35%, memory: 67.89%")
+		equal(t, sample.Detail, "cpu: 42.35%, memory: 67.89%, swap: 12.35%")
 		if sample.Metrics[monitoring.SeriesCPUUsagePercent] != 42.35 {
 			t.Fatalf("cpu metric=%v, want 42.35", sample.Metrics[monitoring.SeriesCPUUsagePercent])
 		}
 		if sample.Metrics[monitoring.SeriesMemoryUsedPercent] != 67.89 {
 			t.Fatalf("memory metric=%v, want 67.89", sample.Metrics[monitoring.SeriesMemoryUsedPercent])
+		}
+		if sample.Metrics[monitoring.SeriesSwapUsedPercent] != 12.35 {
+			t.Fatalf("swap metric=%v, want 12.35", sample.Metrics[monitoring.SeriesSwapUsedPercent])
 		}
 
 		if hist.BatchCount() != 1 {
@@ -396,14 +400,15 @@ func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
 		}
 		cpuPts := hist.Query(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
 		memPts := hist.Query(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
-		if len(cpuPts) != 1 || len(memPts) != 1 {
-			t.Fatalf("expected 1 point per series, got cpu=%v mem=%v", cpuPts, memPts)
+		swapPts := hist.Query(monitoring.SeriesSwapUsedPercent, time.Time{}, time.Time{})
+		if len(cpuPts) != 1 || len(memPts) != 1 || len(swapPts) != 1 {
+			t.Fatalf("expected 1 point per series, got cpu=%v mem=%v swap=%v", cpuPts, memPts, swapPts)
 		}
-		if cpuPts[0].Timestamp != fixedNow.Unix() || memPts[0].Timestamp != fixedNow.Unix() {
-			t.Fatalf("expected shared UTC timestamp %d, got cpu=%d mem=%d", fixedNow.Unix(), cpuPts[0].Timestamp, memPts[0].Timestamp)
+		if cpuPts[0].Timestamp != fixedNow.Unix() || memPts[0].Timestamp != fixedNow.Unix() || swapPts[0].Timestamp != fixedNow.Unix() {
+			t.Fatalf("expected shared UTC timestamp %d, got cpu=%d mem=%d swap=%d", fixedNow.Unix(), cpuPts[0].Timestamp, memPts[0].Timestamp, swapPts[0].Timestamp)
 		}
-		if cpuPts[0].Value != 42.35 || memPts[0].Value != 67.89 {
-			t.Fatalf("unexpected stored values cpu=%v mem=%v", cpuPts[0].Value, memPts[0].Value)
+		if cpuPts[0].Value != 42.35 || memPts[0].Value != 67.89 || swapPts[0].Value != 12.35 {
+			t.Fatalf("unexpected stored values cpu=%v mem=%v swap=%v", cpuPts[0].Value, memPts[0].Value, swapPts[0].Value)
 		}
 	})
 
@@ -414,6 +419,7 @@ func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
 				return monitoring.ResourceReading{
 					CPUUsagePercent:   -12.5,
 					MemoryUsedPercent: 145.678,
+					SwapUsedPercent:   188.999,
 				}, nil
 			},
 			History: hist,
@@ -424,11 +430,30 @@ func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
 		if !sample.Healthy {
 			t.Fatalf("expected healthy sample after clamping, got error %q", sample.Error)
 		}
-		if sample.Metrics[monitoring.SeriesCPUUsagePercent] != 0 || sample.Metrics[monitoring.SeriesMemoryUsedPercent] != 100 {
-			t.Fatalf("expected clamped 0 and 100, got %+v", sample.Metrics)
+		if sample.Metrics[monitoring.SeriesCPUUsagePercent] != 0 ||
+			sample.Metrics[monitoring.SeriesMemoryUsedPercent] != 100 ||
+			sample.Metrics[monitoring.SeriesSwapUsedPercent] != 100 {
+			t.Fatalf("expected clamped 0, 100, and 100, got %+v", sample.Metrics)
 		}
 		if hist.BatchCount() != 1 {
 			t.Fatalf("expected 1 batch stored, got %d", hist.BatchCount())
+		}
+
+		// Negative swap clamps to 0.0%.
+		negMod := monitoring.NewResourcesModule(monitoring.ResourcesModuleOptions{
+			Sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+				return monitoring.ResourceReading{
+					CPUUsagePercent:   5.0,
+					MemoryUsedPercent: 10.0,
+					SwapUsedPercent:   -3.25,
+				}, nil
+			},
+			History: hist,
+			Now:     func() time.Time { return fixedNow.Add(time.Second) },
+		})
+		negSample := negMod.Probe(context.Background())
+		if !negSample.Healthy || negSample.Metrics[monitoring.SeriesSwapUsedPercent] != 0 {
+			t.Fatalf("expected negative swap clamped to 0, got %+v", negSample)
 		}
 	})
 
@@ -470,6 +495,20 @@ func TestResourcesModuleProbeClampingBatchAndErrors(t *testing.T) {
 				name: "Inf memory",
 				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
 					return monitoring.ResourceReading{CPUUsagePercent: 20, MemoryUsedPercent: math.Inf(1)}, nil
+				},
+				wantErr: "non-finite",
+			},
+			{
+				name: "NaN swap",
+				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+					return monitoring.ResourceReading{CPUUsagePercent: 20, MemoryUsedPercent: 30, SwapUsedPercent: math.NaN()}, nil
+				},
+				wantErr: "non-finite",
+			},
+			{
+				name: "Inf swap",
+				sampler: func(ctx context.Context) (monitoring.ResourceReading, error) {
+					return monitoring.ResourceReading{CPUUsagePercent: 20, MemoryUsedPercent: 30, SwapUsedPercent: math.Inf(-1)}, nil
 				},
 				wantErr: "non-finite",
 			},
@@ -539,6 +578,7 @@ func TestMonitoringRunnerAlertingSuppressionAndIndependentScheduling(t *testing.
 			return monitoring.ResourceReading{
 				CPUUsagePercent:   float64(10 + n),
 				MemoryUsedPercent: float64(50 + n),
+				SwapUsedPercent:   float64(5 + n),
 			}, nil
 		},
 		History: hist,
@@ -622,6 +662,9 @@ func TestMonitoringRunnerAlertingSuppressionAndIndependentScheduling(t *testing.
 			if _, ok := m.LastSample.Metrics[monitoring.SeriesMemoryUsedPercent]; !ok {
 				t.Fatalf("missing memory metric in snapshot: %+v", m.LastSample.Metrics)
 			}
+			if _, ok := m.LastSample.Metrics[monitoring.SeriesSwapUsedPercent]; !ok {
+				t.Fatalf("missing swap metric in snapshot: %+v", m.LastSample.Metrics)
+			}
 		}
 	}
 	if !foundRes {
@@ -629,6 +672,9 @@ func TestMonitoringRunnerAlertingSuppressionAndIndependentScheduling(t *testing.
 	}
 	if cpuHist := runner.History(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{}); len(cpuHist) < 4 {
 		t.Fatalf("expected >=4 cpu history points, got %d", len(cpuHist))
+	}
+	if swapHist := runner.History(monitoring.SeriesSwapUsedPercent, time.Time{}, time.Time{}); len(swapHist) < 4 {
+		t.Fatalf("expected >=4 swap history points, got %d", len(swapHist))
 	}
 
 	// Live UpdateConfig disables resources module and stops further ticks.

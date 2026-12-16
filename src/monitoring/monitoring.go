@@ -291,7 +291,7 @@ func NewRunner(opts RunnerOptions) *Runner {
 // History queries historical time-series samples recorded in the monitoring database.
 // @brief Provide thread-safe historical range-query access through the monitoring runner.
 // @details Returns an empty non-nil slice when no HistoryStore is configured. Complexity: O(log N + K) delegated to HistoryStore.Query.
-// @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent).
+// @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent, swap.used_percent).
 // @param from Inclusive lower time bound (zero leaves lower bound open).
 // @param to Inclusive upper time bound (zero leaves upper bound open).
 // @return Cloned slice of matching MetricPoint entries.

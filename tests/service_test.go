@@ -1390,27 +1390,29 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait for resources module to capture the differential 80% CPU / 50% RAM sample.
+	// Wait for resources module to capture the differential 80% CPU / 50% RAM / 20% Swap sample.
 	waitUntil(t, 2*time.Second, func() bool {
 		cpuPts := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
 		memPts := s.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+		swapPts := s.MonitoringHistory(monitoring.SeriesSwapUsedPercent, time.Time{}, time.Time{})
 		for i := range cpuPts {
-			if i < len(memPts) && cpuPts[i].Value == 80 && memPts[i].Value == 50 {
+			if i < len(memPts) && i < len(swapPts) && cpuPts[i].Value == 80 && memPts[i].Value == 50 && swapPts[i].Value == 20 {
 				return true
 			}
 		}
 		return false
-	}, "differential 80% CPU and 50% memory sample captured independently of REST polling")
+	}, "differential 80% CPU, 50% memory, and 20% swap sample captured independently of REST polling")
 
-	// Verify MonitoringHistory range query and shared timestamps across both series.
+	// Verify MonitoringHistory range query and shared timestamps across all three series.
 	allCPU := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
 	allMEM := s.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
-	if len(allCPU) < 2 || len(allCPU) != len(allMEM) {
-		t.Fatalf("expected matching >=2 points in cpu and memory series, got cpu=%d mem=%d", len(allCPU), len(allMEM))
+	allSwap := s.MonitoringHistory(monitoring.SeriesSwapUsedPercent, time.Time{}, time.Time{})
+	if len(allCPU) < 2 || len(allCPU) != len(allMEM) || len(allCPU) != len(allSwap) {
+		t.Fatalf("expected matching >=2 points in cpu, memory, and swap series, got cpu=%d mem=%d swap=%d", len(allCPU), len(allMEM), len(allSwap))
 	}
 	for i := range allCPU {
-		if allCPU[i].Timestamp != allMEM[i].Timestamp {
-			t.Fatalf("timestamp mismatch at index %d: cpu=%d mem=%d", i, allCPU[i].Timestamp, allMEM[i].Timestamp)
+		if allCPU[i].Timestamp != allMEM[i].Timestamp || allCPU[i].Timestamp != allSwap[i].Timestamp {
+			t.Fatalf("timestamp mismatch at index %d: cpu=%d mem=%d swap=%d", i, allCPU[i].Timestamp, allMEM[i].Timestamp, allSwap[i].Timestamp)
 		}
 	}
 	lastTS := time.Unix(allCPU[len(allCPU)-1].Timestamp, 0).UTC()
@@ -1419,7 +1421,7 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 		t.Fatalf("expected exact 1-point range query at %v, got %+v", lastTS, ranged)
 	}
 
-	// Verify MonitoringStatus exposes resources module and AlertingStatus has zero resources alerts.
+	// Verify MonitoringStatus exposes resources module (including swap metric) and AlertingStatus has zero resources alerts.
 	monSnap := s.MonitoringStatus()
 	var resStatus *monitoring.ModuleStatus
 	for i := range monSnap.Modules {
@@ -1433,6 +1435,9 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 	}
 	if _, ok := resStatus.LastSample.Metrics[monitoring.SeriesCPUUsagePercent]; !ok {
 		t.Fatalf("missing cpu metric in MonitoringStatus: %+v", resStatus.LastSample.Metrics)
+	}
+	if _, ok := resStatus.LastSample.Metrics[monitoring.SeriesSwapUsedPercent]; !ok {
+		t.Fatalf("missing swap metric in MonitoringStatus: %+v", resStatus.LastSample.Metrics)
 	}
 	if nonLifecyclePushoverCalls.Load() != 0 {
 		t.Fatalf("expected 0 non-lifecycle alerting dispatches for telemetry-only resources module, got %d", nonLifecyclePushoverCalls.Load())
@@ -1470,6 +1475,7 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 	// Capture count before shutdown, then send SIGTERM and verify persisted database on disk matches.
 	preStopCPU := s.MonitoringHistory(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
 	preStopMEM := s.MonitoringHistory(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
+	preStopSwap := s.MonitoringHistory(monitoring.SeriesSwapUsedPercent, time.Time{}, time.Time{})
 
 	sigCh <- syscall.SIGTERM
 	select {
@@ -1490,8 +1496,9 @@ func TestSupervisorResourcesMonitoringEndToEndAndPersistence(t *testing.T) {
 	}
 	diskCPU := diskStore.Query(monitoring.SeriesCPUUsagePercent, time.Time{}, time.Time{})
 	diskMEM := diskStore.Query(monitoring.SeriesMemoryUsedPercent, time.Time{}, time.Time{})
-	if len(diskCPU) != len(preStopCPU) || len(diskMEM) != len(preStopMEM) {
-		t.Fatalf("persisted point mismatch: disk=(%d,%d) memory=(%d,%d)", len(diskCPU), len(diskMEM), len(preStopCPU), len(preStopMEM))
+	diskSwap := diskStore.Query(monitoring.SeriesSwapUsedPercent, time.Time{}, time.Time{})
+	if len(diskCPU) != len(preStopCPU) || len(diskMEM) != len(preStopMEM) || len(diskSwap) != len(preStopSwap) {
+		t.Fatalf("persisted point mismatch: disk=(%d,%d,%d) memory=(%d,%d,%d)", len(diskCPU), len(diskMEM), len(diskSwap), len(preStopCPU), len(preStopMEM), len(preStopSwap))
 	}
 
 	// Part B: Failing ResourceSampler records probe error without crashing, without storing invalid points, and without alerting.
@@ -1564,14 +1571,17 @@ func TestSupervisorMonitoringHistoryEndpointEndToEnd(t *testing.T) {
 	seedStore.RecordBatch(now.Add(-5*24*time.Hour), map[string]float64{
 		monitoring.SeriesCPUUsagePercent:   18.5,
 		monitoring.SeriesMemoryUsedPercent: 42.0,
+		monitoring.SeriesSwapUsedPercent:   5.0,
 	})
 	seedStore.RecordBatch(now.Add(-40*time.Minute), map[string]float64{
 		monitoring.SeriesCPUUsagePercent:   30.0,
 		monitoring.SeriesMemoryUsedPercent: 55.0,
+		monitoring.SeriesSwapUsedPercent:   10.0,
 	})
 	seedStore.RecordBatch(now.Add(-20*time.Minute), map[string]float64{
 		monitoring.SeriesCPUUsagePercent:   50.0,
 		monitoring.SeriesMemoryUsedPercent: 65.0,
+		monitoring.SeriesSwapUsedPercent:   30.0,
 	})
 	if err := seedStore.Save(); err != nil {
 		t.Fatalf("seed storage save failed: %v", err)
@@ -1644,10 +1654,12 @@ func TestSupervisorMonitoringHistoryEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("decode 1h history failed: %v", err)
 	}
 	equal(t, h1.Window, "1h")
-	if h1.RawCounts.CPU != 2 || h1.RawCounts.Memory != 2 {
+	if h1.RawCounts.CPU != 2 || h1.RawCounts.Memory != 2 || h1.RawCounts.Swap != 2 {
 		t.Fatalf("expected 2 recent samples in 1h window, got %+v", h1.RawCounts)
 	}
-	if h1.Summary.CPU.Avg == nil || *h1.Summary.CPU.Avg != 40.0 || h1.Summary.Memory.Avg == nil || *h1.Summary.Memory.Avg != 60.0 {
+	if h1.Summary.CPU.Avg == nil || *h1.Summary.CPU.Avg != 40.0 ||
+		h1.Summary.Memory.Avg == nil || *h1.Summary.Memory.Avg != 60.0 ||
+		h1.Summary.Swap.Avg == nil || *h1.Summary.Swap.Avg != 20.0 {
 		t.Fatalf("unexpected 1h summary: %+v", h1.Summary)
 	}
 
@@ -1665,7 +1677,7 @@ func TestSupervisorMonitoringHistoryEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("decode 7d history failed: %v", err)
 	}
 	equal(t, h7.Window, "7d")
-	if h7.RawCounts.CPU != 3 || h7.RawCounts.Memory != 3 {
+	if h7.RawCounts.CPU != 3 || h7.RawCounts.Memory != 3 || h7.RawCounts.Swap != 3 {
 		t.Fatalf("expected 3 total samples in 7d window, got %+v", h7.RawCounts)
 	}
 
@@ -1686,7 +1698,7 @@ func TestSupervisorMonitoringHistoryEndpointEndToEnd(t *testing.T) {
 		t.Fatalf("decode zoomed history failed: %v", err)
 	}
 	equal(t, hz.Window, "custom")
-	if hz.RawCounts.CPU != 1 || hz.RawCounts.Memory != 1 {
+	if hz.RawCounts.CPU != 1 || hz.RawCounts.Memory != 1 || hz.RawCounts.Swap != 1 {
 		t.Fatalf("expected 1 sample in zoomed window, got %+v", hz.RawCounts)
 	}
 	if hz.BucketWidthSec >= h7.BucketWidthSec {

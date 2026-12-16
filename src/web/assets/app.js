@@ -1,6 +1,6 @@
 /**
  * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
- * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live hero telemetry cards and a rounded inline SVG CPU/memory histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
+ * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live CPU, memory, and swap hero telemetry cards and a rounded three-series inline SVG CPU/memory/swap histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
  * @satisfies PRJ-013 PRJ-018 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117
  */
 (function () {
@@ -1104,6 +1104,11 @@
     memRow.textContent = formatBucketMetricLine("Memory", bucket.memory);
     tooltip.appendChild(memRow);
 
+    const swapRow = document.createElement("div");
+    swapRow.className = "history-tooltip-row";
+    swapRow.textContent = formatBucketMetricLine("Swap", bucket.swap);
+    tooltip.appendChild(swapRow);
+
     if (typeof tooltip.setAttribute === "function") {
       tooltip.setAttribute("data-bucket-index", String(idx));
     }
@@ -1124,7 +1129,7 @@
   }
 
   /**
-   * @brief Render rounded grouped CPU and memory histogram bars, 0%-100% grid, axes, KPIs, and empty state.
+   * @brief Render rounded grouped CPU, memory, and swap histogram bars, 0%-100% grid, axes, KPIs, and empty state.
    * @satisfies PRJ-018 DES-141 REQ-114
    */
   function renderHistoryChart(data) {
@@ -1135,10 +1140,14 @@
     historyState.hoveredIndex = -1;
 
     const summary = (data && data.summary) || {};
-    const rawCounts = (data && data.raw_counts) || { cpu: 0, memory: 0 };
+    const rawCounts = (data && data.raw_counts) || { cpu: 0, memory: 0, swap: 0 };
     setText("history-cpu-kpi", formatKpiPair(summary.cpu));
     setText("history-mem-kpi", formatKpiPair(summary.memory));
-    setText("history-samples-kpi", String(rawCounts.cpu || 0) + " / " + String(rawCounts.memory || 0));
+    setText("history-swap-kpi", formatKpiPair(summary.swap));
+    setText(
+      "history-samples-kpi",
+      String(rawCounts.cpu || 0) + " / " + String(rawCounts.memory || 0) + " / " + String(rawCounts.swap || 0)
+    );
     setText(
       "history-bucket-kpi",
       data && typeof data.bucket_width_sec === "number" ? formatDuration(data.bucket_width_sec) : "--"
@@ -1161,7 +1170,10 @@
     }
 
     const buckets = data && Array.isArray(data.buckets) ? data.buckets : [];
-    const hasSamples = (Number(rawCounts.cpu) || 0) > 0 || (Number(rawCounts.memory) || 0) > 0;
+    const hasSamples =
+      (Number(rawCounts.cpu) || 0) > 0 ||
+      (Number(rawCounts.memory) || 0) > 0 ||
+      (Number(rawCounts.swap) || 0) > 0;
     if (emptyEl && emptyEl.classList) {
       if (hasSamples && buckets.length > 0) {
         emptyEl.classList.add("hidden");
@@ -1211,13 +1223,13 @@
       }
     }
 
-    // Grouped CPU and Memory histogram bars per bucket with rounded tops.
+    // Grouped CPU, Memory, and Swap histogram bars per bucket with rounded tops.
     if (buckets.length > 0) {
       const slotWidth = CHART_PLOT_WIDTH / buckets.length;
-      const groupPad = Math.min(3, slotWidth * 0.14);
-      const innerWidth = Math.max(2, slotWidth - groupPad * 2);
-      const barGap = innerWidth >= 6 ? 1 : 0;
-      const barWidth = Math.max(1, (innerWidth - barGap) / 2);
+      const groupPad = Math.min(2.5, slotWidth * 0.12);
+      const innerWidth = Math.max(3, slotWidth - groupPad * 2);
+      const barGap = innerWidth >= 8 ? 1 : 0;
+      const barWidth = Math.max(1, (innerWidth - barGap * 2) / 3);
       const barRadius = Math.min(2.5, barWidth / 2).toFixed(2);
 
       for (let i = 0; i < buckets.length; i += 1) {
@@ -1265,6 +1277,22 @@
           bar.setAttribute("rx", barRadius);
           svg.appendChild(bar);
         }
+
+        if (bucket.swap && typeof bucket.swap.avg === "number" && Number.isFinite(bucket.swap.avg)) {
+          const pct = clampNumber(bucket.swap.avg, 0, 100);
+          const barH = Math.max(pct > 0 ? 1.5 : 0, (pct / 100) * CHART_PLOT_HEIGHT);
+          const barY = CHART_PAD_TOP + CHART_PLOT_HEIGHT - barH;
+          const bar = createSvgEl(svg, "rect");
+          bar.setAttribute("class", "history-bar history-bar-swap");
+          bar.setAttribute("data-series", "swap");
+          bar.setAttribute("data-bucket-index", String(i));
+          bar.setAttribute("x", (slotX + groupPad + (barWidth + barGap) * 2).toFixed(2));
+          bar.setAttribute("y", barY.toFixed(2));
+          bar.setAttribute("width", barWidth.toFixed(2));
+          bar.setAttribute("height", barH.toFixed(2));
+          bar.setAttribute("rx", barRadius);
+          svg.appendChild(bar);
+        }
       }
     }
 
@@ -1292,7 +1320,7 @@
   }
 
   /**
-   * @brief Fetch aggregated CPU and memory history from /api/v1/monitoring/history with stale-response protection.
+   * @brief Fetch aggregated CPU, memory, and swap history from /api/v1/monitoring/history with stale-response protection.
    * @satisfies PRJ-018 REQ-115 REQ-117
    */
   async function fetchHistory() {
@@ -1861,13 +1889,32 @@
       " (available: " + formatBytes(mem.available_bytes) + ")"
     );
 
-    const swapPct = typeof mem.swap_used_percent === "number" ? mem.swap_used_percent : 0;
+    const swapTotal =
+      typeof mem.swap_total_bytes === "number" && Number.isFinite(mem.swap_total_bytes) && mem.swap_total_bytes > 0
+        ? mem.swap_total_bytes
+        : 0;
+    const swapUsed =
+      typeof mem.swap_used_bytes === "number" && Number.isFinite(mem.swap_used_bytes) && mem.swap_used_bytes >= 0
+        ? mem.swap_used_bytes
+        : 0;
+    const swapPct =
+      swapTotal > 0 && typeof mem.swap_used_percent === "number" && Number.isFinite(mem.swap_used_percent)
+        ? clampNumber(mem.swap_used_percent, 0, 100)
+        : 0;
     setText("swap-summary", swapPct.toFixed(1) + "%");
-    setText("hero-swap-chip", "Swap " + swapPct.toFixed(0) + "%");
+    setText("hero-swap-chip", swapTotal > 0 ? "Swap " + swapPct.toFixed(0) + "%" : "Swap off");
+    setText("hero-swap-val", swapPct.toFixed(1) + "%");
+    setText("hero-swap-status", swapTotal > 0 ? formatBytes(swapTotal) : "disabled");
+    setText(
+      "hero-swap-meta",
+      swapTotal > 0 ? formatBytes(swapUsed) + " / " + formatBytes(swapTotal) : "No swap configured"
+    );
     setBar("swap-bar", swapPct);
     setText(
       "swap-breakdown",
-      formatBytes(mem.swap_used_bytes) + " / " + formatBytes(mem.swap_total_bytes)
+      swapTotal > 0
+        ? formatBytes(swapUsed) + " / " + formatBytes(swapTotal)
+        : "0 B / 0 B (no swap configured)"
     );
 
     renderMonitoring(data.monitoring);

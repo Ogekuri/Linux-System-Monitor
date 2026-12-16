@@ -70,10 +70,11 @@ assert.ok(!/rel="apple-touch-icon[^"]*"[^>]*href="data:/i.test(headHtml), "apple
 assert.ok(indexHtml.includes("systemmonitor-theme-mode") && indexHtml.includes("systemmonitor_theme_mode"), "index.html must include pre-paint dual-storage theme initialization");
 assert.ok(indexHtml.includes("theme-auto") && indexHtml.includes("theme-light") && indexHtml.includes("theme-dark"), "index.html must include theme controls");
 assert.ok(indexHtml.includes("push-toggle-btn") && indexHtml.includes("push-ios-guide"), "index.html must include Web Push controls");
-assert.ok(indexHtml.includes("dashboard-hero") && indexHtml.includes("hero-cpu-val") && indexHtml.includes("hero-mem-val"), "index.html must include dashboard hero overview cards");
+assert.ok(indexHtml.includes("dashboard-hero") && indexHtml.includes("hero-cpu-val") && indexHtml.includes("hero-mem-val") && indexHtml.includes("hero-swap-val") && indexHtml.includes("hero-swap-meta") && indexHtml.includes("hero-swap-status") && indexHtml.includes("hero-swap-chip"), "index.html must include dashboard hero overview cards including dedicated Swap hero card and preserved legacy DOM IDs");
+assert.ok(indexHtml.includes("swap-summary") && indexHtml.includes("swap-bar") && indexHtml.includes("swap-breakdown"), "index.html must preserve legacy swap meter DOM IDs");
 assert.ok(indexHtml.includes("mobile-tabbar") && indexHtml.includes("tab-btn-dashboard") && indexHtml.includes("tab-btn-history") && indexHtml.includes("tab-btn-alert") && indexHtml.includes("tab-btn-system") && indexHtml.includes("tab-alert-badge"), "index.html must include mobile bottom navigation tabs");
 assert.ok(indexHtml.includes("tab-panel-dashboard") && indexHtml.includes("tab-panel-history") && indexHtml.includes("tab-panel-alert") && indexHtml.includes("tab-panel-system"), "index.html must organize cards into 4 semantic tab panels");
-assert.ok(indexHtml.includes("history-card") && indexHtml.includes("history-chart"), "index.html must include CPU & Memory History card and SVG");
+assert.ok(indexHtml.includes("history-card") && indexHtml.includes("history-chart") && indexHtml.includes("history-swap-kpi") && indexHtml.includes("legend-swap"), "index.html must include CPU, Memory & Swap History card, legend, KPI, and SVG");
 assert.ok(indexHtml.includes("history-tooltip") && indexHtml.includes("history-empty") && indexHtml.includes("history-brush-preview"), "index.html must include history tooltip, brush preview, and empty state");
 for (const win of ["1h", "2h", "6h", "24h", "3d", "7d"]) {
   assert.ok(indexHtml.includes(`history-win-${win}`), `index.html must include ${win} window button`);
@@ -95,7 +96,8 @@ assert.ok(appJs.includes("/api/v1/monitoring/history"), "app.js must query ./api
 // Theme palette, responsive breakpoints, safe-area insets, mobile tab bar, and 75%-scaled 33px compact controls (DES-132, DES-142, REQ-095, REQ-096).
 assert.ok(styleCss.includes("#03142a") && styleCss.includes("#7c9bb0") && styleCss.includes("#c6d8e4"), "style.css must align with icon palette");
 assert.ok(styleCss.includes("prefers-color-scheme: dark"), "style.css must support prefers-color-scheme dark mode");
-assert.ok(styleCss.includes("--chart-cpu") && styleCss.includes("--chart-mem") && styleCss.includes("--chart-grid") && styleCss.includes("--chart-selection") && styleCss.includes("--chart-tooltip-bg"), "style.css must define theme-aware chart custom properties");
+assert.ok(styleCss.includes("--chart-cpu") && styleCss.includes("--chart-mem") && styleCss.includes("--chart-swap") && styleCss.includes("--chart-grid") && styleCss.includes("--chart-selection") && styleCss.includes("--chart-tooltip-bg"), "style.css must define theme-aware chart custom properties including --chart-swap");
+assert.ok(styleCss.includes(".hero-card-swap") && styleCss.includes(".legend-swap") && styleCss.includes(".history-bar-swap"), "style.css must style the Swap hero card, legend swatch, and histogram series");
 assert.ok(styleCss.includes("safe-area-inset-top") && styleCss.includes("safe-area-inset-bottom"), "style.css must apply safe-area insets");
 assert.ok(styleCss.includes("min-height: 33px") && styleCss.includes("min-width: 33px"), "style.css must enforce 75%-scaled 33px compact buttons and theme controls");
 assert.ok(styleCss.includes(".mobile-tabbar") && styleCss.includes("max-width: 768px"), "style.css must style mobile bottom navigation bar at <= 768px");
@@ -359,6 +361,7 @@ async function main() {
         end_unix: 1797333300,
         cpu: { avg: 22.5, min: 15.0, max: 30.0, count: 3 },
         memory: { avg: 48.0, min: 45.0, max: 51.0, count: 3 },
+        swap: { avg: 10.0, min: 5.0, max: 15.0, count: 3 },
       },
       {
         start: "2026-12-15T11:15:00Z",
@@ -367,6 +370,7 @@ async function main() {
         end_unix: 1797334200,
         cpu: null,
         memory: null,
+        swap: null,
       },
       {
         start: "2026-12-15T11:30:00Z",
@@ -375,6 +379,7 @@ async function main() {
         end_unix: 1797335100,
         cpu: { avg: 64.0, min: 60.0, max: 68.0, count: 2 },
         memory: { avg: 62.5, min: 61.0, max: 64.0, count: 2 },
+        swap: { avg: 25.0, min: 20.0, max: 30.0, count: 2 },
       },
       {
         start: "2026-12-15T11:45:00Z",
@@ -383,13 +388,15 @@ async function main() {
         end_unix: 1797336000,
         cpu: { avg: 35.0, min: 35.0, max: 35.0, count: 1 },
         memory: { avg: 55.0, min: 55.0, max: 55.0, count: 1 },
+        swap: { avg: 0.0, min: 0.0, max: 0.0, count: 1 },
       },
     ],
     summary: {
       cpu: { avg: 38.4, min: 15.0, max: 68.0, latest: 35.0, samples: 6 },
       memory: { avg: 54.0, min: 45.0, max: 64.0, latest: 55.0, samples: 6 },
+      swap: { avg: 13.3, min: 0.0, max: 30.0, latest: 0.0, samples: 6 },
     },
-    raw_counts: { cpu: 6, memory: 6 },
+    raw_counts: { cpu: 6, memory: 6, swap: 6 },
   };
 
   // Scenario 1: empty restBaseUrl polls relative same-origin "./api/v1/status" and "./api/v1/monitoring/history" with same-origin credentials.
@@ -530,14 +537,40 @@ async function main() {
   assert.ok(cookieFallbackRun.elements.get("tab-panel-alert").classList.contains("tab-active"), "active mobile tab must restore from cookie fallback");
   assert.equal(cookieFallbackRun.elements.get("tab-btn-alert").getAttribute("aria-selected"), "true");
 
-  // Scenario 4b: Mobile bottom navigation tabs, live alert count badge, dashboard hero KPIs, and threshold-colored bars (REQ-071, REQ-096, DES-132).
+  // Scenario 4b: Mobile bottom navigation tabs, live alert count badge, dashboard hero KPIs (including Swap with 0 and non-zero totals), and threshold-colored bars (REQ-071, REQ-096, DES-132).
   assert.equal(okRun.elements.get("hero-cpu-val").textContent, "12.5%");
   assert.equal(okRun.elements.get("hero-mem-val").textContent, "50.0%");
+  assert.equal(okRun.elements.get("hero-swap-val").textContent, "0.0%");
+  assert.equal(okRun.elements.get("hero-swap-status").textContent, "disabled");
+  assert.equal(okRun.elements.get("hero-swap-meta").textContent, "No swap configured");
+  assert.equal(okRun.elements.get("hero-swap-chip").textContent, "Swap off");
+  assert.ok(!okRun.elements.get("hero-swap-val").textContent.includes("NaN"), "zero-total swap must never render NaN");
   assert.equal(okRun.elements.get("hero-health-val").textContent, "degraded");
   assert.equal(okRun.elements.get("hero-alerts-val").textContent, "1");
   assert.equal(okRun.elements.get("tab-alert-badge").textContent, "1");
   assert.ok(!okRun.elements.get("tab-alert-badge").classList.contains("hidden"), "alert tab badge must show when active alerts > 0");
   assert.ok(okRun.elements.get("cpu-bar").classList.contains("bar-level-ok"), "low CPU utilization must use ok threshold class");
+
+  // Non-zero Swap hero card and legacy swap meter rendering.
+  const swapStatus = JSON.parse(JSON.stringify(sampleStatus));
+  swapStatus.system.memory.swap_total_bytes = 2 * 1024 * 1024 * 1024;
+  swapStatus.system.memory.swap_used_bytes = 512 * 1024 * 1024;
+  swapStatus.system.memory.swap_used_percent = 25.0;
+  const swapRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async (url) => {
+      if (url.startsWith("./api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
+      return { ok: true, status: 200, json: async () => swapStatus };
+    }
+  );
+  assert.equal(swapRun.elements.get("hero-swap-val").textContent, "25.0%");
+  assert.equal(swapRun.elements.get("hero-swap-status").textContent, "2.00 GiB");
+  assert.equal(swapRun.elements.get("hero-swap-meta").textContent, "512.00 MiB / 2.00 GiB");
+  assert.equal(swapRun.elements.get("hero-swap-chip").textContent, "Swap 25%");
+  assert.equal(swapRun.elements.get("swap-summary").textContent, "25.0%");
+  assert.equal(swapRun.elements.get("swap-breakdown").textContent, "512.00 MiB / 2.00 GiB");
 
   await themeRun.elements.get("tab-btn-history").click();
   assert.ok(themeRun.elements.get("tab-panel-history").classList.contains("tab-active"));
@@ -942,21 +975,26 @@ async function main() {
     }
   );
 
-  // 8a) Initial SVG histogram rendering & KPIs (REQ-114, DES-141).
+  // 8a) Initial SVG histogram rendering & KPIs for CPU, Memory, and Swap (REQ-114, DES-141).
   const svg = histRun.elements.get("history-chart");
   const cpuBars = svg.children.filter((el) => el.getAttribute("data-series") === "cpu");
   const memBars = svg.children.filter((el) => el.getAttribute("data-series") === "memory");
+  const swapBars = svg.children.filter((el) => el.getAttribute("data-series") === "swap");
   const gridLines = svg.children.filter((el) => el.getAttribute("class") === "history-grid-line");
   assert.equal(cpuBars.length, 3, "must render CPU bars only for non-null buckets");
   assert.equal(memBars.length, 3, "must render Memory bars only for non-null buckets");
+  assert.equal(swapBars.length, 3, "must render Swap bars only for non-null buckets");
   assert.ok(cpuBars.every((el) => Number(el.getAttribute("rx")) > 0), "CPU histogram bars must have rounded top corners (rx)");
   assert.ok(memBars.every((el) => Number(el.getAttribute("rx")) > 0), "Memory histogram bars must have rounded top corners (rx)");
+  assert.ok(swapBars.every((el) => Number(el.getAttribute("rx")) > 0), "Swap histogram bars must have rounded top corners (rx)");
   assert.equal(gridLines.length, 5, "must render 0%-100% horizontal gridlines");
   assert.ok(cpuBars.every((el) => el.namespaceURI === "svg-ns"), "SVG children must use parent SVG namespaceURI");
+  assert.ok(swapBars.every((el) => el.namespaceURI === "svg-ns"), "Swap SVG bars must use parent SVG namespaceURI");
   assert.ok(histRun.elements.get("history-empty").classList.contains("hidden"), "empty state hidden when samples exist");
   assert.equal(histRun.elements.get("history-cpu-kpi").textContent, "38.4% / 68.0%");
   assert.equal(histRun.elements.get("history-mem-kpi").textContent, "54.0% / 64.0%");
-  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "6 / 6");
+  assert.equal(histRun.elements.get("history-swap-kpi").textContent, "13.3% / 30.0%");
+  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "6 / 6 / 6");
   assert.equal(histRun.elements.get("history-bucket-kpi").textContent, "15m 0s");
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
   assert.equal(histRun.elements.get("history-pan-left").disabled, true);
@@ -970,16 +1008,18 @@ async function main() {
   assert.ok(!tooltip.classList.contains("hidden"), "hover must reveal tooltip");
   assert.ok(!crosshair.classList.contains("hidden"), "hover must reveal vertical crosshair");
   assert.equal(tooltip.getAttribute("data-bucket-index"), "0");
-  assert.equal(tooltip.children.length, 3);
+  assert.equal(tooltip.children.length, 4);
   assert.ok(tooltip.children[0].textContent.includes("11:00:00"), "tooltip must include bucket timestamp range");
   assert.ok(tooltip.children[1].textContent.includes("22.5%") && tooltip.children[1].textContent.includes("15.0%") && tooltip.children[1].textContent.includes("30.0%") && tooltip.children[1].textContent.includes("n=3"), "tooltip must show CPU avg, min-max, and count");
   assert.ok(tooltip.children[2].textContent.includes("48.0%") && tooltip.children[2].textContent.includes("n=3"), "tooltip must show Memory avg and count");
+  assert.ok(tooltip.children[3].textContent.includes("Swap") && tooltip.children[3].textContent.includes("10.0%") && tooltip.children[3].textContent.includes("5.0%") && tooltip.children[3].textContent.includes("15.0%") && tooltip.children[3].textContent.includes("n=3"), "tooltip must show Swap avg, min-max, and count");
 
-  // Hover empty bucket 1 ([230.5, 415]) => explicit "no data" labels.
+  // Hover empty bucket 1 ([230.5, 415]) => explicit "no data" labels for all three series.
   await svg.dispatchEvent("mousemove", { clientX: 300 });
   assert.equal(tooltip.getAttribute("data-bucket-index"), "1");
   assert.ok(tooltip.children[1].textContent.includes("no data"), "empty CPU bucket must show no data");
   assert.ok(tooltip.children[2].textContent.includes("no data"), "empty Memory bucket must show no data");
+  assert.ok(tooltip.children[3].textContent.includes("no data"), "empty Swap bucket must show no data");
 
   // Mouseleave hides tooltip & crosshair; touchstart reveals tooltip again.
   await svg.dispatchEvent("mouseleave", {});
@@ -1102,7 +1142,40 @@ async function main() {
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
   assert.equal(historyRequests[historyRequests.length - 1], "./api/v1/monitoring/history?window=1h&buckets=72");
 
-  // 8e) Empty-data state renders explicit empty message and "--" KPIs (REQ-114).
+  // 8e) Legacy payload without swap series renders gracefully with "--" Swap KPI and 0 swap count.
+  nextHistoryPayload = {
+    timestamp: "2026-12-15T12:00:00Z",
+    window: "2h",
+    from: "2026-12-15T10:00:00Z",
+    to: "2026-12-15T12:00:00Z",
+    from_unix: 1797328800,
+    to_unix: 1797336000,
+    bucket_width_sec: 1800,
+    buckets: [
+      {
+        start: "2026-12-15T10:00:00Z",
+        end: "2026-12-15T10:30:00Z",
+        start_unix: 1797328800,
+        end_unix: 1797330600,
+        cpu: { avg: 20.0, min: 20.0, max: 20.0, count: 1 },
+        memory: { avg: 50.0, min: 50.0, max: 50.0, count: 1 },
+        swap: null,
+      },
+    ],
+    summary: {
+      cpu: { avg: 20.0, min: 20.0, max: 20.0, latest: 20.0, samples: 1 },
+      memory: { avg: 50.0, min: 50.0, max: 50.0, latest: 50.0, samples: 1 },
+      swap: { avg: null, min: null, max: null, latest: null, samples: 0 },
+    },
+    raw_counts: { cpu: 1, memory: 1, swap: 0 },
+  };
+  await histRun.elements.get("history-win-2h").click();
+  assert.ok(histRun.elements.get("history-empty").classList.contains("hidden"), "legacy payload with CPU/Memory samples must not show empty overlay");
+  assert.equal(histRun.elements.get("history-swap-kpi").textContent, "--");
+  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "1 / 1 / 0");
+  assert.equal(svg.children.filter((el) => el.getAttribute("data-series") === "swap").length, 0, "legacy payload with null swap buckets must render 0 swap bars");
+
+  // 8f) Empty-data state renders explicit empty message and "--" KPIs (REQ-114).
   nextHistoryPayload = {
     timestamp: "2026-12-15T12:00:00Z",
     window: "6h",
@@ -1115,14 +1188,16 @@ async function main() {
     summary: {
       cpu: { avg: null, min: null, max: null, latest: null, samples: 0 },
       memory: { avg: null, min: null, max: null, latest: null, samples: 0 },
+      swap: { avg: null, min: null, max: null, latest: null, samples: 0 },
     },
-    raw_counts: { cpu: 0, memory: 0 },
+    raw_counts: { cpu: 0, memory: 0, swap: 0 },
   };
   await histRun.elements.get("history-win-6h").click();
   assert.ok(!histRun.elements.get("history-empty").classList.contains("hidden"), "empty state must be visible when no samples exist");
   assert.equal(histRun.elements.get("history-cpu-kpi").textContent, "--");
   assert.equal(histRun.elements.get("history-mem-kpi").textContent, "--");
-  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "0 / 0");
+  assert.equal(histRun.elements.get("history-swap-kpi").textContent, "--");
+  assert.equal(histRun.elements.get("history-samples-kpi").textContent, "0 / 0 / 0");
 }
 
 main().catch((err) => {
