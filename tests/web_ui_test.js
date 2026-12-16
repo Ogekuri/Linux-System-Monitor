@@ -34,10 +34,29 @@ assert.ok(indexHtml.includes("app-listen-addr"), "index.html must display unifie
 assert.ok(indexHtml.includes("monitoring-body"), "index.html must include monitoring card");
 assert.ok(indexHtml.includes("alert-events-body"), "index.html must include alerting card");
 assert.ok(indexHtml.includes("viewport-fit=cover"), "index.html must include viewport-fit=cover for iOS safe areas");
-assert.ok(indexHtml.includes('rel="manifest" href="/manifest.webmanifest"'), "index.html must link manifest.webmanifest");
+assert.ok(indexHtml.includes('rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"'), "index.html must link manifest.webmanifest with use-credentials");
 assert.ok(indexHtml.includes('name="apple-mobile-web-app-capable"'), "index.html must include iOS standalone meta");
-assert.ok(indexHtml.includes('rel="apple-touch-icon" href="/apple-touch-icon.png"'), "index.html must include default un-sized root apple-touch-icon link");
-assert.ok(indexHtml.includes("apple-touch-icon-180x180.png") && indexHtml.includes("apple-touch-icon-167x167.png") && indexHtml.includes("apple-touch-icon-152x152.png") && indexHtml.includes("apple-touch-icon-120x120.png"), "index.html must include sized iOS apple-touch-icon links");
+assert.ok(indexHtml.includes('rel="apple-touch-icon" href="/apple-touch-icon.png?v=2"'), "index.html must include default un-sized versioned root apple-touch-icon link");
+assert.ok(
+  indexHtml.includes('sizes="180x180" href="/icons/apple-touch-icon-180x180.png?v=2"') &&
+  indexHtml.includes('sizes="167x167" href="/icons/apple-touch-icon-167x167.png?v=2"') &&
+  indexHtml.includes('sizes="152x152" href="/icons/apple-touch-icon-152x152.png?v=2"') &&
+  indexHtml.includes('sizes="120x120" href="/icons/apple-touch-icon-120x120.png?v=2"'),
+  "index.html must include versioned sized iOS apple-touch-icon links"
+);
+const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
+assert.ok(headMatch, "index.html must contain a <head> block");
+const headHtml = headMatch[1];
+const manifestIdx = headHtml.indexOf('<link rel="manifest"');
+const touchIconIdx = headHtml.indexOf('<link rel="apple-touch-icon"');
+const lastTouchIconIdx = headHtml.lastIndexOf('<link rel="apple-touch-icon"');
+const inlineScriptIdx = headHtml.indexOf("<script>");
+const stylesheetIdx = headHtml.indexOf('<link rel="stylesheet" href="/style.css">');
+assert.ok(manifestIdx >= 0 && touchIconIdx >= 0 && inlineScriptIdx >= 0 && stylesheetIdx >= 0, "index.html <head> must contain manifest, apple-touch-icon, pre-paint script, and stylesheet");
+assert.ok(manifestIdx < inlineScriptIdx, '<link rel="manifest"> must appear before inline <script> inside <head>');
+assert.ok(lastTouchIconIdx < inlineScriptIdx, 'all <link rel="apple-touch-icon"> tags must appear before inline <script> inside <head>');
+assert.ok(inlineScriptIdx < stylesheetIdx, 'inline pre-paint <script> must appear before <link rel="stylesheet"> inside <head>');
+assert.ok(!/rel="apple-touch-icon"[^>]*href="data:/i.test(headHtml), "apple-touch-icon links must not use data: URIs");
 assert.ok(indexHtml.includes("systemmonitor-theme-mode") && indexHtml.includes("systemmonitor_theme_mode"), "index.html must include pre-paint dual-storage theme initialization");
 assert.ok(indexHtml.includes("theme-auto") && indexHtml.includes("theme-light") && indexHtml.includes("theme-dark"), "index.html must include theme controls");
 assert.ok(indexHtml.includes("push-toggle-btn") && indexHtml.includes("push-ios-guide"), "index.html must include Web Push controls");
@@ -75,7 +94,7 @@ assert.ok(styleCss.includes("max-width: 1024px") && styleCss.includes("max-width
 const parsedManifest = JSON.parse(manifestJson);
 assert.equal(parsedManifest.display, "standalone");
 assert.ok(Array.isArray(parsedManifest.icons) && parsedManifest.icons.some((i) => i.purpose === "maskable"));
-assert.ok(parsedManifest.icons.some((i) => i.sizes === "180x180"), "manifest.webmanifest must include 180x180 icon");
+assert.ok(parsedManifest.icons.some((i) => i.sizes === "180x180" && i.src === "/icons/apple-touch-icon-180x180.png?v=2"), "manifest.webmanifest must include versioned 180x180 apple-touch-icon entry");
 
 function createFakeElement(tag, namespaceURI) {
   const classes = new Set();

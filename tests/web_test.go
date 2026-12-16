@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image/png"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -462,6 +464,118 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 		t.Fatalf("OPTIONS /api/v1/push/subscribe returned %d", optRec.Code)
 	}
 	equal(t, optRec.Header().Get("Access-Control-Allow-Methods"), "GET, POST, DELETE, OPTIONS")
+}
+
+// @satisfies TST-067 DES-114 DES-130 DES-131 REQ-068 REQ-097
+func TestHTTPPWAAssetsFramingHEADAndCaching(t *testing.T) {
+	srv := httptest.NewServer(web.NewHTTPHandler(nil))
+	defer srv.Close()
+	client := srv.Client()
+
+	cases := []struct {
+		path         string
+		contentType  string
+		cacheControl string
+		swAllowed    string
+	}{
+		{"/apple-touch-icon.png", "image/png", "public, max-age=86400", ""},
+		{"/apple-touch-icon.png?v=2", "image/png", "public, max-age=86400", ""},
+		{"/apple-touch-icon-180x180.png", "image/png", "public, max-age=86400", ""},
+		{"/apple-touch-icon-180x180.png?v=2", "image/png", "public, max-age=86400", ""},
+		{"/icons/apple-touch-icon-180x180.png", "image/png", "public, max-age=86400", ""},
+		{"/icons/apple-touch-icon-180x180.png?v=2", "image/png", "public, max-age=86400", ""},
+		{"/manifest.webmanifest", "application/manifest+json; charset=utf-8", "no-cache", ""},
+		{"/sw.js", "application/javascript; charset=utf-8", "no-cache", "/"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			// 1) HTTP/1.1 GET: exact Content-Length, no chunked framing, ETag, Accept-Ranges.
+			getResp, err := client.Get(srv.URL + tc.path)
+			if err != nil {
+				t.Fatalf("GET %s error: %v", tc.path, err)
+			}
+			body, readErr := io.ReadAll(getResp.Body)
+			_ = getResp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("GET %s read error: %v", tc.path, readErr)
+			}
+			if getResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s status=%d, want 200", tc.path, getResp.StatusCode)
+			}
+			if len(body) == 0 {
+				t.Fatalf("GET %s returned empty body", tc.path)
+			}
+			if len(getResp.TransferEncoding) != 0 {
+				t.Fatalf("GET %s unexpected Transfer-Encoding=%v (must not be chunked)", tc.path, getResp.TransferEncoding)
+			}
+			if getResp.ContentLength != int64(len(body)) {
+				t.Fatalf("GET %s ContentLength=%d, want %d", tc.path, getResp.ContentLength, len(body))
+			}
+			equal(t, getResp.Header.Get("Content-Length"), strconv.Itoa(len(body)))
+			equal(t, getResp.Header.Get("Content-Type"), tc.contentType)
+			equal(t, getResp.Header.Get("Cache-Control"), tc.cacheControl)
+			equal(t, getResp.Header.Get("Accept-Ranges"), "bytes")
+			if tc.swAllowed != "" {
+				equal(t, getResp.Header.Get("Service-Worker-Allowed"), tc.swAllowed)
+			}
+			etag := getResp.Header.Get("ETag")
+			if len(etag) < 3 || etag[0] != '"' || etag[len(etag)-1] != '"' {
+				t.Fatalf("GET %s expected strong quoted ETag, got %q", tc.path, etag)
+			}
+
+			// 2) HTTP/1.1 HEAD: 200 OK, exact Content-Length, empty body, matching Content-Type/ETag/Accept-Ranges.
+			headReq, err := http.NewRequest(http.MethodHead, srv.URL+tc.path, nil)
+			if err != nil {
+				t.Fatalf("HEAD %s new request error: %v", tc.path, err)
+			}
+			headResp, err := client.Do(headReq)
+			if err != nil {
+				t.Fatalf("HEAD %s error: %v", tc.path, err)
+			}
+			headBody, readErr := io.ReadAll(headResp.Body)
+			_ = headResp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("HEAD %s read error: %v", tc.path, readErr)
+			}
+			if headResp.StatusCode != http.StatusOK {
+				t.Fatalf("HEAD %s status=%d, want 200", tc.path, headResp.StatusCode)
+			}
+			if len(headBody) != 0 {
+				t.Fatalf("HEAD %s expected empty body, got %d bytes", tc.path, len(headBody))
+			}
+			if headResp.ContentLength != int64(len(body)) {
+				t.Fatalf("HEAD %s ContentLength=%d, want %d", tc.path, headResp.ContentLength, len(body))
+			}
+			equal(t, headResp.Header.Get("Content-Length"), strconv.Itoa(len(body)))
+			equal(t, headResp.Header.Get("Content-Type"), tc.contentType)
+			equal(t, headResp.Header.Get("Cache-Control"), tc.cacheControl)
+			equal(t, headResp.Header.Get("Accept-Ranges"), "bytes")
+			equal(t, headResp.Header.Get("ETag"), etag)
+
+			// 3) Conditional GET with If-None-Match returns 304 Not Modified.
+			condReq, err := http.NewRequest(http.MethodGet, srv.URL+tc.path, nil)
+			if err != nil {
+				t.Fatalf("conditional GET %s new request error: %v", tc.path, err)
+			}
+			condReq.Header.Set("If-None-Match", etag)
+			condResp, err := client.Do(condReq)
+			if err != nil {
+				t.Fatalf("conditional GET %s error: %v", tc.path, err)
+			}
+			condBody, readErr := io.ReadAll(condResp.Body)
+			_ = condResp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("conditional GET %s read error: %v", tc.path, readErr)
+			}
+			if condResp.StatusCode != http.StatusNotModified {
+				t.Fatalf("conditional GET %s status=%d, want 304", tc.path, condResp.StatusCode)
+			}
+			if len(condBody) != 0 {
+				t.Fatalf("conditional GET %s expected empty body on 304, got %d bytes", tc.path, len(condBody))
+			}
+		})
+	}
 }
 
 // @satisfies TST-068 CTN-020 REQ-088 REQ-092 REQ-093

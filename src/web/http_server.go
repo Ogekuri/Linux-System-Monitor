@@ -2,10 +2,16 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
+	"path"
+	"strings"
+	"time"
 )
 
 //go:embed assets
@@ -22,7 +28,7 @@ type HTTPConfig struct {
 
 // NewHTTPHandler builds the HTTP handler serving embedded web assets, PWA manifest, service worker, icons, and /config.json.
 // @brief Construct the embedded HTTP server handler.
-// @details Uses Go 1.22 ServeMux routing with no-store caching on /config.json, manifest MIME type on /manifest.webmanifest, Service-Worker-Allowed header on /sw.js, explicit root /apple-touch-icon*.png aliases with image/png caching, and embedded static files at /.
+// @details Uses Go 1.22 ServeMux routing with no-store caching on /config.json, Content-Length/ETag/Accept-Ranges framing via http.ServeContent on /manifest.webmanifest, /sw.js (with Service-Worker-Allowed), /icons/ PNG routes, and explicit root /apple-touch-icon*.png aliases, and embedded static files at /.
 // @param cfgFn Callback returning the current runtime HTTPConfig snapshot.
 // @return Configured http.Handler.
 // @satisfies PRJ-005 PRJ-013 CTN-005 CTN-014 CTN-016 DES-107 DES-114 DES-130 DES-131 DES-132 REQ-068 REQ-071 REQ-097 REQ-098
@@ -45,27 +51,23 @@ func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 		writeJSON(w, http.StatusOK, cfg)
 	})
 	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
-		data, readErr := fs.ReadFile(sub, "manifest.webmanifest")
-		if readErr != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
+		serveEmbeddedAsset(w, r, sub, "manifest.webmanifest", "application/manifest+json; charset=utf-8", "no-cache")
 	})
 	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
-		data, readErr := fs.ReadFile(sub, "sw.js")
-		if readErr != nil {
+		w.Header().Set("Service-Worker-Allowed", "/")
+		serveEmbeddedAsset(w, r, sub, "sw.js", "application/javascript; charset=utf-8", "no-cache")
+	})
+	mux.HandleFunc("GET /icons/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Service-Worker-Allowed", "/")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
+		if strings.HasSuffix(name, ".png") {
+			servePNGAsset(w, r, sub, "icons/"+name)
+			return
+		}
+		fileServer.ServeHTTP(w, r)
 	})
 	for route, assetPath := range map[string]string{
 		"/apple-touch-icon.png":                     "apple-touch-icon.png",
@@ -87,19 +89,27 @@ func NewHTTPHandler(cfgFn func() HTTPConfig) http.Handler {
 	return mux
 }
 
-// @brief Serve one embedded PNG asset with image/png content type and daily cache control.
-// @details Reads the requested path from the embedded assets FS and writes HTTP 200 image/png bytes or HTTP 404 if missing.
+// @brief Serve one embedded PNG asset with image/png content type, strong ETag, and daily cache control.
+// @details Delegates to serveEmbeddedAsset so GET and HEAD responses carry exact Content-Length, Accept-Ranges, ETag, and no chunked framing.
 // @satisfies DES-131 REQ-068 REQ-097
 func servePNGAsset(w http.ResponseWriter, r *http.Request, sub fs.FS, assetPath string) {
+	serveEmbeddedAsset(w, r, sub, assetPath, "image/png", "public, max-age=86400")
+}
+
+// @brief Serve one embedded static asset via http.ServeContent with deterministic strong ETag and exact Content-Length framing.
+// @details Reads asset bytes from sub, computes a SHA-256 strong ETag, sets Content-Type, Cache-Control, and ETag before calling http.ServeContent so HTTP/1.1 GET avoids chunked encoding, HEAD returns exact Content-Length with an empty body, and If-None-Match returns 304 Not Modified.
+// @satisfies DES-114 DES-130 DES-131 REQ-068 REQ-097
+func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, sub fs.FS, assetPath, contentType, cacheControl string) {
 	data, readErr := fs.ReadFile(sub, assetPath)
 	if readErr != nil {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	sum := sha256.Sum256(data)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", sum))
+	http.ServeContent(w, r, path.Base(assetPath), time.Time{}, bytes.NewReader(data))
 }
 
 // @brief Encode one JSON payload with UTF-8 content type and no-store cache headers.
