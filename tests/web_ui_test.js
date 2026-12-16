@@ -29,41 +29,53 @@ assert.ok(
   "embedded web assets must never expose pushover or VAPID private credentials"
 );
 
-// Legacy DOM identifiers + PWA/iOS metadata + theme/push controls.
+// Legacy DOM identifiers + PWA/iOS metadata + theme/push controls + mobile bottom tabs + dashboard hero + enhanced chart controls.
 assert.ok(indexHtml.includes("app-listen-addr"), "index.html must display unified listen endpoint");
 assert.ok(indexHtml.includes("monitoring-body"), "index.html must include monitoring card");
 assert.ok(indexHtml.includes("alert-events-body"), "index.html must include alerting card");
 assert.ok(indexHtml.includes("viewport-fit=cover"), "index.html must include viewport-fit=cover for iOS safe areas");
 assert.ok(indexHtml.includes('rel="manifest" href="/manifest.webmanifest"'), "index.html must link manifest.webmanifest");
 assert.ok(indexHtml.includes('name="apple-mobile-web-app-capable"'), "index.html must include iOS standalone meta");
-assert.ok(indexHtml.includes("apple-touch-icon-180x180.png"), "index.html must include opaque 180x180 apple-touch-icon");
+assert.ok(indexHtml.includes('rel="apple-touch-icon" href="/apple-touch-icon.png"'), "index.html must include default un-sized root apple-touch-icon link");
+assert.ok(indexHtml.includes("apple-touch-icon-180x180.png") && indexHtml.includes("apple-touch-icon-167x167.png") && indexHtml.includes("apple-touch-icon-152x152.png") && indexHtml.includes("apple-touch-icon-120x120.png"), "index.html must include sized iOS apple-touch-icon links");
+assert.ok(indexHtml.includes("systemmonitor-theme-mode") && indexHtml.includes("systemmonitor_theme_mode"), "index.html must include pre-paint dual-storage theme initialization");
 assert.ok(indexHtml.includes("theme-auto") && indexHtml.includes("theme-light") && indexHtml.includes("theme-dark"), "index.html must include theme controls");
 assert.ok(indexHtml.includes("push-toggle-btn") && indexHtml.includes("push-ios-guide"), "index.html must include Web Push controls");
+assert.ok(indexHtml.includes("dashboard-hero") && indexHtml.includes("hero-cpu-val") && indexHtml.includes("hero-mem-val"), "index.html must include dashboard hero overview cards");
+assert.ok(indexHtml.includes("mobile-tabbar") && indexHtml.includes("tab-btn-dashboard") && indexHtml.includes("tab-btn-history") && indexHtml.includes("tab-btn-alert") && indexHtml.includes("tab-btn-system") && indexHtml.includes("tab-alert-badge"), "index.html must include mobile bottom navigation tabs");
+assert.ok(indexHtml.includes("tab-panel-dashboard") && indexHtml.includes("tab-panel-history") && indexHtml.includes("tab-panel-alert") && indexHtml.includes("tab-panel-system"), "index.html must organize cards into 4 semantic tab panels");
 assert.ok(indexHtml.includes("history-card") && indexHtml.includes("history-chart"), "index.html must include CPU & Memory History card and SVG");
-assert.ok(indexHtml.includes("history-tooltip") && indexHtml.includes("history-empty"), "index.html must include history tooltip and empty state");
+assert.ok(indexHtml.includes("history-tooltip") && indexHtml.includes("history-empty") && indexHtml.includes("history-brush-preview"), "index.html must include history tooltip, brush preview, and empty state");
 for (const win of ["1h", "2h", "6h", "24h", "3d", "7d"]) {
   assert.ok(indexHtml.includes(`history-win-${win}`), `index.html must include ${win} window button`);
 }
 assert.ok(
-  indexHtml.includes("history-zoom-in") && indexHtml.includes("history-zoom-out") && indexHtml.includes("history-zoom-reset"),
-  "index.html must include zoom controls"
+  indexHtml.includes("history-pan-left") &&
+  indexHtml.includes("history-pan-right") &&
+  indexHtml.includes("history-zoom-in") &&
+  indexHtml.includes("history-zoom-out") &&
+  indexHtml.includes("history-zoom-mode") &&
+  indexHtml.includes("history-zoom-reset"),
+  "index.html must include pan and zoom controls"
 );
 assert.ok(appJs.includes("app-listen-addr"), "app.js must populate unified listen endpoint");
 assert.ok(appJs.includes("/config.json"), "app.js must load /config.json");
 assert.ok(appJs.includes("/api/v1/status"), "app.js must poll /api/v1/status");
 assert.ok(appJs.includes("/api/v1/monitoring/history"), "app.js must query /api/v1/monitoring/history");
 
-// Theme palette, responsive breakpoints, safe-area insets, and 44px tap targets (DES-132, DES-142, REQ-095, REQ-096).
+// Theme palette, responsive breakpoints, safe-area insets, mobile tab bar, and 75%-scaled 33px compact controls (DES-132, DES-142, REQ-095, REQ-096).
 assert.ok(styleCss.includes("#03142a") && styleCss.includes("#7c9bb0") && styleCss.includes("#c6d8e4"), "style.css must align with icon palette");
 assert.ok(styleCss.includes("prefers-color-scheme: dark"), "style.css must support prefers-color-scheme dark mode");
 assert.ok(styleCss.includes("--chart-cpu") && styleCss.includes("--chart-mem") && styleCss.includes("--chart-grid") && styleCss.includes("--chart-selection") && styleCss.includes("--chart-tooltip-bg"), "style.css must define theme-aware chart custom properties");
 assert.ok(styleCss.includes("safe-area-inset-top") && styleCss.includes("safe-area-inset-bottom"), "style.css must apply safe-area insets");
-assert.ok(styleCss.includes("min-height: 44px"), "style.css must enforce >= 44px touch targets");
+assert.ok(styleCss.includes("min-height: 33px") && styleCss.includes("min-width: 33px"), "style.css must enforce 75%-scaled 33px compact buttons and theme controls");
+assert.ok(styleCss.includes(".mobile-tabbar") && styleCss.includes("max-width: 768px"), "style.css must style mobile bottom navigation bar at <= 768px");
 assert.ok(styleCss.includes("max-width: 1024px") && styleCss.includes("max-width: 640px"), "style.css must include tablet and phone breakpoints");
 
 const parsedManifest = JSON.parse(manifestJson);
 assert.equal(parsedManifest.display, "standalone");
 assert.ok(Array.isArray(parsedManifest.icons) && parsedManifest.icons.some((i) => i.purpose === "maskable"));
+assert.ok(parsedManifest.icons.some((i) => i.sizes === "180x180"), "manifest.webmanifest must include 180x180 icon");
 
 function createFakeElement(tag, namespaceURI) {
   const classes = new Set();
@@ -149,12 +161,14 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
     Set,
     Uint8Array,
     encodeURIComponent,
+    decodeURIComponent,
     atob: (str) => Buffer.from(str, "base64").toString("binary"),
     setInterval(fn, ms) {
       intervals.push({ fn, ms });
       return intervals.length;
     },
     document: {
+      cookie: env.initialCookie || "",
       documentElement: docEl,
       getElementById: byId,
       createElement: (tag) => createFakeElement(tag),
@@ -395,9 +409,10 @@ async function main() {
     "REST API unreachable (/api/v1/status): HTTP 503"
   );
 
-  // Scenario 4: Theme auto-detection, live prefers-color-scheme updates, and manual localStorage override (REQ-095).
+  // Scenario 4: Theme auto-detection, live prefers-color-scheme updates, dual-storage (localStorage + cookie) persistence, cookie fallback, and cross-tab sync (REQ-095).
   const storageMap = new Map();
   let mqChangeHandler = null;
+  let storageEventHandler = null;
   const darkMQ = {
     matches: false,
     addEventListener(ev, fn) {
@@ -415,6 +430,9 @@ async function main() {
       window: {
         isSecureContext: true,
         matchMedia: (q) => (q.includes("prefers-color-scheme: dark") ? darkMQ : { matches: false }),
+        addEventListener(ev, fn) {
+          if (ev === "storage") storageEventHandler = fn;
+        },
       },
     }
   );
@@ -427,14 +445,64 @@ async function main() {
   assert.equal(themeRun.docEl.getAttribute("data-theme"), "dark");
   assert.equal(themeRun.elements.get("meta-theme-color").getAttribute("content"), "#03142a");
 
-  // Manual override to light persists to localStorage and ignores further OS theme flips.
+  // Manual override to light persists to BOTH localStorage and first-party cookie and ignores further OS theme flips.
   await themeRun.elements.get("theme-light").click();
   assert.equal(storageMap.get("systemmonitor-theme-mode"), "light");
+  assert.ok(themeRun.document.cookie.includes("systemmonitor_theme_mode=light"), "theme mode must persist to first-party cookie");
   assert.equal(themeRun.docEl.getAttribute("data-theme"), "light");
   assert.equal(themeRun.elements.get("theme-light").getAttribute("aria-pressed"), "true");
   darkMQ.matches = true;
   mqChangeHandler();
   assert.equal(themeRun.docEl.getAttribute("data-theme"), "light");
+
+  // Cross-tab storage event updates theme immediately.
+  assert.equal(typeof storageEventHandler, "function", "app.js must listen for cross-tab storage events");
+  storageEventHandler({ key: "systemmonitor-theme-mode", newValue: "dark" });
+  assert.equal(themeRun.docEl.getAttribute("data-theme"), "dark");
+  assert.equal(themeRun.elements.get("theme-dark").getAttribute("aria-pressed"), "true");
+
+  // Cookie fallback: when localStorage throws, saved theme loads cleanly from document.cookie.
+  const cookieFallbackRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async () => ({ ok: true, status: 200, json: async () => sampleStatus }),
+    {
+      initialCookie: "systemmonitor_theme_mode=dark; systemmonitor_active_tab=alert",
+      localStorage: {
+        getItem() {
+          throw new Error("storage blocked");
+        },
+        setItem() {
+          throw new Error("storage blocked");
+        },
+      },
+      window: {
+        isSecureContext: true,
+        matchMedia: () => ({ matches: false }),
+      },
+    }
+  );
+  assert.equal(cookieFallbackRun.docEl.getAttribute("data-theme"), "dark", "theme must restore from cookie when localStorage fails");
+  assert.ok(cookieFallbackRun.elements.get("tab-panel-alert").classList.contains("tab-active"), "active mobile tab must restore from cookie fallback");
+  assert.equal(cookieFallbackRun.elements.get("tab-btn-alert").getAttribute("aria-selected"), "true");
+
+  // Scenario 4b: Mobile bottom navigation tabs, live alert count badge, dashboard hero KPIs, and threshold-colored bars (REQ-071, REQ-096, DES-132).
+  assert.equal(okRun.elements.get("hero-cpu-val").textContent, "12.5%");
+  assert.equal(okRun.elements.get("hero-mem-val").textContent, "50.0%");
+  assert.equal(okRun.elements.get("hero-health-val").textContent, "degraded");
+  assert.equal(okRun.elements.get("hero-alerts-val").textContent, "1");
+  assert.equal(okRun.elements.get("tab-alert-badge").textContent, "1");
+  assert.ok(!okRun.elements.get("tab-alert-badge").classList.contains("hidden"), "alert tab badge must show when active alerts > 0");
+  assert.ok(okRun.elements.get("cpu-bar").classList.contains("bar-level-ok"), "low CPU utilization must use ok threshold class");
+
+  await themeRun.elements.get("tab-btn-history").click();
+  assert.ok(themeRun.elements.get("tab-panel-history").classList.contains("tab-active"));
+  assert.ok(!themeRun.elements.get("tab-panel-dashboard").classList.contains("tab-active"));
+  assert.equal(themeRun.elements.get("tab-btn-history").getAttribute("aria-selected"), "true");
+  assert.equal(storageMap.get("systemmonitor-active-tab"), "history");
+
+  await themeRun.elements.get("tab-btn-system").click();
+  assert.ok(themeRun.elements.get("tab-panel-system").classList.contains("tab-active"));
+  assert.equal(themeRun.elements.get("tab-btn-system").getAttribute("aria-selected"), "true");
 
   // Scenario 5: Web Push registration, subscribe/unsubscribe flow, and iOS non-standalone guide (REQ-097, REQ-098).
   let currentSub = null;
@@ -706,6 +774,8 @@ async function main() {
   const gridLines = svg.children.filter((el) => el.getAttribute("class") === "history-grid-line");
   assert.equal(cpuBars.length, 3, "must render CPU bars only for non-null buckets");
   assert.equal(memBars.length, 3, "must render Memory bars only for non-null buckets");
+  assert.ok(cpuBars.every((el) => Number(el.getAttribute("rx")) > 0), "CPU histogram bars must have rounded top corners (rx)");
+  assert.ok(memBars.every((el) => Number(el.getAttribute("rx")) > 0), "Memory histogram bars must have rounded top corners (rx)");
   assert.equal(gridLines.length, 5, "must render 0%-100% horizontal gridlines");
   assert.ok(cpuBars.every((el) => el.namespaceURI === "svg-ns"), "SVG children must use parent SVG namespaceURI");
   assert.ok(histRun.elements.get("history-empty").classList.contains("hidden"), "empty state hidden when samples exist");
@@ -714,6 +784,8 @@ async function main() {
   assert.equal(histRun.elements.get("history-samples-kpi").textContent, "6 / 6");
   assert.equal(histRun.elements.get("history-bucket-kpi").textContent, "15m 0s");
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
+  assert.equal(histRun.elements.get("history-pan-left").disabled, true);
+  assert.equal(histRun.elements.get("history-pan-right").disabled, true);
 
   // 8b) Mouse-hover and tap inspection on populated and empty buckets (REQ-116).
   // Bucket 0 center: plot starts at x=46, plot width=738, 4 buckets => bucket 0 is [46, 230.5]
@@ -754,18 +826,47 @@ async function main() {
     }
   }
 
-  // 8d) Drag-to-zoom brush selection, zoom-safe polling, wheel zoom, +/- buttons, and Reset Zoom / dblclick (REQ-117).
+  // 8d) Drag-to-zoom brush selection with live preview, zoom-safe polling, pan buttons, bucket-anchored +/- zoom, touch pinch, touch swipe-pan, touch select mode, wheel zoom, and Reset Zoom / dblclick (REQ-117, TST-079).
   const countBeforeDrag = historyRequests.length;
   await svg.dispatchEvent("mousedown", { button: 0, clientX: 200 });
   await svg.dispatchEvent("mousemove", { clientX: 500 });
   const brush = svg.children.find((el) => el.getAttribute("id") === "history-brush");
+  const brushPreview = histRun.elements.get("history-brush-preview");
   assert.ok(!brush.classList.contains("hidden"), "dragging must display selection brush");
+  assert.ok(!brushPreview.classList.contains("hidden") && brushPreview.textContent.includes("UTC"), "dragging must show live time-range preview");
   await svg.dispatchEvent("mouseup", { clientX: 500 });
+  assert.ok(brushPreview.classList.contains("hidden"), "brush preview must hide after release");
   assert.equal(historyRequests.length, countBeforeDrag + 1, "drag release must re-query history");
   const dragUrl = historyRequests[historyRequests.length - 1];
   assert.ok(dragUrl.includes("from=") && dragUrl.includes("to=") && dragUrl.includes("buckets=72"), `drag zoom must query custom from/to: ${dragUrl}`);
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, false, "Reset Zoom must enable while zoomed");
+  assert.equal(histRun.elements.get("history-pan-left").disabled, false, "Pan left must enable while zoomed");
+  assert.equal(histRun.elements.get("history-pan-right").disabled, false, "Pan right must enable while zoomed");
   assert.ok(histRun.elements.get("history-range-label").textContent.startsWith("Zoomed:"), "range label must indicate zoomed state");
+
+  // Pan left and pan right shift the zoomed window earlier/later while keeping span.
+  const parseRange = (u) => {
+    const mFrom = u.match(/from=(\d+)/);
+    const mTo = u.match(/to=(\d+)/);
+    return { from: Number(mFrom[1]), to: Number(mTo[1]) };
+  };
+  const beforePan = parseRange(dragUrl);
+  await histRun.elements.get("history-pan-left").click();
+  const afterPanLeft = parseRange(historyRequests[historyRequests.length - 1]);
+  assert.ok(afterPanLeft.from < beforePan.from, "pan left must move start timestamp earlier");
+  assert.equal(afterPanLeft.to - afterPanLeft.from, beforePan.to - beforePan.from, "pan left must preserve zoom span");
+
+  await histRun.elements.get("history-pan-right").click();
+  const afterPanRight = parseRange(historyRequests[historyRequests.length - 1]);
+  assert.ok(afterPanRight.from > afterPanLeft.from, "pan right must move start timestamp later");
+
+  // 1-finger touch swipe-pan when zoomed shifts range.
+  const beforeTouchPan = parseRange(historyRequests[historyRequests.length - 1]);
+  await svg.dispatchEvent("touchstart", { touches: [{ clientX: 400, clientY: 120 }] });
+  await svg.dispatchEvent("touchmove", { touches: [{ clientX: 280, clientY: 122 }], preventDefault() {} });
+  await svg.dispatchEvent("touchend", { changedTouches: [{ clientX: 280, clientY: 122 }] });
+  const afterTouchPan = parseRange(historyRequests[historyRequests.length - 1]);
+  assert.ok(afterTouchPan.from > beforeTouchPan.from, "1-finger swipe left while zoomed must pan forward in time");
 
   // Background poll() while zoomed MUST NOT overwrite zoomed range (REQ-117).
   const histCountWhileZoomed = historyRequests.length;
@@ -777,15 +878,46 @@ async function main() {
   assert.equal(historyRequests.length, histCountWhileZoomed + 1, "wheel zoom must re-query history");
   assert.ok(historyRequests[historyRequests.length - 1].includes("from="));
 
-  // Zoom + and - buttons re-query custom ranges.
-  const countBeforeButtons = historyRequests.length;
+  // Reset then test selected-bucket-anchored + zoom (hover bucket 0 => anchors left instead of center).
+  await histRun.elements.get("history-zoom-reset").click();
+  await svg.dispatchEvent("mousemove", { clientX: 100 });
   await histRun.elements.get("history-zoom-in").click();
-  await histRun.elements.get("history-zoom-out").click();
-  assert.equal(historyRequests.length, countBeforeButtons + 2, "+ and - buttons must re-query history");
+  const anchoredZoom = parseRange(historyRequests[historyRequests.length - 1]);
+  const fullMid = (sampleHistory.from_unix + sampleHistory.to_unix) / 2;
+  const zoomedMid = (anchoredZoom.from + anchoredZoom.to) / 2;
+  assert.ok(zoomedMid < fullMid, "zoom in while hovering left bucket 0 must anchor toward earlier timestamps");
 
-  // Reset Zoom button restores selected preset window and disables reset button.
+  // Zoom - button expands range.
+  const countBeforeOut = historyRequests.length;
+  await histRun.elements.get("history-zoom-out").click();
+  assert.equal(historyRequests.length, countBeforeOut + 1, "- button must re-query history");
+
+  // 2-finger touch pinch-to-zoom (spreading fingers apart zooms in).
+  await histRun.elements.get("history-zoom-reset").click();
+  const countBeforePinch = historyRequests.length;
+  await svg.dispatchEvent("touchstart", { touches: [{ clientX: 350, clientY: 120 }, { clientX: 450, clientY: 120 }], preventDefault() {} });
+  await svg.dispatchEvent("touchmove", { touches: [{ clientX: 250, clientY: 120 }, { clientX: 550, clientY: 120 }], preventDefault() {} });
+  await svg.dispatchEvent("touchend", { touches: [] });
+  assert.equal(historyRequests.length, countBeforePinch + 1, "2-finger pinch must re-query zoomed range");
+  const pinchRange = parseRange(historyRequests[historyRequests.length - 1]);
+  assert.ok(pinchRange.to - pinchRange.from < sampleHistory.to_unix - sampleHistory.from_unix, "pinch-out gesture must zoom in");
+
+  // Touch drag-select mode toggle enables 1-finger region zoom on touch and resets mode after selection.
+  await histRun.elements.get("history-zoom-reset").click();
+  await histRun.elements.get("history-zoom-mode").click();
+  assert.equal(histRun.elements.get("history-zoom-mode").getAttribute("aria-pressed"), "true");
+  const countBeforeTouchSelect = historyRequests.length;
+  await svg.dispatchEvent("touchstart", { touches: [{ clientX: 220, clientY: 120 }], preventDefault() {} });
+  await svg.dispatchEvent("touchmove", { touches: [{ clientX: 460, clientY: 120 }], preventDefault() {} });
+  await svg.dispatchEvent("touchend", { changedTouches: [{ clientX: 460, clientY: 120 }] });
+  assert.equal(historyRequests.length, countBeforeTouchSelect + 1, "touch drag-select mode must zoom selected region");
+  assert.equal(histRun.elements.get("history-zoom-mode").getAttribute("aria-pressed"), "false", "touch drag-select mode must reset after drag");
+
+  // Reset Zoom button restores selected preset window and disables reset/pan buttons.
   await histRun.elements.get("history-zoom-reset").click();
   assert.equal(histRun.elements.get("history-zoom-reset").disabled, true);
+  assert.equal(histRun.elements.get("history-pan-left").disabled, true);
+  assert.equal(histRun.elements.get("history-pan-right").disabled, true);
   assert.equal(historyRequests[historyRequests.length - 1], "/api/v1/monitoring/history?window=1h&buckets=72");
 
   // Double-click also resets active zoom.

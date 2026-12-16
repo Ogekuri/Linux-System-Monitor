@@ -1,17 +1,21 @@
 /**
- * @brief Embedded responsive web dashboard, interactive history histogram, theme manager, and Web Push client.
- * @details Polls same-origin /api/v1/status and /api/v1/monitoring/history, renders a hover-inspectable and zoomable inline SVG CPU/memory histogram, manages prefers-color-scheme light/dark themes with localStorage persistence, registers /sw.js for background Web Push notifications, and emits deduplicated foreground fallback alerts.
- * @satisfies PRJ-013 PRJ-018 CTN-016 CTN-020 DES-114 DES-126 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117
+ * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
+ * @details Polls same-origin /api/v1/status and /api/v1/monitoring/history, renders live hero telemetry cards and a rounded inline SVG CPU/memory histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers /sw.js for Web Push, and emits deduplicated foreground fallback alerts.
+ * @satisfies PRJ-013 PRJ-018 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117
  */
 (function () {
   "use strict";
 
   const THEME_STORAGE_KEY = "systemmonitor-theme-mode";
+  const THEME_COOKIE_NAME = "systemmonitor_theme_mode";
+  const TAB_STORAGE_KEY = "systemmonitor-active-tab";
+  const TAB_COOKIE_NAME = "systemmonitor_active_tab";
   const THEME_COLORS = {
     light: "#f2f6fa",
     dark: "#03142a",
   };
   const VALID_THEME_MODES = ["auto", "light", "dark"];
+  const VALID_TABS = ["dashboard", "history", "alert", "system"];
   const HISTORY_WINDOWS = ["1h", "2h", "6h", "24h", "3d", "7d"];
   const HISTORY_DEFAULT_BUCKETS = 72;
   const HISTORY_MIN_ZOOM_SPAN_SEC = 30;
@@ -29,6 +33,7 @@
   const byId = (id) => document.getElementById(id);
 
   let currentThemeMode = "auto";
+  let currentActiveTab = "dashboard";
   let themeMediaQuery = null;
   let restBaseUrl = "";
   let pushState = {
@@ -54,6 +59,15 @@
     dragStartX: 0,
     dragCurrentX: 0,
     suppressNextClick: false,
+    touchZoomMode: false,
+    pinchActive: false,
+    pinchStartDist: 0,
+    pinchLastDist: 0,
+    pinchMidRatio: 0.5,
+    touchPanActive: false,
+    touchStartX: 0,
+    touchStartY: 0,
+    touchLastX: 0,
     bucketBgEls: [],
     crosshairEl: null,
     brushEl: null,
@@ -80,6 +94,68 @@
     }
   }
 
+  /**
+   * @brief Read one named first-party cookie value safely.
+   * @satisfies REQ-095 REQ-096
+   */
+  function safeReadCookie(name) {
+    try {
+      if (typeof document === "undefined" || !document || typeof document.cookie !== "string") {
+        return null;
+      }
+      const prefix = name + "=";
+      const parts = document.cookie.split(";");
+      for (const rawPart of parts) {
+        const part = rawPart.trim();
+        if (part.startsWith(prefix)) {
+          return decodeURIComponent(part.slice(prefix.length));
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * @brief Persist one first-party preference cookie with Lax SameSite and 1-year Max-Age.
+   * @satisfies REQ-095 REQ-096
+   */
+  function safeWriteCookie(name, value) {
+    try {
+      if (typeof document !== "undefined" && document) {
+        document.cookie = name + "=" + encodeURIComponent(value) + "; Max-Age=31536000; Path=/; SameSite=Lax";
+      }
+    } catch {
+      // Ignore restricted cookie contexts.
+    }
+  }
+
+  /**
+   * @brief Read a client preference from localStorage with first-party cookie fallback.
+   * @satisfies REQ-095 REQ-096
+   */
+  function readPersistentPref(storageKey, cookieName, allowed) {
+    const stored = safeReadStorage(storageKey);
+    if (stored && allowed.includes(stored)) {
+      return stored;
+    }
+    const cookieVal = safeReadCookie(cookieName);
+    if (cookieVal && allowed.includes(cookieVal)) {
+      return cookieVal;
+    }
+    return null;
+  }
+
+  /**
+   * @brief Write a client preference to both localStorage and first-party cookie storage.
+   * @satisfies REQ-095 REQ-096
+   */
+  function writePersistentPref(storageKey, cookieName, value) {
+    safeWriteStorage(storageKey, value);
+    safeWriteCookie(cookieName, value);
+  }
+
   function resolveEffectiveTheme(mode) {
     if (mode === "light" || mode === "dark") {
       return mode;
@@ -90,6 +166,10 @@
     return "light";
   }
 
+  /**
+   * @brief Apply the requested theme mode to document root, theme-color meta, buttons, and settings status.
+   * @satisfies REQ-095
+   */
   function applyTheme(mode) {
     currentThemeMode = VALID_THEME_MODES.includes(mode) ? mode : "auto";
     const resolved = resolveEffectiveTheme(currentThemeMode);
@@ -119,8 +199,17 @@
         btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
       }
     }
+
+    setText(
+      "settings-theme-status",
+      currentThemeMode === "auto" ? "auto (" + resolved + ")" : resolved
+    );
   }
 
+  /**
+   * @brief Initialize theme detection, dual-storage persistence, OS media listener, and cross-tab sync.
+   * @satisfies REQ-095
+   */
   function initTheme() {
     if (typeof window !== "undefined" && window && typeof window.matchMedia === "function") {
       themeMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -136,15 +225,76 @@
       }
     }
 
-    const saved = safeReadStorage(THEME_STORAGE_KEY);
-    applyTheme(VALID_THEME_MODES.includes(saved) ? saved : "auto");
+    const saved = readPersistentPref(THEME_STORAGE_KEY, THEME_COOKIE_NAME, VALID_THEME_MODES);
+    applyTheme(saved || "auto");
 
     for (const candidate of VALID_THEME_MODES) {
       const btn = byId("theme-" + candidate);
       if (btn && typeof btn.addEventListener === "function") {
         btn.addEventListener("click", () => {
-          safeWriteStorage(THEME_STORAGE_KEY, candidate);
+          writePersistentPref(THEME_STORAGE_KEY, THEME_COOKIE_NAME, candidate);
           applyTheme(candidate);
+        });
+      }
+    }
+
+    if (typeof window !== "undefined" && window && typeof window.addEventListener === "function") {
+      window.addEventListener("storage", (evt) => {
+        if (evt && evt.key === THEME_STORAGE_KEY && VALID_THEME_MODES.includes(evt.newValue)) {
+          safeWriteCookie(THEME_COOKIE_NAME, evt.newValue);
+          applyTheme(evt.newValue);
+        }
+      });
+    }
+  }
+
+  /**
+   * @brief Activate one mobile bottom navigation tab panel and sync ARIA tab states.
+   * @satisfies REQ-096
+   */
+  function applyActiveTab(tabId) {
+    currentActiveTab = VALID_TABS.includes(tabId) ? tabId : "dashboard";
+
+    for (const candidate of VALID_TABS) {
+      const isSelected = candidate === currentActiveTab;
+      const panel = byId("tab-panel-" + candidate);
+      if (panel && panel.classList) {
+        if (isSelected) {
+          panel.classList.add("tab-active");
+        } else {
+          panel.classList.remove("tab-active");
+        }
+      }
+      const btn = byId("tab-btn-" + candidate);
+      if (btn) {
+        if (btn.classList) {
+          if (isSelected) {
+            btn.classList.add("active");
+          } else {
+            btn.classList.remove("active");
+          }
+        }
+        if (typeof btn.setAttribute === "function") {
+          btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+        }
+      }
+    }
+  }
+
+  /**
+   * @brief Initialize mobile bottom tab navigation with persistent active tab state.
+   * @satisfies REQ-096
+   */
+  function initMobileTabs() {
+    const savedTab = readPersistentPref(TAB_STORAGE_KEY, TAB_COOKIE_NAME, VALID_TABS);
+    applyActiveTab(savedTab || "dashboard");
+
+    for (const candidate of VALID_TABS) {
+      const btn = byId("tab-btn-" + candidate);
+      if (btn && typeof btn.addEventListener === "function") {
+        btn.addEventListener("click", () => {
+          writePersistentPref(TAB_STORAGE_KEY, TAB_COOKIE_NAME, candidate);
+          applyActiveTab(candidate);
         });
       }
     }
@@ -502,16 +652,34 @@
     if (!mon || typeof mon !== "object") {
       return;
     }
+    const activeCount = mon.active_modules != null ? Number(mon.active_modules) : 0;
     setText("monitoring-poll-interval", mon.poll_interval_sec != null ? String(mon.poll_interval_sec) + "s" : "--");
-    setText("monitoring-active-modules", mon.active_modules != null ? String(mon.active_modules) : "0");
+    setText("monitoring-active-modules", String(activeCount));
     setText("monitoring-dropped-samples", String(mon.dropped_samples || 0));
+    setText("hero-modules-chip", String(activeCount) + " modules");
+
+    const modules = Array.isArray(mon.modules) ? mon.modules : [];
+    let overallHealth = "healthy";
+    for (const mod of modules) {
+      if (mod.last_error) {
+        overallHealth = "error";
+        break;
+      }
+      if (mod.last_sample && mod.last_sample.healthy === false) {
+        overallHealth = mod.last_sample.state || "degraded";
+        break;
+      }
+    }
+    if (modules.length === 0) {
+      overallHealth = "idle";
+    }
+    setText("hero-health-val", overallHealth);
 
     const tbody = byId("monitoring-body");
     if (!tbody) {
       return;
     }
     tbody.textContent = "";
-    const modules = Array.isArray(mon.modules) ? mon.modules : [];
     if (modules.length === 0) {
       const tr = document.createElement("tr");
       appendCell(tr, "No monitoring modules registered.");
@@ -546,13 +714,32 @@
     if (!alerting || typeof alerting !== "object") {
       return;
     }
+    const activeAlerts = Number(alerting.active_alerts || 0);
     setText("alerting-enabled", alerting.enabled ? "enabled" : "disabled");
     setText("alerting-pushover-status", alerting.pushover_configured ? "configured" : "not configured");
     const wpLabel = alerting.web_push_enabled
       ? "enabled (" + String(alerting.web_push_subscribers || 0) + " subscribed)"
       : "disabled";
     setText("alerting-webpush-status", wpLabel);
-    setText("alerting-active-count", String(alerting.active_alerts || 0));
+    setText("alerting-active-count", String(activeAlerts));
+    setText("hero-alerts-val", String(activeAlerts));
+    setText(
+      "hero-alerts-meta",
+      "Alerting: " + (alerting.enabled ? "enabled" : "disabled") + " · " + String(alerting.notifications_last_hour || 0) + "/" + String(alerting.max_notifications_per_hour || 0) + "h"
+    );
+
+    const tabBadge = byId("tab-alert-badge");
+    if (tabBadge) {
+      tabBadge.textContent = String(activeAlerts);
+      if (tabBadge.classList) {
+        if (activeAlerts > 0) {
+          tabBadge.classList.remove("hidden");
+        } else {
+          tabBadge.classList.add("hidden");
+        }
+      }
+    }
+
     setText(
       "alerting-rate-usage",
       String(alerting.notifications_last_hour || 0) + " / " + String(alerting.max_notifications_per_hour || 0) + " per hour"
@@ -609,6 +796,10 @@
     }
   }
 
+  /**
+   * @brief Update a meter bar fill width and threshold severity class (ok/warn/err).
+   * @satisfies DES-132 REQ-071
+   */
   function setBar(id, pct) {
     const el = byId(id);
     if (!el || !el.style) {
@@ -616,6 +807,18 @@
     }
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
     el.style.width = clamped.toFixed(1) + "%";
+    if (el.classList) {
+      el.classList.remove("bar-level-ok");
+      el.classList.remove("bar-level-warn");
+      el.classList.remove("bar-level-err");
+      if (clamped >= 85) {
+        el.classList.add("bar-level-err");
+      } else if (clamped >= 65) {
+        el.classList.add("bar-level-warn");
+      } else {
+        el.classList.add("bar-level-ok");
+      }
+    }
   }
 
   /**
@@ -665,6 +868,11 @@
       pad2(d.getUTCSeconds()) +
       " UTC"
     );
+  }
+
+  function formatUtcShortTime(unixSec) {
+    const d = new Date(unixSec * 1000);
+    return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + ":" + pad2(d.getUTCSeconds());
   }
 
   function formatBucketTimeRange(bucket) {
@@ -735,7 +943,7 @@
   }
 
   /**
-   * @brief Synchronize window button aria-pressed states, zoom reset button, and range badge.
+   * @brief Synchronize window buttons, pan/zoom controls, touch select toggle, and range badge.
    * @satisfies REQ-115 REQ-117
    */
   function updateHistoryControlsUI() {
@@ -757,12 +965,43 @@
       }
     }
 
+    const zoomed = isHistoryZoomed();
     const resetBtn = byId("history-zoom-reset");
     if (resetBtn) {
-      resetBtn.disabled = !isHistoryZoomed();
+      resetBtn.disabled = !zoomed;
+    }
+    const panLeftBtn = byId("history-pan-left");
+    if (panLeftBtn) {
+      panLeftBtn.disabled = !zoomed;
+    }
+    const panRightBtn = byId("history-pan-right");
+    if (panRightBtn) {
+      panRightBtn.disabled = !zoomed;
     }
 
-    if (isHistoryZoomed()) {
+    const modeBtn = byId("history-zoom-mode");
+    if (modeBtn) {
+      if (modeBtn.classList) {
+        if (historyState.touchZoomMode) {
+          modeBtn.classList.add("active");
+        } else {
+          modeBtn.classList.remove("active");
+        }
+      }
+      if (typeof modeBtn.setAttribute === "function") {
+        modeBtn.setAttribute("aria-pressed", historyState.touchZoomMode ? "true" : "false");
+      }
+    }
+    const svg = byId("history-chart");
+    if (svg && svg.classList) {
+      if (historyState.touchZoomMode) {
+        svg.classList.add("touch-zoom-mode");
+      } else {
+        svg.classList.remove("touch-zoom-mode");
+      }
+    }
+
+    if (zoomed) {
       setText(
         "history-range-label",
         "Zoomed: " + formatUtcTimestamp(historyState.zoomFrom) + " - " + formatUtcTimestamp(historyState.zoomTo)
@@ -873,7 +1112,7 @@
   }
 
   /**
-   * @brief Render grouped CPU and memory histogram bars, 0%-100% grid, axes, KPIs, and empty state.
+   * @brief Render rounded grouped CPU and memory histogram bars, 0%-100% grid, axes, KPIs, and empty state.
    * @satisfies PRJ-018 DES-141 REQ-114
    */
   function renderHistoryChart(data) {
@@ -899,6 +1138,7 @@
     if (tooltip && tooltip.classList) {
       tooltip.classList.add("hidden");
     }
+    hideBrushPreview();
 
     if (!svg) {
       return;
@@ -959,13 +1199,14 @@
       }
     }
 
-    // Grouped CPU and Memory histogram bars per bucket.
+    // Grouped CPU and Memory histogram bars per bucket with rounded tops.
     if (buckets.length > 0) {
       const slotWidth = CHART_PLOT_WIDTH / buckets.length;
       const groupPad = Math.min(3, slotWidth * 0.14);
       const innerWidth = Math.max(2, slotWidth - groupPad * 2);
       const barGap = innerWidth >= 6 ? 1 : 0;
       const barWidth = Math.max(1, (innerWidth - barGap) / 2);
+      const barRadius = Math.min(2.5, barWidth / 2).toFixed(2);
 
       for (let i = 0; i < buckets.length; i += 1) {
         const bucket = buckets[i];
@@ -993,6 +1234,7 @@
           bar.setAttribute("y", barY.toFixed(2));
           bar.setAttribute("width", barWidth.toFixed(2));
           bar.setAttribute("height", barH.toFixed(2));
+          bar.setAttribute("rx", barRadius);
           svg.appendChild(bar);
         }
 
@@ -1008,6 +1250,7 @@
           bar.setAttribute("y", barY.toFixed(2));
           bar.setAttribute("width", barWidth.toFixed(2));
           bar.setAttribute("height", barH.toFixed(2));
+          bar.setAttribute("rx", barRadius);
           svg.appendChild(bar);
         }
       }
@@ -1068,6 +1311,8 @@
     let clientX = 0;
     if (evt && evt.touches && evt.touches.length > 0 && typeof evt.touches[0].clientX === "number") {
       clientX = evt.touches[0].clientX;
+    } else if (evt && evt.changedTouches && evt.changedTouches.length > 0 && typeof evt.changedTouches[0].clientX === "number") {
+      clientX = evt.changedTouches[0].clientX;
     } else if (evt && typeof evt.clientX === "number") {
       clientX = evt.clientX;
     }
@@ -1091,24 +1336,74 @@
     return Math.floor(ratio * data.buckets.length);
   }
 
-  function updateBrushRect() {
-    const brush = historyState.brushEl;
-    if (!brush) {
+  function updateBrushPreview(x1, x2) {
+    const preview = byId("history-brush-preview");
+    const data = historyState.data;
+    if (!preview || !data || typeof data.from_unix !== "number" || typeof data.to_unix !== "number") {
       return;
     }
+    if (x2 - x1 < 4) {
+      hideBrushPreview();
+      return;
+    }
+    const baseFrom = isHistoryZoomed() ? historyState.zoomFrom : data.from_unix;
+    const baseTo = isHistoryZoomed() ? historyState.zoomTo : data.to_unix;
+    const span = Math.max(1, baseTo - baseFrom);
+    const r1 = clampNumber((x1 - CHART_PAD_LEFT) / CHART_PLOT_WIDTH, 0, 1);
+    const r2 = clampNumber((x2 - CHART_PAD_LEFT) / CHART_PLOT_WIDTH, 0, 1);
+    const selFrom = Math.floor(baseFrom + r1 * span);
+    const selTo = Math.ceil(baseFrom + r2 * span);
+    const selSpan = Math.max(1, selTo - selFrom);
+    preview.textContent =
+      formatUtcShortTime(selFrom) + " - " + formatUtcShortTime(selTo) + " UTC (" + formatDuration(selSpan) + ")";
+    if (preview.classList) {
+      preview.classList.remove("hidden");
+    }
+  }
+
+  function hideBrushPreview() {
+    const preview = byId("history-brush-preview");
+    if (preview && preview.classList) {
+      preview.classList.add("hidden");
+    }
+  }
+
+  function updateBrushRect() {
+    const brush = historyState.brushEl;
     const x1 = Math.min(historyState.dragStartX, historyState.dragCurrentX);
     const x2 = Math.max(historyState.dragStartX, historyState.dragCurrentX);
-    brush.setAttribute("x", x1.toFixed(2));
-    brush.setAttribute("width", Math.max(1, x2 - x1).toFixed(2));
-    if (brush.classList) {
-      brush.classList.remove("hidden");
+    if (brush) {
+      brush.setAttribute("x", x1.toFixed(2));
+      brush.setAttribute("width", Math.max(1, x2 - x1).toFixed(2));
+      if (brush.classList) {
+        brush.classList.remove("hidden");
+      }
     }
+    updateBrushPreview(x1, x2);
   }
 
   function hideBrushRect() {
     if (historyState.brushEl && historyState.brushEl.classList) {
       historyState.brushEl.classList.add("hidden");
     }
+    hideBrushPreview();
+  }
+
+  /**
+   * @brief Compute the zoom anchor ratio using the currently inspected bucket when active, else center (0.5).
+   * @satisfies REQ-117
+   */
+  function getZoomAnchorRatio() {
+    const data = historyState.data;
+    if (
+      historyState.hoveredIndex >= 0 &&
+      data &&
+      Array.isArray(data.buckets) &&
+      data.buckets.length > 0
+    ) {
+      return clampNumber((historyState.hoveredIndex + 0.5) / data.buckets.length, 0, 1);
+    }
+    return 0.5;
   }
 
   /**
@@ -1168,6 +1463,24 @@
     await applyZoomRange(nextFrom, nextTo);
   }
 
+  /**
+   * @brief Pan the active zoomed time range horizontally by a signed fraction of its span.
+   * @satisfies REQ-117
+   */
+  async function panHistoryByRatio(deltaRatio) {
+    if (!isHistoryZoomed()) {
+      return;
+    }
+    const span = Math.max(HISTORY_MIN_ZOOM_SPAN_SEC, historyState.zoomTo - historyState.zoomFrom);
+    const shift = Math.round(span * deltaRatio);
+    if (shift === 0) {
+      return;
+    }
+    const nextFrom = Math.max(0, historyState.zoomFrom + shift);
+    const nextTo = nextFrom + span;
+    await applyZoomRange(nextFrom, nextTo);
+  }
+
   async function resetHistoryZoom() {
     if (!isHistoryZoomed()) {
       return;
@@ -1189,9 +1502,15 @@
     await fetchHistory();
   }
 
+  function touchDistance(t0, t1) {
+    const dx = (t1.clientX || 0) - (t0.clientX || 0);
+    const dy = (t1.clientY || 0) - (t0.clientY || 0);
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
   /**
-   * @brief Wire time-window selectors, zoom controls, drag-brush selection, wheel zoom, and hover/tap inspection.
-   * @satisfies DES-141 REQ-115 REQ-116 REQ-117
+   * @brief Wire time-window selectors, pan/zoom toolbar, drag-brush with preview, wheel zoom, 2-finger pinch, swipe-pan, and hover/tap inspection.
+   * @satisfies DES-141 DES-142 REQ-115 REQ-116 REQ-117
    */
   function initHistoryControls() {
     updateHistoryControlsUI();
@@ -1203,13 +1522,28 @@
       }
     }
 
+    const panLeftBtn = byId("history-pan-left");
+    if (panLeftBtn && typeof panLeftBtn.addEventListener === "function") {
+      panLeftBtn.addEventListener("click", () => panHistoryByRatio(-0.35));
+    }
+    const panRightBtn = byId("history-pan-right");
+    if (panRightBtn && typeof panRightBtn.addEventListener === "function") {
+      panRightBtn.addEventListener("click", () => panHistoryByRatio(0.35));
+    }
     const zoomInBtn = byId("history-zoom-in");
     if (zoomInBtn && typeof zoomInBtn.addEventListener === "function") {
-      zoomInBtn.addEventListener("click", () => zoomByFactor(0.5, 0.5));
+      zoomInBtn.addEventListener("click", () => zoomByFactor(0.5, getZoomAnchorRatio()));
     }
     const zoomOutBtn = byId("history-zoom-out");
     if (zoomOutBtn && typeof zoomOutBtn.addEventListener === "function") {
-      zoomOutBtn.addEventListener("click", () => zoomByFactor(2.0, 0.5));
+      zoomOutBtn.addEventListener("click", () => zoomByFactor(2.0, getZoomAnchorRatio()));
+    }
+    const zoomModeBtn = byId("history-zoom-mode");
+    if (zoomModeBtn && typeof zoomModeBtn.addEventListener === "function") {
+      zoomModeBtn.addEventListener("click", () => {
+        historyState.touchZoomMode = !historyState.touchZoomMode;
+        updateHistoryControlsUI();
+      });
     }
     const zoomResetBtn = byId("history-zoom-reset");
     if (zoomResetBtn && typeof zoomResetBtn.addEventListener === "function") {
@@ -1296,9 +1630,110 @@
     });
 
     svg.addEventListener("touchstart", (evt) => {
-      const idx = svgXToBucketIndex(eventToSvgX(evt, svg));
-      if (idx >= 0) {
-        showBucketTooltip(idx);
+      const touches = evt && evt.touches ? evt.touches : [];
+      if (touches.length === 2) {
+        if (evt && typeof evt.preventDefault === "function") {
+          evt.preventDefault();
+        }
+        historyState.pinchActive = true;
+        historyState.dragging = false;
+        historyState.touchPanActive = false;
+        historyState.pinchStartDist = touchDistance(touches[0], touches[1]);
+        historyState.pinchLastDist = historyState.pinchStartDist;
+        const midX = eventToSvgX({ clientX: ((touches[0].clientX || 0) + (touches[1].clientX || 0)) / 2 }, svg);
+        historyState.pinchMidRatio = clampNumber((midX - CHART_PAD_LEFT) / CHART_PLOT_WIDTH, 0, 1);
+        hideBucketTooltip();
+        hideBrushRect();
+        return;
+      }
+      if (touches.length === 1) {
+        const x = eventToSvgX(evt, svg);
+        if (historyState.touchZoomMode) {
+          if (evt && typeof evt.preventDefault === "function") {
+            evt.preventDefault();
+          }
+          historyState.dragging = true;
+          historyState.dragStartX = x;
+          historyState.dragCurrentX = x;
+          hideBucketTooltip();
+          updateBrushRect();
+          return;
+        }
+        historyState.touchStartX = touches[0].clientX || 0;
+        historyState.touchStartY = touches[0].clientY || 0;
+        historyState.touchLastX = historyState.touchStartX;
+        historyState.touchPanActive = false;
+        const idx = svgXToBucketIndex(x);
+        if (idx >= 0) {
+          showBucketTooltip(idx);
+        }
+      }
+    });
+
+    svg.addEventListener("touchmove", (evt) => {
+      const touches = evt && evt.touches ? evt.touches : [];
+      if (historyState.pinchActive && touches.length === 2) {
+        if (evt && typeof evt.preventDefault === "function") {
+          evt.preventDefault();
+        }
+        historyState.pinchLastDist = touchDistance(touches[0], touches[1]);
+        return;
+      }
+      if (historyState.dragging && touches.length >= 1) {
+        if (evt && typeof evt.preventDefault === "function") {
+          evt.preventDefault();
+        }
+        historyState.dragCurrentX = eventToSvgX(evt, svg);
+        updateBrushRect();
+        return;
+      }
+      if (isHistoryZoomed() && touches.length === 1) {
+        const curX = touches[0].clientX || 0;
+        const curY = touches[0].clientY || 0;
+        const dx = curX - historyState.touchStartX;
+        const dy = curY - historyState.touchStartY;
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+          if (evt && typeof evt.preventDefault === "function") {
+            evt.preventDefault();
+          }
+          historyState.touchPanActive = true;
+          historyState.touchLastX = curX;
+        }
+      }
+    });
+
+    svg.addEventListener("touchend", async (evt) => {
+      if (historyState.pinchActive) {
+        historyState.pinchActive = false;
+        if (historyState.pinchStartDist > 10 && historyState.pinchLastDist > 10) {
+          const scale = clampNumber(historyState.pinchStartDist / historyState.pinchLastDist, 0.2, 4.0);
+          if (Math.abs(scale - 1) > 0.08) {
+            await zoomByFactor(scale, historyState.pinchMidRatio);
+          }
+        }
+        return;
+      }
+      if (historyState.dragging) {
+        await finishDrag(evt);
+        if (historyState.touchZoomMode) {
+          historyState.touchZoomMode = false;
+          updateHistoryControlsUI();
+        }
+        return;
+      }
+      if (historyState.touchPanActive) {
+        historyState.touchPanActive = false;
+        const dx = historyState.touchLastX - historyState.touchStartX;
+        let widthPx = CHART_PLOT_WIDTH;
+        if (typeof svg.getBoundingClientRect === "function") {
+          const rect = svg.getBoundingClientRect();
+          if (rect && rect.width > 0) {
+            widthPx = rect.width * (CHART_PLOT_WIDTH / CHART_WIDTH);
+          }
+        }
+        if (Math.abs(dx) >= 12 && widthPx > 0) {
+          await panHistoryByRatio(-dx / widthPx);
+        }
       }
     });
 
@@ -1334,10 +1769,13 @@
     setText("app-listen-addr", app.listen_address || app.http_address || app.rest_address || "--");
     setText("app-routes", "UI: / | REST: /api/v1/*");
 
+    const threads = Array.isArray(data.threads) ? data.threads : [];
+    const runningWorkers = threads.filter((w) => w && w.state === "running").length;
+    setText("hero-workers-chip", String(runningWorkers) + "/" + String(threads.length) + " workers");
+
     const tbody = byId("threads-body");
     if (tbody) {
       tbody.textContent = "";
-      const threads = Array.isArray(data.threads) ? data.threads : [];
       for (const worker of threads) {
         const tr = document.createElement("tr");
 
@@ -1377,16 +1815,21 @@
     const cpu = sys.cpu || {};
     const mem = sys.memory || {};
 
+    const loadText = [load.load1, load.load5, load.load15]
+      .map((v) => (typeof v === "number" ? v.toFixed(2) : "--"))
+      .join(" / ");
     setText("sys-hostname", sys.hostname || "--");
     setText("sys-cores", cpu.cores != null ? String(cpu.cores) : "--");
-    setText(
-      "sys-load",
-      [load.load1, load.load5, load.load15].map((v) => (typeof v === "number" ? v.toFixed(2) : "--")).join(" / ")
-    );
+    setText("sys-load", loadText);
     setText("sys-uptime", formatDuration(sys.uptime_seconds));
+
+    setText("hero-cpu-cores", cpu.cores != null ? String(cpu.cores) + " cores" : "-- cores");
+    setText("hero-cpu-meta", "Load: " + loadText);
+    setText("hero-host-meta", "Host: " + (sys.hostname || "--") + " · up " + formatDuration(sys.uptime_seconds));
 
     const cpuPct = typeof cpu.usage_percent === "number" ? cpu.usage_percent : 0;
     setText("cpu-summary", cpuPct.toFixed(1) + "%");
+    setText("hero-cpu-val", cpuPct.toFixed(1) + "%");
     setBar("cpu-bar", cpuPct);
     setText(
       "cpu-breakdown",
@@ -1397,6 +1840,8 @@
 
     const memPct = typeof mem.used_percent === "number" ? mem.used_percent : 0;
     setText("mem-summary", memPct.toFixed(1) + "%");
+    setText("hero-mem-val", memPct.toFixed(1) + "%");
+    setText("hero-mem-meta", formatBytes(mem.used_bytes) + " / " + formatBytes(mem.total_bytes));
     setBar("mem-bar", memPct);
     setText(
       "mem-breakdown",
@@ -1406,6 +1851,7 @@
 
     const swapPct = typeof mem.swap_used_percent === "number" ? mem.swap_used_percent : 0;
     setText("swap-summary", swapPct.toFixed(1) + "%");
+    setText("hero-swap-chip", "Swap " + swapPct.toFixed(0) + "%");
     setBar("swap-bar", swapPct);
     setText(
       "swap-breakdown",
@@ -1420,6 +1866,7 @@
 
   async function start() {
     initTheme();
+    initMobileTabs();
     initHistoryControls();
     updateClock();
     setInterval(updateClock, 1000);

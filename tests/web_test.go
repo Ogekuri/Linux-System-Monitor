@@ -346,6 +346,17 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 		t.Fatalf("invalid manifest JSON: %v", err)
 	}
 	equal(t, manifest["display"].(string), "standalone")
+	has180Icon := false
+	if icons, ok := manifest["icons"].([]any); ok {
+		for _, entry := range icons {
+			if m, ok := entry.(map[string]any); ok && m["sizes"] == "180x180" {
+				has180Icon = true
+			}
+		}
+	}
+	if !has180Icon {
+		t.Fatalf("manifest.webmanifest must include a 180x180 icon entry")
+	}
 
 	// 2) /sw.js Service-Worker-Allowed and Cache-Control headers.
 	swRec := httptest.NewRecorder()
@@ -379,9 +390,10 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 		"/icons/icon-256x256.png",
 		"/icons/icon-400x400.png",
 		"/icons/icon-512x512.png",
-		"/icons/apple-touch-icon-180x180.png",
-		"/icons/apple-touch-icon-167x167.png",
+		"/icons/apple-touch-icon-120x120.png",
 		"/icons/apple-touch-icon-152x152.png",
+		"/icons/apple-touch-icon-167x167.png",
+		"/icons/apple-touch-icon-180x180.png",
 		"/icons/icon-maskable-192x192.png",
 		"/icons/icon-maskable-512x512.png",
 	} {
@@ -399,6 +411,42 @@ func TestHTTPPWAAssetsHeadersAndCORS(t *testing.T) {
 			if a != 0xffff {
 				t.Fatalf("%s corner pixel must be opaque, got alpha=%d", iconPath, a)
 			}
+		}
+	}
+
+	// 3b) Explicit root iOS /apple-touch-icon*.png routes with image/png, Cache-Control, exact sizes, and opaque corners (REQ-068, REQ-097, DES-131).
+	for _, tc := range []struct {
+		route string
+		size  int
+	}{
+		{"/apple-touch-icon.png", 180},
+		{"/apple-touch-icon-precomposed.png", 180},
+		{"/apple-touch-icon-180x180.png", 180},
+		{"/apple-touch-icon-180x180-precomposed.png", 180},
+		{"/apple-touch-icon-167x167.png", 167},
+		{"/apple-touch-icon-152x152.png", 152},
+		{"/apple-touch-icon-152x152-precomposed.png", 152},
+		{"/apple-touch-icon-120x120.png", 120},
+		{"/apple-touch-icon-120x120-precomposed.png", 120},
+	} {
+		rec := httptest.NewRecorder()
+		httpHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.route, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", tc.route, rec.Code)
+		}
+		equal(t, rec.Header().Get("Content-Type"), "image/png")
+		equal(t, rec.Header().Get("Cache-Control"), "public, max-age=86400")
+		img, err := png.Decode(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("GET %s invalid PNG: %v", tc.route, err)
+		}
+		bounds := img.Bounds()
+		if bounds.Dx() != tc.size || bounds.Dy() != tc.size {
+			t.Fatalf("GET %s expected %dx%d PNG, got %dx%d", tc.route, tc.size, tc.size, bounds.Dx(), bounds.Dy())
+		}
+		_, _, _, a := img.At(0, 0).RGBA()
+		if a != 0xffff {
+			t.Fatalf("%s corner pixel must be opaque, got alpha=%d", tc.route, a)
 		}
 	}
 
