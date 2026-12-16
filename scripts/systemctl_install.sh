@@ -1,5 +1,5 @@
 #!/bin/bash
-# VERSION: 0.3.4
+# VERSION: 0.4.0
 # AUTHORS: Ogekuri
 # @brief Install, enable, and start the systemmonitor systemd user service.
 # @satisfies PRJ-011 CTN-015 DES-115 DES-116 DES-117 DES-118 REQ-072
