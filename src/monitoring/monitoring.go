@@ -66,6 +66,10 @@ type Config struct {
 	SysctlInterval       time.Duration
 	DiskEnabled          bool
 	DiskInterval         time.Duration
+	NTPEnabled           bool
+	NTPInterval          time.Duration
+	FilesEnabled         bool
+	FilesInterval        time.Duration
 	ProbeTimeout         time.Duration
 }
 
@@ -73,7 +77,7 @@ type Config struct {
 // @brief Construct default monitoring runtime settings.
 // @details Defaults to 15s polling interval, all pluggable monitoring modules enabled, canonical per-module cadences, and 5s bounded probe timeout.
 // @return Default Config value.
-// @satisfies REQ-074 REQ-107 REQ-133 REQ-142 DES-121 DES-138 DES-149
+// @satisfies REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 DES-121 DES-138 DES-149
 func DefaultConfig() Config {
 	return Config{
 		PollInterval:         defaultPollInterval,
@@ -94,12 +98,16 @@ func DefaultConfig() Config {
 		SysctlInterval:       defaultSysctlInterval,
 		DiskEnabled:          true,
 		DiskInterval:         defaultDiskInterval,
+		NTPEnabled:           true,
+		NTPInterval:          defaultNTPInterval,
+		FilesEnabled:         true,
+		FilesInterval:        defaultFilesInterval,
 		ProbeTimeout:         defaultProbeTimeout,
 	}
 }
 
 // @brief Normalize unset timing durations to safe bounded defaults.
-// @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-107 REQ-133 REQ-142
+// @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-107 REQ-133 REQ-142 REQ-148
 func (c Config) normalized() Config {
 	if c.PollInterval <= 0 {
 		c.PollInterval = defaultPollInterval
@@ -127,6 +135,12 @@ func (c Config) normalized() Config {
 	}
 	if c.DiskInterval <= 0 {
 		c.DiskInterval = defaultDiskInterval
+	}
+	if c.NTPInterval <= 0 {
+		c.NTPInterval = defaultNTPInterval
+	}
+	if c.FilesInterval <= 0 {
+		c.FilesInterval = defaultFilesInterval
 	}
 	if c.ProbeTimeout <= 0 {
 		c.ProbeTimeout = defaultProbeTimeout

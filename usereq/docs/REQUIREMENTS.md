@@ -80,6 +80,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-020**: MUST provide automatic periodic self-update in Linux service mode (`--serve`), replacing `systemmonitor` and `sysmon` atomically, emitting an update notification, and triggering a systemd restart.
 - **PRJ-021**: MUST provide a multi-target declarative monitoring framework with pluggable unprivileged `systemd_units`, `http_tls`, and `dns` modules driven by an optional checks file and surfaced in REST and Web UI.
 - **PRJ-022**: MUST provide unprivileged real-time `sockets`, `network`, `sysctl`, and `disk` monitoring modules built on the declarative multi-target framework for Linux host and network health verification.
+- **PRJ-023**: MUST provide unprivileged `ntp` kernel clock synchronization and declarative `files` status/JSON monitoring modules for operational readiness and decoupled job-status observability.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -107,6 +108,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-023**: MUST implement the automatic service self-updater using only Go standard library packages without adding third-party dependencies or altering `version_check` constraints (`CTN-006`..`CTN-008`).
 - **CTN-024**: MUST implement the multi-target monitoring framework, declarative checks loader, and `systemd_units`, `http_tls`, and `dns` modules using only Go standard library packages without root privileges or client private keys.
 - **CTN-025**: MUST implement `sockets`, `network`, `sysctl`, and `disk` modules using only Go standard library packages reading Linux procfs, net interfaces, and statfs without root privileges or `net/http` imports.
+- **CTN-026**: MUST implement `ntp` and `files` modules using only Go standard library packages via read-only `syscall.Adjtimex` and unprivileged file reads without violating `NoNewPrivileges=true` (`DES-117`) or `CTN-019`.
 
 ## 3. Requirements
 
@@ -308,6 +310,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-158**: MUST implement `sysctl` in `src/monitoring/sysctl.go` reading `/proc/sys/` parameters with injectable `procRoot`, supporting exact keys and single-segment interface wildcard checks against expected values.
 - **DES-159**: MUST implement `disk` in `src/monitoring/disk.go` querying mount-point utilization via an injectable `Statfs` provider against `max_used_percent` and `min_free_bytes` thresholds.
 - **DES-160**: MUST register `sockets`, `network`, `sysctl`, and `disk` in `src/service/supervisor.go` with injectable hooks and extend `checks_config.go`, `src/cli/config.go`, and `src/service/config.go` for live `SIGHUP` reloads.
+- **DES-161**: MUST implement `ntp` in `src/monitoring/ntp.go` querying kernel clock state via an injectable read-only `Adjtimex` provider verifying `STA_UNSYNC` clearance and bounded clock offset.
+- **DES-162**: MUST implement `files` in `src/monitoring/files.go` supporting unprivileged file existence/absence, `mtime` or JSON timestamp freshness, and typed JSON field assertions with bounded read sizes.
+- **DES-163**: MUST register `ntp` and `files` in `src/service/supervisor.go` with injectable hooks and extend `checks_config.go`, `src/cli/config.go`, and `src/service/config.go` for live `SIGHUP` reloads.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -483,6 +488,10 @@ Options:
 - **REQ-145**: MUST probe configured interface UP state and IPv4 addresses plus longest-prefix-match IPv4 egress route devices from `/proc/net/route` in `network`, emitting one sample per rule (`key: network:<name>`).
 - **REQ-146**: MUST probe configured kernel `/proc/sys/` keys (supporting single-segment `*` wildcards such as `net.ipv4.conf.*.rp_filter`) in `sysctl`, emitting one sample per rule (`key: sysctl:<name>`).
 - **REQ-147**: MUST probe configured mount points in `disk`, reporting `used_percent`, `free_bytes`, and `total_bytes` metrics (`key: disk:<name>`) and marking unhealthy when `used_percent > max_used_percent` or `free_bytes < min_free_bytes`.
+- **REQ-148**: MUST define in section `monitoring` parameters `ntp-enabled`, `files-enabled` (Selection `yes`/`no`, default `yes`) and `ntp-interval-sec`, `files-interval-sec` (Integer `1..3600`, defaults `60`/`60`).
+- **REQ-149**: MUST validate `ntp` and `files` sections in `checks.json`, rejecting invalid offset bounds, relative file paths, unsupported modes, negative `max_age_sec`, or empty JSON assertion field paths.
+- **REQ-150**: MUST probe Linux kernel NTP synchronization via read-only `Adjtimex` in `ntp`, emitting `offset_ms`, `max_error_ms`, and `synced` metrics (`key: ntp:kernel`) and flagging unsynchronized or over-threshold offsets.
+- **REQ-151**: MUST probe configured file rules (`must_exist`, `must_not_exist`, `json_status`) in `files`, verifying freshness (`max_age_sec` on `mtime` or JSON RFC3339/Unix timestamp) and dot-path JSON equality or numeric bounds (`key: files:<name>`).
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -577,3 +586,6 @@ Options:
 - **TST-092**: MUST verify `CTN-025`, `DES-156`, `DES-157`, `REQ-144`, and `REQ-145` in `tests/monitoring_checks_test.go` with synthetic `/proc/net/{tcp,tcp6,udp,udp6,route}` fixtures covering required listeners, loopback-only violations, forbidden ports, interface checks, and longest-prefix-match routing.
 - **TST-093**: MUST verify `DES-158`, `DES-159`, `REQ-146`, and `REQ-147` in `tests/monitoring_checks_test.go` with synthetic `/proc/sys` trees and mocked `Statfs` covering exact/wildcard sysctl checks, threshold breaches, and disk metric reporting.
 - **TST-094**: MUST verify `PRJ-022`, `DES-160`, and live `SIGHUP` reload of `sockets`, `network`, `sysctl`, and `disk` checks in `tests/service_test.go` with independent per-key alerting and REST `/api/v1/monitoring` exposure.
+- **TST-095**: MUST verify `REQ-148`, `REQ-149`, `DES-163`, and `TST-008` in `tests/cli_test.go` and `tests/monitoring_checks_test.go` covering CLI parameters, golden trees, and valid/invalid `ntp` and `files` `checks.json` validation.
+- **TST-096**: MUST verify `CTN-026`, `DES-161`, `DES-162`, `REQ-150`, and `REQ-151` in `tests/monitoring_checks_test.go` covering mocked `Adjtimex` synced/unsynced/offset states and `files` existence, absence, mtime freshness, JSON timestamp freshness, and field assertions.
+- **TST-097**: MUST verify `PRJ-023`, `DES-163`, and live `SIGHUP` reload of `ntp` and `files` checks in `tests/service_test.go` with independent alerting and `skip_alerting` suppression.

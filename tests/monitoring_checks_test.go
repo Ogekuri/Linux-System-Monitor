@@ -698,3 +698,126 @@ func TestSysctlAndDiskModules(t *testing.T) {
 		t.Fatalf("expected /missing statfs error, got %+v", diskSamples[3])
 	}
 }
+
+// @satisfies TST-096 CTN-026 DES-161 DES-162 REQ-150 REQ-151
+func TestNTPAndFilesModules(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	// Unconfigured NTP module emits no checks.
+	emptyNTP := monitoring.NewNTPModule(monitoring.NTPModuleOptions{
+		Now: func() time.Time { return fixedNow },
+	})
+	if len(emptyNTP.ProbeAll(context.Background())) != 0 {
+		t.Fatal("expected 0 samples when ntp check is nil")
+	}
+
+	// Synced within offset bound -> healthy.
+	ntpState := monitoring.NTPClockStatus{Synced: true, OffsetMs: -1.25, MaxErrorMs: 12.5}
+	var ntpErr error
+	ntpMod := monitoring.NewNTPModule(monitoring.NTPModuleOptions{
+		Status: func() (monitoring.NTPClockStatus, error) { return ntpState, ntpErr },
+		Check:  &monitoring.NTPCheck{MaxOffsetMs: 100},
+		Now:    func() time.Time { return fixedNow },
+	})
+	s := ntpMod.ProbeAll(context.Background())
+	if len(s) != 1 || !s[0].Healthy || s[0].Key != "ntp:kernel" || s[0].Metrics["synced"] != 1 {
+		t.Fatalf("expected healthy synced ntp sample, got %+v", s)
+	}
+
+	// Offset exceeds threshold -> degraded.
+	ntpState = monitoring.NTPClockStatus{Synced: true, OffsetMs: 250.5, MaxErrorMs: 10}
+	s = ntpMod.ProbeAll(context.Background())
+	if len(s) != 1 || s[0].Healthy || s[0].State != monitoring.StateDegraded || !strings.Contains(s[0].Detail, "exceeds") {
+		t.Fatalf("expected degraded offset breach, got %+v", s)
+	}
+
+	// Unsynced -> degraded with synced=0.
+	ntpState = monitoring.NTPClockStatus{Synced: false, OffsetMs: 0, MaxErrorMs: 500}
+	s = ntpMod.ProbeAll(context.Background())
+	if len(s) != 1 || s[0].Healthy || s[0].Metrics["synced"] != 0 {
+		t.Fatalf("expected unsynced ntp degraded, got %+v", s)
+	}
+
+	// Syscall error -> unknown with error.
+	ntpErr = errors.New("adjtimex denied")
+	s = ntpMod.ProbeAll(context.Background())
+	if len(s) != 1 || s[0].Healthy || s[0].Error == "" {
+		t.Fatalf("expected adjtimex error sample, got %+v", s)
+	}
+
+	// Files module: must_exist, must_not_exist, mtime freshness, json_status with timestamp & assertions.
+	dir := t.TempDir()
+	freshFile := filepath.Join(dir, "fresh.log")
+	staleFile := filepath.Join(dir, "stale.log")
+	presentFlag := filepath.Join(dir, "reboot-required")
+	absentFlag := filepath.Join(dir, "no-reboot")
+	goodJSON := filepath.Join(dir, "backup-ok.json")
+	badJSON := filepath.Join(dir, "backup-fail.json")
+
+	write(t, freshFile, "log line\n")
+	_ = os.Chtimes(freshFile, fixedNow.Add(-10*time.Second), fixedNow.Add(-10*time.Second))
+	write(t, staleFile, "old log\n")
+	_ = os.Chtimes(staleFile, fixedNow.Add(-2*time.Hour), fixedNow.Add(-2*time.Hour))
+	write(t, presentFlag, "*** System restart required ***\n")
+	write(t, goodJSON, `{"ok": true, "failures": 0, "tunnels_up": 2, "updated_at": "2026-12-19T11:55:00Z", "meta": {"state": "AVAILABLE"}}`)
+	write(t, badJSON, `{"ok": false, "failures": 1, "tunnels_up": 1, "updated_at": "2026-12-18T00:00:00Z"}`)
+
+	minTunnels := 2.0
+	maxFailures := 0.0
+	filesMod := monitoring.NewFilesModule(monitoring.FilesModuleOptions{
+		Now: func() time.Time { return fixedNow },
+		Checks: []monitoring.FileCheck{
+			{Name: "fresh-log", Path: freshFile, Mode: "must_exist", MaxAgeSec: 60},
+			{Name: "stale-log", Path: staleFile, Mode: "must_exist", MaxAgeSec: 60},
+			{Name: "reboot-absent", Path: absentFlag, Mode: "must_not_exist"},
+			{Name: "reboot-present", Path: presentFlag, Mode: "must_not_exist", SkipAlerting: true},
+			{
+				Name:           "backup-ok",
+				Path:           goodJSON,
+				Mode:           "json_status",
+				MaxAgeSec:      3600,
+				TimestampField: "updated_at",
+				JSONAssertions: []monitoring.JSONFieldAssertion{
+					{Field: "ok", Equals: true},
+					{Field: "failures", Max: &maxFailures},
+					{Field: "tunnels_up", Min: &minTunnels},
+					{Field: "meta.state", Equals: "AVAILABLE"},
+				},
+			},
+			{
+				Name:           "backup-fail",
+				Path:           badJSON,
+				Mode:           "json_status",
+				MaxAgeSec:      3600,
+				TimestampField: "updated_at",
+				JSONAssertions: []monitoring.JSONFieldAssertion{
+					{Field: "ok", Equals: true},
+					{Field: "tunnels_up", Min: &minTunnels},
+				},
+			},
+		},
+	})
+
+	fs := filesMod.ProbeAll(context.Background())
+	if len(fs) != 6 {
+		t.Fatalf("expected 6 file samples, got %d", len(fs))
+	}
+	if !fs[0].Healthy || fs[0].Key != "files:fresh-log" {
+		t.Fatalf("expected fresh-log healthy, got %+v", fs[0])
+	}
+	if fs[1].Healthy || !strings.Contains(fs[1].Detail, "stale") {
+		t.Fatalf("expected stale-log degraded, got %+v", fs[1])
+	}
+	if !fs[2].Healthy {
+		t.Fatalf("expected reboot-absent healthy, got %+v", fs[2])
+	}
+	if fs[3].Healthy || !fs[3].SkipAlerting {
+		t.Fatalf("expected reboot-present unhealthy with SkipAlerting=true, got %+v", fs[3])
+	}
+	if !fs[4].Healthy {
+		t.Fatalf("expected backup-ok healthy, got %+v", fs[4])
+	}
+	if fs[5].Healthy || !strings.Contains(fs[5].Detail, "stale") || !strings.Contains(fs[5].Detail, "ok=false") {
+		t.Fatalf("expected backup-fail degraded on age and ok=false, got %+v", fs[5])
+	}
+}

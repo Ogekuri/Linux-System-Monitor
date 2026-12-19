@@ -78,6 +78,8 @@ type ChecksSpec struct {
 	Network      []NetworkCheck     `json:"network,omitempty"`
 	Sysctl       []SysctlCheck      `json:"sysctl,omitempty"`
 	Disk         []DiskCheck        `json:"disk,omitempty"`
+	NTP          *NTPCheck          `json:"ntp,omitempty"`
+	Files        []FileCheck        `json:"files,omitempty"`
 }
 
 // Clone returns an isolated deep copy of ChecksSpec safe for concurrent module updates.
@@ -128,6 +130,32 @@ func (s ChecksSpec) Clone() ChecksSpec {
 	if len(s.Disk) > 0 {
 		out.Disk = make([]DiskCheck, len(s.Disk))
 		copy(out.Disk, s.Disk)
+	}
+	if s.NTP != nil {
+		v := *s.NTP
+		out.NTP = &v
+	}
+	if len(s.Files) > 0 {
+		out.Files = make([]FileCheck, len(s.Files))
+		for i, c := range s.Files {
+			cp := c
+			if len(c.JSONAssertions) > 0 {
+				cp.JSONAssertions = make([]JSONFieldAssertion, len(c.JSONAssertions))
+				for j, a := range c.JSONAssertions {
+					acp := a
+					if a.Min != nil {
+						v := *a.Min
+						acp.Min = &v
+					}
+					if a.Max != nil {
+						v := *a.Max
+						acp.Max = &v
+					}
+					cp.JSONAssertions[j] = acp
+				}
+			}
+			out.Files[i] = cp
+		}
 	}
 	return out
 }
@@ -222,6 +250,12 @@ func (s *ChecksSpec) ValidateAndNormalize() error {
 		return err
 	}
 	if err := s.validateDisk(); err != nil {
+		return err
+	}
+	if err := s.validateNTP(); err != nil {
+		return err
+	}
+	if err := s.validateFiles(); err != nil {
 		return err
 	}
 	return nil
@@ -544,6 +578,67 @@ func (s *ChecksSpec) validateDisk() error {
 		}
 		if chk.MaxUsedPercent == 0 && chk.MinFreeBytes == 0 {
 			chk.MaxUsedPercent = defaultDiskMaxUsedPercent
+		}
+	}
+	return nil
+}
+
+// @brief Validate and normalize optional ntp check configuration.
+// @satisfies DES-150 DES-161 REQ-149 REQ-150
+func (s *ChecksSpec) validateNTP() error {
+	if s.NTP == nil {
+		return nil
+	}
+	if math.IsNaN(s.NTP.MaxOffsetMs) || math.IsInf(s.NTP.MaxOffsetMs, 0) || s.NTP.MaxOffsetMs < 0 || s.NTP.MaxOffsetMs > maxAllowedNTPOffsetMs {
+		return fmt.Errorf("ntp: max_offset_ms must be between 0 and %.0f", maxAllowedNTPOffsetMs)
+	}
+	if s.NTP.MaxOffsetMs == 0 {
+		s.NTP.MaxOffsetMs = defaultNTPMaxOffsetMs
+	}
+	return nil
+}
+
+// @brief Validate and normalize files check entries.
+// @satisfies DES-150 DES-162 REQ-149 REQ-151
+func (s *ChecksSpec) validateFiles() error {
+	seen := make(map[string]struct{}, len(s.Files))
+	for i := range s.Files {
+		chk := &s.Files[i]
+		chk.Name = strings.TrimSpace(chk.Name)
+		if chk.Name == "" {
+			return fmt.Errorf("files[%d]: name must not be empty", i)
+		}
+		if _, dup := seen[chk.Name]; dup {
+			return fmt.Errorf("files[%d]: duplicate check name %q", i, chk.Name)
+		}
+		seen[chk.Name] = struct{}{}
+
+		chk.Path = strings.TrimSpace(chk.Path)
+		if chk.Path == "" || !filepath.IsAbs(chk.Path) {
+			return fmt.Errorf("files[%d] (%s): path must be an absolute filesystem path", i, chk.Name)
+		}
+		chk.Path = filepath.Clean(chk.Path)
+
+		chk.Mode = strings.ToLower(strings.TrimSpace(chk.Mode))
+		if chk.Mode != "must_exist" && chk.Mode != "must_not_exist" && chk.Mode != "json_status" {
+			return fmt.Errorf("files[%d] (%s): mode must be must_exist, must_not_exist, or json_status", i, chk.Name)
+		}
+		if chk.MaxAgeSec < 0 {
+			return fmt.Errorf("files[%d] (%s): max_age_sec must not be negative", i, chk.Name)
+		}
+		chk.TimestampField = strings.TrimSpace(chk.TimestampField)
+		for j := range chk.JSONAssertions {
+			a := &chk.JSONAssertions[j]
+			a.Field = strings.TrimSpace(a.Field)
+			if a.Field == "" || strings.Contains(a.Field, "..") || strings.HasPrefix(a.Field, ".") || strings.HasSuffix(a.Field, ".") {
+				return fmt.Errorf("files[%d] (%s): json_assertions[%d] invalid field path %q", i, chk.Name, j, a.Field)
+			}
+			if a.Equals == nil && a.Min == nil && a.Max == nil {
+				return fmt.Errorf("files[%d] (%s): json_assertions[%d] must set equals, min, or max", i, chk.Name, j)
+			}
+			if a.Min != nil && a.Max != nil && *a.Min > *a.Max {
+				return fmt.Errorf("files[%d] (%s): json_assertions[%d] min must not exceed max", i, chk.Name, j)
+			}
 		}
 	}
 	return nil

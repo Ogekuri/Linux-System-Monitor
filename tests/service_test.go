@@ -2874,3 +2874,161 @@ func TestSupervisorHostNetworkChecksAndReload(t *testing.T) {
 		t.Fatal("timed out waiting for SIGTERM exit")
 	}
 }
+
+// @satisfies TST-097 PRJ-023 DES-163 REQ-148 REQ-150 REQ-151
+func TestSupervisorNTPAndFilesChecksAndReload(t *testing.T) {
+	dir := t.TempDir()
+	procDir := syntheticProc(t)
+	rebootFlag := filepath.Join(dir, "reboot-required")
+	write(t, rebootFlag, "restart\n")
+	statusPath := filepath.Join(dir, "backup-status.json")
+	write(t, statusPath, `{"ok": false, "failures": 1}`)
+
+	checksPath := filepath.Join(dir, "p3-checks.json")
+	write(t, checksPath, `{
+		"ntp": {"max_offset_ms": 50},
+		"files": [
+			{"name": "reboot-info", "path": "`+rebootFlag+`", "mode": "must_not_exist", "skip_alerting": true},
+			{"name": "backup", "path": "`+statusPath+`", "mode": "json_status", "json_assertions": [{"field": "ok", "equals": true}]}
+		]
+	}`)
+	initialChecks, err := monitoring.LoadChecksFile(checksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := service.Config{
+		PIDFile:         filepath.Join(dir, "p3.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 4 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:         50 * time.Millisecond,
+			SystemctlEnabled:     false,
+			ResourcesEnabled:     false,
+			ResourcesInterval:    time.Hour,
+			ChecksFile:           checksPath,
+			Checks:               initialChecks,
+			SystemdUnitsEnabled:  false,
+			HTTPTLSEnabled:       false,
+			DNSEnabled:           false,
+			SocketsEnabled:       false,
+			NetworkEnabled:       false,
+			SysctlEnabled:        false,
+			DiskEnabled:          false,
+			NTPEnabled:           true,
+			NTPInterval:          40 * time.Millisecond,
+			FilesEnabled:         true,
+			FilesInterval:        40 * time.Millisecond,
+			ProbeTimeout:         time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			MaxNotificationsPerHour: 20,
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          filepath.Join(dir, "p3.db.gz"),
+			SaveInterval:  time.Hour,
+			RetentionDays: 30,
+		},
+	}
+
+	sigCh := make(chan os.Signal, 8)
+	readyCh := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Program:  "systemmonitor",
+		Version:  "0.3.4",
+		Config:   cfg,
+		ProcRoot: procDir,
+		Stdout:   &outBuf,
+		Stderr:   &logBuf,
+		Signals:  sigCh,
+		OnReady: func(s *service.Supervisor) {
+			select {
+			case readyCh <- s:
+			default:
+			}
+		},
+		LoadConfig: func() (service.Config, error) {
+			spec, lErr := monitoring.LoadChecksFile(checksPath)
+			if lErr != nil {
+				return service.Config{}, lErr
+			}
+			c := cfg
+			c.Monitoring.Checks = spec
+			return c, nil
+		},
+		NTPStatus: func() (monitoring.NTPClockStatus, error) {
+			return monitoring.NTPClockStatus{Synced: true, OffsetMs: 0.4, MaxErrorMs: 5.0}, nil
+		},
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	select {
+	case <-readyCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for supervisor readiness")
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	var backupFiring, ntpOK bool
+	for time.Now().Before(deadline) {
+		for _, a := range sup.AlertingStatus().Alerts {
+			if a.Key == "files:backup" && a.State == alerting.StateFiring {
+				backupFiring = true
+			}
+			if a.Key == "ntp:kernel" && a.State == alerting.StateOK {
+				ntpOK = true
+			}
+			if a.Key == "files:reboot-info" {
+				t.Fatalf("skip_alerting check files:reboot-info must not enter alerting state: %+v", a)
+			}
+		}
+		if backupFiring && ntpOK {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !backupFiring || !ntpOK {
+		t.Fatalf("expected files:backup firing and ntp:kernel ok; alerts=%+v", sup.AlertingStatus().Alerts)
+	}
+
+	// Fix backup status JSON and trigger live SIGHUP -> files:backup resolves.
+	write(t, statusPath, `{"ok": true, "failures": 0}`)
+	sigCh <- syscall.SIGHUP
+	deadline = time.Now().Add(3 * time.Second)
+	resolved := false
+	for time.Now().Before(deadline) {
+		for _, a := range sup.AlertingStatus().Alerts {
+			if a.Key == "files:backup" && a.State == alerting.StateOK {
+				resolved = true
+			}
+		}
+		if resolved {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !resolved {
+		t.Fatalf("expected files:backup resolved after status fix and SIGHUP, got %+v", sup.AlertingStatus().Alerts)
+	}
+
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM exit")
+	}
+}

@@ -129,7 +129,7 @@ Application_Configuration - Configuration schema and command reference
 │       │ Default    │ ""     │
 │       ╰────────────┴────────╯
 ├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
-│   Full overwrite : --set monitoring '{"checks-file":"","disk-enabled":"yes","disk-interval-sec":60,"dns-enabled":"yes","dns-interval-sec":30,"http-tls-enabled":"yes","http-tls-interval-sec":30,"network-enabled":"yes","network-interval-sec":30,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"sockets-enabled":"yes","sockets-interval-sec":30,"sysctl-enabled":"yes","sysctl-interval-sec":60,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
+│   Full overwrite : --set monitoring '{"checks-file":"","disk-enabled":"yes","disk-interval-sec":60,"dns-enabled":"yes","dns-interval-sec":30,"files-enabled":"yes","files-interval-sec":60,"http-tls-enabled":"yes","http-tls-interval-sec":30,"network-enabled":"yes","network-interval-sec":30,"ntp-enabled":"yes","ntp-interval-sec":60,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"sockets-enabled":"yes","sockets-interval-sec":30,"sysctl-enabled":"yes","sysctl-interval-sec":60,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
 │   Reset block : --unset monitoring
 │   ├── poll-interval-sec - [Integer: 1..3600] Polling interval in seconds between monitoring probe cycles.
 │   │   Default : 15 (restored via: --unset monitoring:poll-interval-sec)
@@ -352,9 +352,59 @@ Application_Configuration - Configuration schema and command reference
 │   │   ├───────┼─────────┼─────────┤
 │   │   │ no    │         │ -       │
 │   │   ╰───────┴─────────┴─────────╯
-│   └── disk-interval-sec - [Integer: 1..3600] Polling interval in seconds for the disk monitoring module.
-│       Default : 60 (restored via: --unset monitoring:disk-interval-sec)
-│       Set cmd : --set monitoring:disk-interval-sec 60
+│   ├── disk-interval-sec - [Integer: 1..3600] Polling interval in seconds for the disk monitoring module.
+│   │   Default : 60 (restored via: --unset monitoring:disk-interval-sec)
+│   │   Set cmd : --set monitoring:disk-interval-sec 60
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 60      │
+│   │   ╰────────────┴─────────╯
+│   ├── ntp-enabled - [Selection: 2 allowed values] Enable the ntp module verifying Linux kernel clock synchronization via read-only adjtimex.
+│   │   Default : "yes" (restored via: --unset monitoring:ntp-enabled)
+│   │   Set cmd : --set monitoring:ntp-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── ntp-interval-sec - [Integer: 1..3600] Polling interval in seconds for the ntp monitoring module.
+│   │   Default : 60 (restored via: --unset monitoring:ntp-interval-sec)
+│   │   Set cmd : --set monitoring:ntp-interval-sec 60
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 60      │
+│   │   ╰────────────┴─────────╯
+│   ├── files-enabled - [Selection: 2 allowed values] Enable the files module checking file existence, freshness, and exported JSON status assertions.
+│   │   Default : "yes" (restored via: --unset monitoring:files-enabled)
+│   │   Set cmd : --set monitoring:files-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   └── files-interval-sec - [Integer: 1..3600] Polling interval in seconds for the files monitoring module.
+│       Default : 60 (restored via: --unset monitoring:files-interval-sec)
+│       Set cmd : --set monitoring:files-interval-sec 60
 │       ╭────────────┬─────────╮
 │       │ Constraint │ Value   │
 │       ╞════════════╪═════════╡

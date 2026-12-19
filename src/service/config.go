@@ -196,6 +196,12 @@ func (c Config) Validate() error {
 	if c.Monitoring.DiskInterval < 0 || c.Monitoring.DiskInterval > 3600*time.Second {
 		return fmt.Errorf("monitoring:disk-interval-sec must be between 1 and 3600 seconds")
 	}
+	if c.Monitoring.NTPInterval < 0 || c.Monitoring.NTPInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:ntp-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.FilesInterval < 0 || c.Monitoring.FilesInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:files-interval-sec must be between 1 and 3600 seconds")
+	}
 	if c.Alerting.FailThreshold < 0 || c.Alerting.FailThreshold > 100 {
 		return fmt.Errorf("alerting:fail-threshold must be between 1 and 100")
 	}

@@ -47,7 +47,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 REQ-148 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -274,6 +274,36 @@ var schema = []section{
 			{
 				name:        "disk-interval-sec",
 				description: "Polling interval in seconds for the disk monitoring module.",
+				kind:        kindInteger,
+				def:         60,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "ntp-enabled",
+				description: "Enable the ntp module verifying Linux kernel clock synchronization via read-only adjtimex.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "ntp-interval-sec",
+				description: "Polling interval in seconds for the ntp monitoring module.",
+				kind:        kindInteger,
+				def:         60,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "files-enabled",
+				description: "Enable the files module checking file existence, freshness, and exported JSON status assertions.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "files-interval-sec",
+				description: "Polling interval in seconds for the files monitoring module.",
 				kind:        kindInteger,
 				def:         60,
 				min:         1,
@@ -836,6 +866,10 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 			SysctlInterval:       time.Duration(monVals["sysctl-interval-sec"].(int)) * time.Second,
 			DiskEnabled:          monVals["disk-enabled"].(string) == "yes",
 			DiskInterval:         time.Duration(monVals["disk-interval-sec"].(int)) * time.Second,
+			NTPEnabled:           monVals["ntp-enabled"].(string) == "yes",
+			NTPInterval:          time.Duration(monVals["ntp-interval-sec"].(int)) * time.Second,
+			FilesEnabled:         monVals["files-enabled"].(string) == "yes",
+			FilesInterval:        time.Duration(monVals["files-interval-sec"].(int)) * time.Second,
 		},
 		Alerting: alerting.Config{
 			Enabled:                 alertVals["enabled"].(string) == "yes",

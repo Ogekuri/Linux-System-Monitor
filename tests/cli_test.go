@@ -111,7 +111,7 @@ func TestHelpAndStandaloneModifiers(t *testing.T) {
 	}
 }
 
-// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 TST-086 TST-091 REQ-019 REQ-020 REQ-107 REQ-123 REQ-133 REQ-142 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
+// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 TST-086 TST-091 TST-095 REQ-019 REQ-020 REQ-107 REQ-123 REQ-133 REQ-142 REQ-148 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
 func TestConfigurationTrees(t *testing.T) {
 	config := gated(t)
 	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
@@ -133,7 +133,8 @@ func TestConfigurationTrees(t *testing.T) {
 				"\n│   ├── systemctl-enabled",
 				"\n│   ├── resources-interval-sec",
 				"\n│   ├── dns-interval-sec",
-				"\n│   └── disk-interval-sec",
+				"\n│   ├── disk-interval-sec",
+				"\n│   └── files-interval-sec",
 				"\n│   └── web-push-state-file",
 				"\n│   └── retention-days",
 				"\n    └── check-interval-sec",
@@ -905,6 +906,67 @@ func TestMonitoringHostNetworkChecksConfigurationCLI(t *testing.T) {
 		{"--set", "monitoring:network-interval-sec", "3601"},
 		{"--set", "monitoring:sysctl-enabled", "true"},
 		{"--set", "monitoring:disk-interval-sec", "-10"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-095 REQ-148 REQ-149 DES-163
+func TestMonitoringNTPAndFilesConfigurationCLI(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	equal(t, invoke(t, 0, "--get", "monitoring:ntp-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:ntp-interval-sec"), "60\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:files-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:files-interval-sec"), "60\n")
+
+	checksPath := filepath.Join(t.TempDir(), "p3-checks.json")
+	write(t, checksPath, `{
+		"ntp": {"max_offset_ms": 250},
+		"files": [
+			{"name": "reboot", "path": "/var/run/reboot-required", "mode": "must_not_exist", "skip_alerting": true},
+			{"name": "backup", "path": "/tmp/status.json", "mode": "json_status", "max_age_sec": 3600, "json_assertions": [{"field": "ok", "equals": true}]}
+		]
+	}`)
+	equal(t, invoke(t, 0, "--set", "monitoring:checks-file", checksPath), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:ntp-interval-sec", "120"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:files-enabled", "no"), "")
+
+	loaded, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatalf("LoadServiceConfig valid P3 checks failed: %v", err)
+	}
+	if loaded.Monitoring.NTPInterval != 120*time.Second || loaded.Monitoring.FilesEnabled {
+		t.Fatalf("unexpected P3 monitoring config: %+v", loaded.Monitoring)
+	}
+	if loaded.Monitoring.Checks.NTP == nil || loaded.Monitoring.Checks.NTP.MaxOffsetMs != 250 || len(loaded.Monitoring.Checks.Files) != 2 {
+		t.Fatalf("unexpected P3 checks spec: %+v", loaded.Monitoring.Checks)
+	}
+
+	// Reject invalid P3 check configs fail-closed.
+	for _, badJSON := range []string{
+		`{"ntp": {"max_offset_ms": -5}}`,
+		`{"files": [{"name": "rel", "path": "relative.json", "mode": "must_exist"}]}`,
+		`{"files": [{"name": "badmode", "path": "/tmp/x", "mode": "exec"}]}`,
+		`{"files": [{"name": "negage", "path": "/tmp/x", "mode": "must_exist", "max_age_sec": -1}]}`,
+		`{"files": [{"name": "emptyfield", "path": "/tmp/x", "mode": "json_status", "json_assertions": [{"field": "", "equals": true}]}]}`,
+	} {
+		write(t, checksPath, badJSON)
+		if _, err := cli.LoadServiceConfig(config, home, ""); err == nil {
+			t.Fatalf("expected LoadServiceConfig rejection for %s", badJSON)
+		}
+	}
+
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "monitoring:ntp-enabled", "maybe"},
+		{"--set", "monitoring:ntp-interval-sec", "0"},
+		{"--set", "monitoring:files-interval-sec", "3601"},
 	} {
 		invoke(t, 1, bad...)
 		equal(t, read(t, config), before)

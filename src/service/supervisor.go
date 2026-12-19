@@ -93,6 +93,7 @@ type Options struct {
 	DNSDialContext           monitoring.DNSDialFunc
 	NetworkInterfaceProvider monitoring.InterfaceProvider
 	DiskStat                 monitoring.DiskStatFunc
+	NTPStatus                monitoring.NTPStatusFunc
 	PushoverEndpoint         string
 	PushoverHTTPClient       *http.Client
 	WebPushHTTPClient        *http.Client
@@ -236,7 +237,7 @@ type Supervisor struct {
 // @details Wires SystemctlModule and ResourcesModule (backed by a dedicated sysinfo.Collector and storage.Store history adapter) into monitoring.Runner. Complexity: O(1). Side effects: none until Run is called.
 // @param opts Supervisor configuration and optional test hooks.
 // @return Initialized Supervisor pointer.
-// @satisfies PRJ-017 PRJ-021 PRJ-022 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142
+// @satisfies PRJ-017 PRJ-021 PRJ-022 PRJ-023 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 DES-163 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142 REQ-148
 func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
@@ -339,6 +340,15 @@ func NewSupervisor(opts Options) *Supervisor {
 	reg.Register(monitoring.NewDiskModule(monitoring.DiskModuleOptions{
 		Stat:   opts.DiskStat,
 		Checks: opts.Config.Monitoring.Checks.Disk,
+		Now:    opts.Now,
+	}))
+	reg.Register(monitoring.NewNTPModule(monitoring.NTPModuleOptions{
+		Status: opts.NTPStatus,
+		Check:  opts.Config.Monitoring.Checks.NTP,
+		Now:    opts.Now,
+	}))
+	reg.Register(monitoring.NewFilesModule(monitoring.FilesModuleOptions{
+		Checks: opts.Config.Monitoring.Checks.Files,
 		Now:    opts.Now,
 	}))
 	for _, mod := range opts.MonitoringModules {
