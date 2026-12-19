@@ -58,14 +58,22 @@ type Config struct {
 	HTTPTLSInterval      time.Duration
 	DNSEnabled           bool
 	DNSInterval          time.Duration
+	SocketsEnabled       bool
+	SocketsInterval      time.Duration
+	NetworkEnabled       bool
+	NetworkInterval      time.Duration
+	SysctlEnabled        bool
+	SysctlInterval       time.Duration
+	DiskEnabled          bool
+	DiskInterval         time.Duration
 	ProbeTimeout         time.Duration
 }
 
 // DefaultConfig returns a Config initialized with canonical schema defaults.
 // @brief Construct default monitoring runtime settings.
-// @details Defaults to 15s polling interval, systemctl/resources/systemd_units/http_tls/dns modules enabled, canonical per-module cadences, and 5s bounded probe timeout.
+// @details Defaults to 15s polling interval, all pluggable monitoring modules enabled, canonical per-module cadences, and 5s bounded probe timeout.
 // @return Default Config value.
-// @satisfies REQ-074 REQ-107 REQ-133 DES-121 DES-138 DES-149
+// @satisfies REQ-074 REQ-107 REQ-133 REQ-142 DES-121 DES-138 DES-149
 func DefaultConfig() Config {
 	return Config{
 		PollInterval:         defaultPollInterval,
@@ -78,12 +86,20 @@ func DefaultConfig() Config {
 		HTTPTLSInterval:      defaultHTTPTLSInterval,
 		DNSEnabled:           true,
 		DNSInterval:          defaultDNSInterval,
+		SocketsEnabled:       true,
+		SocketsInterval:      defaultSocketsInterval,
+		NetworkEnabled:       true,
+		NetworkInterval:      defaultNetworkInterval,
+		SysctlEnabled:        true,
+		SysctlInterval:       defaultSysctlInterval,
+		DiskEnabled:          true,
+		DiskInterval:         defaultDiskInterval,
 		ProbeTimeout:         defaultProbeTimeout,
 	}
 }
 
 // @brief Normalize unset timing durations to safe bounded defaults.
-// @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-107 REQ-133
+// @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-107 REQ-133 REQ-142
 func (c Config) normalized() Config {
 	if c.PollInterval <= 0 {
 		c.PollInterval = defaultPollInterval
@@ -99,6 +115,18 @@ func (c Config) normalized() Config {
 	}
 	if c.DNSInterval <= 0 {
 		c.DNSInterval = defaultDNSInterval
+	}
+	if c.SocketsInterval <= 0 {
+		c.SocketsInterval = defaultSocketsInterval
+	}
+	if c.NetworkInterval <= 0 {
+		c.NetworkInterval = defaultNetworkInterval
+	}
+	if c.SysctlInterval <= 0 {
+		c.SysctlInterval = defaultSysctlInterval
+	}
+	if c.DiskInterval <= 0 {
+		c.DiskInterval = defaultDiskInterval
 	}
 	if c.ProbeTimeout <= 0 {
 		c.ProbeTimeout = defaultProbeTimeout

@@ -129,7 +129,7 @@ Application_Configuration - Configuration schema and command reference
 │       │ Default    │ ""     │
 │       ╰────────────┴────────╯
 ├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
-│   Full overwrite : --set monitoring '{"checks-file":"","dns-enabled":"yes","dns-interval-sec":30,"http-tls-enabled":"yes","http-tls-interval-sec":30,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
+│   Full overwrite : --set monitoring '{"checks-file":"","disk-enabled":"yes","disk-interval-sec":60,"dns-enabled":"yes","dns-interval-sec":30,"http-tls-enabled":"yes","http-tls-interval-sec":30,"network-enabled":"yes","network-interval-sec":30,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"sockets-enabled":"yes","sockets-interval-sec":30,"sysctl-enabled":"yes","sysctl-interval-sec":60,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
 │   Reset block : --unset monitoring
 │   ├── poll-interval-sec - [Integer: 1..3600] Polling interval in seconds between monitoring probe cycles.
 │   │   Default : 15 (restored via: --unset monitoring:poll-interval-sec)
@@ -252,9 +252,109 @@ Application_Configuration - Configuration schema and command reference
 │   │   ├───────┼─────────┼─────────┤
 │   │   │ no    │         │ -       │
 │   │   ╰───────┴─────────┴─────────╯
-│   └── dns-interval-sec - [Integer: 1..3600] Polling interval in seconds for the dns monitoring module.
-│       Default : 30 (restored via: --unset monitoring:dns-interval-sec)
-│       Set cmd : --set monitoring:dns-interval-sec 30
+│   ├── dns-interval-sec - [Integer: 1..3600] Polling interval in seconds for the dns monitoring module.
+│   │   Default : 30 (restored via: --unset monitoring:dns-interval-sec)
+│   │   Set cmd : --set monitoring:dns-interval-sec 30
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 30      │
+│   │   ╰────────────┴─────────╯
+│   ├── sockets-enabled - [Selection: 2 allowed values] Enable the sockets module verifying required, loopback-only, and forbidden TCP/UDP listeners from /proc/net.
+│   │   Default : "yes" (restored via: --unset monitoring:sockets-enabled)
+│   │   Set cmd : --set monitoring:sockets-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── sockets-interval-sec - [Integer: 1..3600] Polling interval in seconds for the sockets monitoring module.
+│   │   Default : 30 (restored via: --unset monitoring:sockets-interval-sec)
+│   │   Set cmd : --set monitoring:sockets-interval-sec 30
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 30      │
+│   │   ╰────────────┴─────────╯
+│   ├── network-enabled - [Selection: 2 allowed values] Enable the network module verifying interface states, IP addresses, and IPv4 egress routes from /proc/net/route.
+│   │   Default : "yes" (restored via: --unset monitoring:network-enabled)
+│   │   Set cmd : --set monitoring:network-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── network-interval-sec - [Integer: 1..3600] Polling interval in seconds for the network monitoring module.
+│   │   Default : 30 (restored via: --unset monitoring:network-interval-sec)
+│   │   Set cmd : --set monitoring:network-interval-sec 30
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 30      │
+│   │   ╰────────────┴─────────╯
+│   ├── sysctl-enabled - [Selection: 2 allowed values] Enable the sysctl module checking runtime Linux kernel parameters under /proc/sys.
+│   │   Default : "yes" (restored via: --unset monitoring:sysctl-enabled)
+│   │   Set cmd : --set monitoring:sysctl-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── sysctl-interval-sec - [Integer: 1..3600] Polling interval in seconds for the sysctl monitoring module.
+│   │   Default : 60 (restored via: --unset monitoring:sysctl-interval-sec)
+│   │   Set cmd : --set monitoring:sysctl-interval-sec 60
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 60      │
+│   │   ╰────────────┴─────────╯
+│   ├── disk-enabled - [Selection: 2 allowed values] Enable the disk module checking filesystem mount-point utilization thresholds via statfs.
+│   │   Default : "yes" (restored via: --unset monitoring:disk-enabled)
+│   │   Set cmd : --set monitoring:disk-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   └── disk-interval-sec - [Integer: 1..3600] Polling interval in seconds for the disk monitoring module.
+│       Default : 60 (restored via: --unset monitoring:disk-interval-sec)
+│       Set cmd : --set monitoring:disk-interval-sec 60
 │       ╭────────────┬─────────╮
 │       │ Constraint │ Value   │
 │       ╞════════════╪═════════╡
@@ -264,7 +364,7 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼─────────┤
 │       │ Maximum    │ 3600    │
 │       ├────────────┼─────────┤
-│       │ Default    │ 30      │
+│       │ Default    │ 60      │
 │       ╰────────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'

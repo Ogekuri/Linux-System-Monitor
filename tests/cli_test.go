@@ -111,7 +111,7 @@ func TestHelpAndStandaloneModifiers(t *testing.T) {
 	}
 }
 
-// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 TST-086 REQ-019 REQ-020 REQ-107 REQ-123 REQ-133 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
+// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 TST-086 TST-091 REQ-019 REQ-020 REQ-107 REQ-123 REQ-133 REQ-142 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
 func TestConfigurationTrees(t *testing.T) {
 	config := gated(t)
 	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
@@ -132,7 +132,8 @@ func TestConfigurationTrees(t *testing.T) {
 				"\n│   └── cors-origin",
 				"\n│   ├── systemctl-enabled",
 				"\n│   ├── resources-interval-sec",
-				"\n│   └── dns-interval-sec",
+				"\n│   ├── dns-interval-sec",
+				"\n│   └── disk-interval-sec",
 				"\n│   └── web-push-state-file",
 				"\n│   └── retention-days",
 				"\n    └── check-interval-sec",
@@ -842,6 +843,68 @@ func TestMonitoringChecksConfigurationCLI(t *testing.T) {
 		{"--set", "monitoring:systemd-units-interval-sec", "0"},
 		{"--set", "monitoring:http-tls-interval-sec", "3601"},
 		{"--set", "monitoring:dns-interval-sec", "-5"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-091 REQ-142 REQ-143 DES-160
+func TestMonitoringHostNetworkChecksConfigurationCLI(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	equal(t, invoke(t, 0, "--get", "monitoring:sockets-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:sockets-interval-sec"), "30\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:network-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:network-interval-sec"), "30\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:sysctl-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:sysctl-interval-sec"), "60\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:disk-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:disk-interval-sec"), "60\n")
+
+	checksPath := filepath.Join(t.TempDir(), "host-checks.json")
+	write(t, checksPath, `{
+		"sockets": [{"name": "backend", "proto": "tcp", "port": 18081, "loopback_only": true}],
+		"network": [{"name": "wan-route", "type": "route", "destination": "192.168.20.1", "expected_dev": "enp0s6"}],
+		"sysctl": [{"key": "net.ipv4.ip_forward", "expected": "0"}],
+		"disk": [{"name": "boot", "path": "/boot", "max_used_percent": 85}]
+	}`)
+	equal(t, invoke(t, 0, "--set", "monitoring:checks-file", checksPath), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:sockets-interval-sec", "45"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:disk-enabled", "no"), "")
+
+	loaded, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatalf("LoadServiceConfig valid host checks failed: %v", err)
+	}
+	if loaded.Monitoring.SocketsInterval != 45*time.Second || loaded.Monitoring.DiskEnabled {
+		t.Fatalf("unexpected loaded monitoring intervals/flags: %+v", loaded.Monitoring)
+	}
+	if len(loaded.Monitoring.Checks.Sockets) != 1 || len(loaded.Monitoring.Checks.Network) != 1 ||
+		len(loaded.Monitoring.Checks.Sysctl) != 1 || len(loaded.Monitoring.Checks.Disk) != 1 {
+		t.Fatalf("expected 1 check in each P2 section, got %+v", loaded.Monitoring.Checks)
+	}
+
+	// Reject sysctl path traversal and relative disk path fail-closed.
+	write(t, checksPath, `{"sysctl": [{"key": "net..ipv4.ip_forward", "expected": "0"}]}`)
+	if _, err := cli.LoadServiceConfig(config, home, ""); err == nil {
+		t.Fatal("expected sysctl path traversal rejection")
+	}
+	write(t, checksPath, `{"disk": [{"path": "relative/path"}]}`)
+	if _, err := cli.LoadServiceConfig(config, home, ""); err == nil {
+		t.Fatal("expected relative disk path rejection")
+	}
+
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "monitoring:sockets-interval-sec", "0"},
+		{"--set", "monitoring:network-interval-sec", "3601"},
+		{"--set", "monitoring:sysctl-enabled", "true"},
+		{"--set", "monitoring:disk-interval-sec", "-10"},
 	} {
 		invoke(t, 1, bad...)
 		equal(t, read(t, config), before)

@@ -206,7 +206,87 @@ Application_Configuration - Current configuration
 │   │   ├─────┼───────┤
 │   │   │ [ ] │ "no"  │
 │   │   ╰─────┴───────╯
-│   └── dns-interval-sec = 30 (default)
+│   ├── dns-interval-sec = 30 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 30      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 30      │
+│   │   ╰──────────┴─────────╯
+│   ├── sockets-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── sockets-interval-sec = 30 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 30      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 30      │
+│   │   ╰──────────┴─────────╯
+│   ├── network-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── network-interval-sec = 30 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 30      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 30      │
+│   │   ╰──────────┴─────────╯
+│   ├── sysctl-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── sysctl-interval-sec = 60 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 60      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 60      │
+│   │   ╰──────────┴─────────╯
+│   ├── disk-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   └── disk-interval-sec = 60 (default)
 │       ╭──────────┬─────────╮
 │       │ Property │ Value   │
 │       ╞══════════╪═════════╡
@@ -214,9 +294,9 @@ Application_Configuration - Current configuration
 │       ├──────────┼─────────┤
 │       │ Range    │ 1..3600 │
 │       ├──────────┼─────────┤
-│       │ Current  │ 30      │
+│       │ Current  │ 60      │
 │       ├──────────┼─────────┤
-│       │ Default  │ 30      │
+│       │ Default  │ 60      │
 │       ╰──────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   ├── enabled = "yes" (default)

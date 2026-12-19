@@ -79,6 +79,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-019**: MUST send service lifecycle notifications on startup, configuration reload, and graceful shutdown through the configured Pushover and Web Push alerting channels.
 - **PRJ-020**: MUST provide automatic periodic self-update in Linux service mode (`--serve`), replacing `systemmonitor` and `sysmon` atomically, emitting an update notification, and triggering a systemd restart.
 - **PRJ-021**: MUST provide a multi-target declarative monitoring framework with pluggable unprivileged `systemd_units`, `http_tls`, and `dns` modules driven by an optional checks file and surfaced in REST and Web UI.
+- **PRJ-022**: MUST provide unprivileged real-time `sockets`, `network`, `sysctl`, and `disk` monitoring modules built on the declarative multi-target framework for Linux host and network health verification.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -105,6 +106,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-022**: MUST implement the in-memory monitoring database and its compressed disk persistence using only Go standard library packages without third-party dependencies.
 - **CTN-023**: MUST implement the automatic service self-updater using only Go standard library packages without adding third-party dependencies or altering `version_check` constraints (`CTN-006`..`CTN-008`).
 - **CTN-024**: MUST implement the multi-target monitoring framework, declarative checks loader, and `systemd_units`, `http_tls`, and `dns` modules using only Go standard library packages without root privileges or client private keys.
+- **CTN-025**: MUST implement `sockets`, `network`, `sysctl`, and `disk` modules using only Go standard library packages reading Linux procfs, net interfaces, and statfs without root privileges or `net/http` imports.
 
 ## 3. Requirements
 
@@ -301,6 +303,11 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-153**: MUST implement `dns` in `src/monitoring/dns.go` using Go stdlib `net.Resolver` with injectable resolver/dialer supporting system stub and direct UDP or TCP queries against explicit name servers.
 - **DES-154**: MUST register `systemd_units`, `http_tls`, and `dns` in `src/service/supervisor.go` with injectable test hooks, enlarged sample channel capacity (`256`), and live `SIGHUP` checks-file reload preserving active checks on error.
 - **DES-155**: MUST extend embedded `src/web/assets/` additively to render per-check sub-results (`checks`) for multi-target monitoring modules without altering existing DOM IDs (`DES-126`) or introducing external resources (`CTN-016`).
+- **DES-156**: MUST implement `sockets` in `src/monitoring/sockets.go` parsing Linux `/proc/net/{tcp,tcp6,udp,udp6}` with an injectable `procRoot` to verify required listeners, loopback-only invariants, and forbidden ports.
+- **DES-157**: MUST implement `network` in `src/monitoring/network.go` inspecting interface state via injectable `net.Interfaces` and IPv4 egress routing via longest-prefix-match over `/proc/net/route` with injectable `procRoot`.
+- **DES-158**: MUST implement `sysctl` in `src/monitoring/sysctl.go` reading `/proc/sys/` parameters with injectable `procRoot`, supporting exact keys and single-segment interface wildcard checks against expected values.
+- **DES-159**: MUST implement `disk` in `src/monitoring/disk.go` querying mount-point utilization via an injectable `Statfs` provider against `max_used_percent` and `min_free_bytes` thresholds.
+- **DES-160**: MUST register `sockets`, `network`, `sysctl`, and `disk` in `src/service/supervisor.go` with injectable hooks and extend `checks_config.go`, `src/cli/config.go`, and `src/service/config.go` for live `SIGHUP` reloads.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -470,6 +477,12 @@ Options:
 - **REQ-139**: MUST probe every configured DNS check in `dns` (`system`, `udp`, or `tcp`), verifying expected IPv4/IPv6 addresses or non-empty answers and emitting per-check `latency_ms` (`key: dns:<name>`).
 - **REQ-140**: MUST reload `monitoring:checks-file`, checks content, and per-module toggles and intervals live on `SIGHUP`, keeping prior active checks intact on parse or validation error without changing PID.
 - **REQ-141**: MUST expose additive per-check `checks` arrays in `GET /api/v1/monitoring` and `GET /api/v1/status` and render per-check status badges and details in the embedded Web UI without secrets.
+- **REQ-142**: MUST define in section `monitoring` parameters `sockets-enabled`, `network-enabled`, `sysctl-enabled`, `disk-enabled` (Selection `yes`/`no`, default `yes`) and `*-interval-sec` (Integer `1..3600`, defaults `30`/`30`/`60`/`60`).
+- **REQ-143**: MUST validate `sockets`, `network`, `sysctl`, and `disk` check sections in `checks.json`, rejecting invalid protocols, ports, IP/CIDR values, path traversal in sysctl keys, invalid mount paths, or out-of-range thresholds.
+- **REQ-144**: MUST probe required TCP/UDP listeners (exact bind address or `loopback_only` rejecting non-loopback binds on the same port) and forbidden listening ports in `sockets`, emitting one sample per rule (`key: sockets:<name>`).
+- **REQ-145**: MUST probe configured interface UP state and IPv4 addresses plus longest-prefix-match IPv4 egress route devices from `/proc/net/route` in `network`, emitting one sample per rule (`key: network:<name>`).
+- **REQ-146**: MUST probe configured kernel `/proc/sys/` keys (supporting single-segment `*` wildcards such as `net.ipv4.conf.*.rp_filter`) in `sysctl`, emitting one sample per rule (`key: sysctl:<name>`).
+- **REQ-147**: MUST probe configured mount points in `disk`, reporting `used_percent`, `free_bytes`, and `total_bytes` metrics (`key: disk:<name>`) and marking unhealthy when `used_percent > max_used_percent` or `free_bytes < min_free_bytes`.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -560,3 +573,7 @@ Options:
 - **TST-088**: MUST verify `DES-152`, `REQ-137`, and `REQ-138` in `tests/monitoring_test.go` using `httptest.NewTLSServer` covering HTTP status matching, body matching, `resolve_addr` SNI override, TLS expiry thresholds, and mTLS 400 status verification.
 - **TST-089**: MUST verify `DES-153` and `REQ-139` in `tests/monitoring_test.go` using in-process UDP and TCP DNS servers on loopback covering expected IP matching, mismatch failure, empty answer failure, and system resolver mode.
 - **TST-090**: MUST verify `DES-154`, `DES-155`, `REQ-140`, and `REQ-141` in `tests/service_test.go`, `tests/web_test.go`, and `tests/web_ui_test.js` covering multi-key alerting, live `SIGHUP` checks reload/rollback, REST `checks` exposure, and Web UI sub-check rendering.
+- **TST-091**: MUST verify `REQ-142`, `REQ-143`, `DES-160`, and `TST-008` in `tests/cli_test.go` and `tests/monitoring_checks_test.go` covering CLI parameters, golden trees, valid/invalid `checks.json` sections, and path-traversal rejection.
+- **TST-092**: MUST verify `CTN-025`, `DES-156`, `DES-157`, `REQ-144`, and `REQ-145` in `tests/monitoring_checks_test.go` with synthetic `/proc/net/{tcp,tcp6,udp,udp6,route}` fixtures covering required listeners, loopback-only violations, forbidden ports, interface checks, and longest-prefix-match routing.
+- **TST-093**: MUST verify `DES-158`, `DES-159`, `REQ-146`, and `REQ-147` in `tests/monitoring_checks_test.go` with synthetic `/proc/sys` trees and mocked `Statfs` covering exact/wildcard sysctl checks, threshold breaches, and disk metric reporting.
+- **TST-094**: MUST verify `PRJ-022`, `DES-160`, and live `SIGHUP` reload of `sockets`, `network`, `sysctl`, and `disk` checks in `tests/service_test.go` with independent per-key alerting and REST `/api/v1/monitoring` exposure.

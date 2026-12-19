@@ -47,7 +47,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -216,6 +216,66 @@ var schema = []section{
 				description: "Polling interval in seconds for the dns monitoring module.",
 				kind:        kindInteger,
 				def:         30,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "sockets-enabled",
+				description: "Enable the sockets module verifying required, loopback-only, and forbidden TCP/UDP listeners from /proc/net.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "sockets-interval-sec",
+				description: "Polling interval in seconds for the sockets monitoring module.",
+				kind:        kindInteger,
+				def:         30,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "network-enabled",
+				description: "Enable the network module verifying interface states, IP addresses, and IPv4 egress routes from /proc/net/route.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "network-interval-sec",
+				description: "Polling interval in seconds for the network monitoring module.",
+				kind:        kindInteger,
+				def:         30,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "sysctl-enabled",
+				description: "Enable the sysctl module checking runtime Linux kernel parameters under /proc/sys.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "sysctl-interval-sec",
+				description: "Polling interval in seconds for the sysctl monitoring module.",
+				kind:        kindInteger,
+				def:         60,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "disk-enabled",
+				description: "Enable the disk module checking filesystem mount-point utilization thresholds via statfs.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "disk-interval-sec",
+				description: "Polling interval in seconds for the disk monitoring module.",
+				kind:        kindInteger,
+				def:         60,
 				min:         1,
 				max:         3600,
 			},
@@ -768,6 +828,14 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 			HTTPTLSInterval:      time.Duration(monVals["http-tls-interval-sec"].(int)) * time.Second,
 			DNSEnabled:           monVals["dns-enabled"].(string) == "yes",
 			DNSInterval:          time.Duration(monVals["dns-interval-sec"].(int)) * time.Second,
+			SocketsEnabled:       monVals["sockets-enabled"].(string) == "yes",
+			SocketsInterval:      time.Duration(monVals["sockets-interval-sec"].(int)) * time.Second,
+			NetworkEnabled:       monVals["network-enabled"].(string) == "yes",
+			NetworkInterval:      time.Duration(monVals["network-interval-sec"].(int)) * time.Second,
+			SysctlEnabled:        monVals["sysctl-enabled"].(string) == "yes",
+			SysctlInterval:       time.Duration(monVals["sysctl-interval-sec"].(int)) * time.Second,
+			DiskEnabled:          monVals["disk-enabled"].(string) == "yes",
+			DiskInterval:         time.Duration(monVals["disk-interval-sec"].(int)) * time.Second,
 		},
 		Alerting: alerting.Config{
 			Enabled:                 alertVals["enabled"].(string) == "yes",

@@ -184,6 +184,18 @@ func (c Config) Validate() error {
 	if c.Monitoring.DNSInterval < 0 || c.Monitoring.DNSInterval > 3600*time.Second {
 		return fmt.Errorf("monitoring:dns-interval-sec must be between 1 and 3600 seconds")
 	}
+	if c.Monitoring.SocketsInterval < 0 || c.Monitoring.SocketsInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:sockets-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.NetworkInterval < 0 || c.Monitoring.NetworkInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:network-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.SysctlInterval < 0 || c.Monitoring.SysctlInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:sysctl-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.DiskInterval < 0 || c.Monitoring.DiskInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:disk-interval-sec must be between 1 and 3600 seconds")
+	}
 	if c.Alerting.FailThreshold < 0 || c.Alerting.FailThreshold > 100 {
 		return fmt.Errorf("alerting:fail-threshold must be between 1 and 100")
 	}

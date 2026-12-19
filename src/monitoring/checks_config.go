@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -72,6 +74,10 @@ type ChecksSpec struct {
 	SystemdUnits []SystemdUnitCheck `json:"systemd_units,omitempty"`
 	HTTPTLS      []HTTPTLSCheck     `json:"http_tls,omitempty"`
 	DNS          []DNSCheck         `json:"dns,omitempty"`
+	Sockets      []SocketCheck      `json:"sockets,omitempty"`
+	Network      []NetworkCheck     `json:"network,omitempty"`
+	Sysctl       []SysctlCheck      `json:"sysctl,omitempty"`
+	Disk         []DiskCheck        `json:"disk,omitempty"`
 }
 
 // Clone returns an isolated deep copy of ChecksSpec safe for concurrent module updates.
@@ -106,6 +112,22 @@ func (s ChecksSpec) Clone() ChecksSpec {
 			}
 			out.DNS[i] = cp
 		}
+	}
+	if len(s.Sockets) > 0 {
+		out.Sockets = make([]SocketCheck, len(s.Sockets))
+		copy(out.Sockets, s.Sockets)
+	}
+	if len(s.Network) > 0 {
+		out.Network = make([]NetworkCheck, len(s.Network))
+		copy(out.Network, s.Network)
+	}
+	if len(s.Sysctl) > 0 {
+		out.Sysctl = make([]SysctlCheck, len(s.Sysctl))
+		copy(out.Sysctl, s.Sysctl)
+	}
+	if len(s.Disk) > 0 {
+		out.Disk = make([]DiskCheck, len(s.Disk))
+		copy(out.Disk, s.Disk)
 	}
 	return out
 }
@@ -188,6 +210,18 @@ func (s *ChecksSpec) ValidateAndNormalize() error {
 		return err
 	}
 	if err := s.validateDNS(); err != nil {
+		return err
+	}
+	if err := s.validateSockets(); err != nil {
+		return err
+	}
+	if err := s.validateNetwork(); err != nil {
+		return err
+	}
+	if err := s.validateSysctl(); err != nil {
+		return err
+	}
+	if err := s.validateDisk(); err != nil {
 		return err
 	}
 	return nil
@@ -346,6 +380,170 @@ func (s *ChecksSpec) validateDNS() error {
 			chk.TimeoutSec = defaultDNSTimeoutSec
 		} else if chk.TimeoutSec < 1 || chk.TimeoutSec > maxDNSTimeoutSec {
 			return fmt.Errorf("dns[%d] (%s): timeout_sec must be between 1 and %d", i, chk.Name, maxDNSTimeoutSec)
+		}
+	}
+	return nil
+}
+
+// @brief Validate and normalize sockets check entries.
+// @satisfies DES-150 DES-156 REQ-143 REQ-144
+func (s *ChecksSpec) validateSockets() error {
+	seen := make(map[string]struct{}, len(s.Sockets))
+	for i := range s.Sockets {
+		chk := &s.Sockets[i]
+		chk.Name = strings.TrimSpace(chk.Name)
+		if chk.Name == "" {
+			return fmt.Errorf("sockets[%d]: name must not be empty", i)
+		}
+		if _, dup := seen[chk.Name]; dup {
+			return fmt.Errorf("sockets[%d]: duplicate check name %q", i, chk.Name)
+		}
+		seen[chk.Name] = struct{}{}
+
+		chk.Proto = strings.ToLower(strings.TrimSpace(chk.Proto))
+		if chk.Proto == "" {
+			chk.Proto = "tcp"
+		}
+		if chk.Proto != "tcp" && chk.Proto != "udp" && chk.Proto != "any" {
+			return fmt.Errorf("sockets[%d] (%s): proto must be tcp, udp, or any", i, chk.Name)
+		}
+		if chk.Port < 1 || chk.Port > 65535 {
+			return fmt.Errorf("sockets[%d] (%s): port %d out of range 1..65535", i, chk.Name, chk.Port)
+		}
+		chk.BindAddr = strings.TrimSpace(chk.BindAddr)
+		if chk.BindAddr != "" {
+			parsed := net.ParseIP(chk.BindAddr)
+			if parsed == nil {
+				return fmt.Errorf("sockets[%d] (%s): invalid bind_addr %q", i, chk.Name, chk.BindAddr)
+			}
+			chk.BindAddr = parsed.String()
+		}
+		if chk.Forbidden && (chk.BindAddr != "" || chk.LoopbackOnly) {
+			return fmt.Errorf("sockets[%d] (%s): forbidden check must not set bind_addr or loopback_only", i, chk.Name)
+		}
+	}
+	return nil
+}
+
+// @brief Validate and normalize network check entries.
+// @satisfies DES-150 DES-157 REQ-143 REQ-145
+func (s *ChecksSpec) validateNetwork() error {
+	seen := make(map[string]struct{}, len(s.Network))
+	for i := range s.Network {
+		chk := &s.Network[i]
+		chk.Name = strings.TrimSpace(chk.Name)
+		if chk.Name == "" {
+			return fmt.Errorf("network[%d]: name must not be empty", i)
+		}
+		if _, dup := seen[chk.Name]; dup {
+			return fmt.Errorf("network[%d]: duplicate check name %q", i, chk.Name)
+		}
+		seen[chk.Name] = struct{}{}
+
+		chk.Type = strings.ToLower(strings.TrimSpace(chk.Type))
+		switch chk.Type {
+		case "interface":
+			chk.Interface = strings.TrimSpace(chk.Interface)
+			if chk.Interface == "" || strings.ContainsAny(chk.Interface, " \t\r\n/") {
+				return fmt.Errorf("network[%d] (%s): invalid interface name %q", i, chk.Name, chk.Interface)
+			}
+			chk.ExpectedIP = strings.TrimSpace(chk.ExpectedIP)
+			if chk.ExpectedIP != "" {
+				parsed := net.ParseIP(chk.ExpectedIP)
+				if parsed == nil {
+					return fmt.Errorf("network[%d] (%s): invalid expected_ip %q", i, chk.Name, chk.ExpectedIP)
+				}
+				chk.ExpectedIP = parsed.String()
+			}
+		case "route":
+			chk.Destination = strings.TrimSpace(chk.Destination)
+			parsed := net.ParseIP(chk.Destination)
+			if parsed == nil || parsed.To4() == nil {
+				return fmt.Errorf("network[%d] (%s): destination must be a valid IPv4 address", i, chk.Name)
+			}
+			chk.Destination = parsed.To4().String()
+			chk.ExpectedDev = strings.TrimSpace(chk.ExpectedDev)
+			if chk.ExpectedDev == "" || strings.ContainsAny(chk.ExpectedDev, " \t\r\n/") {
+				return fmt.Errorf("network[%d] (%s): invalid expected_dev %q", i, chk.Name, chk.ExpectedDev)
+			}
+		default:
+			return fmt.Errorf("network[%d] (%s): type must be interface or route", i, chk.Name)
+		}
+	}
+	return nil
+}
+
+// @brief Validate and normalize sysctl check entries, forbidding path traversal.
+// @satisfies DES-150 DES-158 REQ-143 REQ-146
+func (s *ChecksSpec) validateSysctl() error {
+	seen := make(map[string]struct{}, len(s.Sysctl))
+	for i := range s.Sysctl {
+		chk := &s.Sysctl[i]
+		chk.Key = strings.TrimSpace(chk.Key)
+		if chk.Key == "" || strings.ContainsAny(chk.Key, "/\\ \t\r\n") {
+			return fmt.Errorf("sysctl[%d]: invalid key %q", i, chk.Key)
+		}
+		segments := strings.Split(chk.Key, ".")
+		if len(segments) < 2 {
+			return fmt.Errorf("sysctl[%d]: key %q must have at least two dot-separated segments", i, chk.Key)
+		}
+		wildCount := 0
+		for _, seg := range segments {
+			if seg == "" || seg == ".." {
+				return fmt.Errorf("sysctl[%d]: invalid segment in key %q", i, chk.Key)
+			}
+			if seg == "*" {
+				wildCount++
+			}
+		}
+		if wildCount > 1 {
+			return fmt.Errorf("sysctl[%d]: key %q may contain at most one '*' wildcard segment", i, chk.Key)
+		}
+		if segments[0] == "*" || segments[len(segments)-1] == "*" {
+			return fmt.Errorf("sysctl[%d]: wildcard '*' must not be first or last segment in %q", i, chk.Key)
+		}
+		chk.Name = strings.TrimSpace(chk.Name)
+		if chk.Name == "" {
+			chk.Name = chk.Key
+		}
+		if _, dup := seen[chk.Name]; dup {
+			return fmt.Errorf("sysctl[%d]: duplicate check name %q", i, chk.Name)
+		}
+		seen[chk.Name] = struct{}{}
+
+		chk.Expected = strings.TrimSpace(chk.Expected)
+		if chk.Expected == "" {
+			return fmt.Errorf("sysctl[%d] (%s): expected value must not be empty", i, chk.Name)
+		}
+	}
+	return nil
+}
+
+// @brief Validate and normalize disk check entries.
+// @satisfies DES-150 DES-159 REQ-143 REQ-147
+func (s *ChecksSpec) validateDisk() error {
+	seen := make(map[string]struct{}, len(s.Disk))
+	for i := range s.Disk {
+		chk := &s.Disk[i]
+		chk.Path = strings.TrimSpace(chk.Path)
+		if chk.Path == "" || !filepath.IsAbs(chk.Path) {
+			return fmt.Errorf("disk[%d]: path must be an absolute filesystem path", i)
+		}
+		chk.Path = filepath.Clean(chk.Path)
+		chk.Name = strings.TrimSpace(chk.Name)
+		if chk.Name == "" {
+			chk.Name = chk.Path
+		}
+		if _, dup := seen[chk.Name]; dup {
+			return fmt.Errorf("disk[%d]: duplicate check name %q", i, chk.Name)
+		}
+		seen[chk.Name] = struct{}{}
+
+		if math.IsNaN(chk.MaxUsedPercent) || math.IsInf(chk.MaxUsedPercent, 0) || chk.MaxUsedPercent < 0 || chk.MaxUsedPercent > 100 {
+			return fmt.Errorf("disk[%d] (%s): max_used_percent must be between 0 and 100", i, chk.Name)
+		}
+		if chk.MaxUsedPercent == 0 && chk.MinFreeBytes == 0 {
+			chk.MaxUsedPercent = defaultDiskMaxUsedPercent
 		}
 	}
 	return nil

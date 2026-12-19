@@ -89,9 +89,11 @@ type Options struct {
 	ResourceSampler         monitoring.ResourceSampler
 	HTTPTLSRootCAs          *x509.CertPool
 	HTTPTLSDialContext      monitoring.HTTPDialFunc
-	DNSSystemLookup         monitoring.DNSLookupFunc
-	DNSDialContext          monitoring.DNSDialFunc
-	PushoverEndpoint        string
+	DNSSystemLookup          monitoring.DNSLookupFunc
+	DNSDialContext           monitoring.DNSDialFunc
+	NetworkInterfaceProvider monitoring.InterfaceProvider
+	DiskStat                 monitoring.DiskStatFunc
+	PushoverEndpoint         string
 	PushoverHTTPClient       *http.Client
 	WebPushHTTPClient        *http.Client
 	Now                      func() time.Time
@@ -234,7 +236,7 @@ type Supervisor struct {
 // @details Wires SystemctlModule and ResourcesModule (backed by a dedicated sysinfo.Collector and storage.Store history adapter) into monitoring.Runner. Complexity: O(1). Side effects: none until Run is called.
 // @param opts Supervisor configuration and optional test hooks.
 // @return Initialized Supervisor pointer.
-// @satisfies PRJ-017 PRJ-021 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140
+// @satisfies PRJ-017 PRJ-021 PRJ-022 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142
 func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
@@ -317,6 +319,27 @@ func NewSupervisor(opts Options) *Supervisor {
 		SystemLookup: opts.DNSSystemLookup,
 		DialContext:  opts.DNSDialContext,
 		Now:          opts.Now,
+	}))
+	reg.Register(monitoring.NewSocketsModule(monitoring.SocketsModuleOptions{
+		ProcRoot: opts.ProcRoot,
+		Checks:   opts.Config.Monitoring.Checks.Sockets,
+		Now:      opts.Now,
+	}))
+	reg.Register(monitoring.NewNetworkModule(monitoring.NetworkModuleOptions{
+		ProcRoot:          opts.ProcRoot,
+		InterfaceProvider: opts.NetworkInterfaceProvider,
+		Checks:            opts.Config.Monitoring.Checks.Network,
+		Now:               opts.Now,
+	}))
+	reg.Register(monitoring.NewSysctlModule(monitoring.SysctlModuleOptions{
+		ProcRoot: opts.ProcRoot,
+		Checks:   opts.Config.Monitoring.Checks.Sysctl,
+		Now:      opts.Now,
+	}))
+	reg.Register(monitoring.NewDiskModule(monitoring.DiskModuleOptions{
+		Stat:   opts.DiskStat,
+		Checks: opts.Config.Monitoring.Checks.Disk,
+		Now:    opts.Now,
 	}))
 	for _, mod := range opts.MonitoringModules {
 		reg.Register(mod)

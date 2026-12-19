@@ -497,3 +497,204 @@ func TestDNSModule(t *testing.T) {
 		t.Fatalf("expected sys-err offline, got %+v", samples[5])
 	}
 }
+
+// @satisfies TST-091 TST-092 CTN-025 DES-156 DES-157 REQ-143 REQ-144 REQ-145
+func TestSocketsAndNetworkModules(t *testing.T) {
+	// Validation negative cases for sockets/network/sysctl/disk.
+	for _, bad := range []string{
+		`{"sockets":[{"name":"s","proto":"sctp","port":80}]}`,
+		`{"sockets":[{"name":"s","proto":"tcp","port":0}]}`,
+		`{"sockets":[{"name":"s","proto":"tcp","port":80,"forbidden":true,"loopback_only":true}]}`,
+		`{"network":[{"name":"n","type":"bgp"}]}`,
+		`{"network":[{"name":"n","type":"route","destination":"not-ip","expected_dev":"eth0"}]}`,
+		`{"sysctl":[{"key":"net.ipv4.*.conf.*.rp_filter","expected":"2"}]}`,
+		`{"sysctl":[{"key":"*.rp_filter","expected":"2"}]}`,
+		`{"sysctl":[{"key":"net/ipv4/ip_forward","expected":"0"}]}`,
+		`{"disk":[{"path":"/","max_used_percent":101}]}`,
+	} {
+		if _, err := monitoring.ParseChecksJSON([]byte(bad)); err == nil {
+			t.Fatalf("expected ParseChecksJSON failure for %s", bad)
+		}
+	}
+
+	// Synthetic /proc/net/{tcp,tcp6,udp,udp6,route}.
+	procDir := t.TempDir()
+	netDir := filepath.Join(procDir, "net")
+	if err := os.MkdirAll(netDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 0100007F:46A1 = 127.0.0.1:18081 (0x46A1 = 18081), state 0A = LISTEN
+	// 00000000:962B = 0.0.0.0:38443 (0x962B = 38443), state 0A = LISTEN
+	// 00000000:46A2 = 0.0.0.0:18082 (violates loopback_only)
+	// 0100007F:46A2 = 127.0.0.1:18082
+	write(t, filepath.Join(netDir, "tcp"), strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0100007F:46A1 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1003 0 1001",
+		"   1: 00000000:962B 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0 0 1002",
+		"   2: 0100007F:46A2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1005 0 1003",
+		"   3: 00000000:46A2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1005 0 1004",
+	}, "\n")+"\n")
+	// 4E0A1AAC:0202 = 172.26.10.78:514 (0x0202 = 514), state 07 = UDP bound
+	// 00000000:01F4 = 0.0.0.0:500 (forbidden legacy IKE)
+	write(t, filepath.Join(netDir, "udp"), strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 4E0A1AAC:0202 00000000:0000 07 00000000:00000000 00:00000000 00000000   104 0 2001",
+		"   1: 00000000:01F4 00000000:0000 07 00000000:00000000 00:00000000 00000000     0 0 2002",
+	}, "\n")+"\n")
+
+	sockMod := monitoring.NewSocketsModule(monitoring.SocketsModuleOptions{
+		ProcRoot: procDir,
+		Checks: []monitoring.SocketCheck{
+			{Name: "oci-backend", Proto: "tcp", Port: 18081, LoopbackOnly: true},
+			{Name: "nginx-38443", Proto: "tcp", Port: 38443, BindAddr: "0.0.0.0"},
+			{Name: "leaked-loopback", Proto: "tcp", Port: 18082, LoopbackOnly: true},
+			{Name: "missing-port", Proto: "tcp", Port: 18084, LoopbackOnly: true},
+			{Name: "rsyslog-udp", Proto: "udp", Port: 514, BindAddr: "172.26.10.78"},
+			{Name: "forbid-ike", Proto: "udp", Port: 500, Forbidden: true},
+			{Name: "forbid-l2tp", Proto: "udp", Port: 1701, Forbidden: true},
+		},
+	})
+	sockSamples := sockMod.ProbeAll(context.Background())
+	if len(sockSamples) != 7 {
+		t.Fatalf("expected 7 socket samples, got %d", len(sockSamples))
+	}
+	if !sockSamples[0].Healthy || sockSamples[0].Key != "sockets:oci-backend" {
+		t.Fatalf("expected oci-backend healthy, got %+v", sockSamples[0])
+	}
+	if !sockSamples[1].Healthy {
+		t.Fatalf("expected nginx-38443 healthy, got %+v", sockSamples[1])
+	}
+	if sockSamples[2].Healthy || !strings.Contains(sockSamples[2].Detail, "loopback_only") {
+		t.Fatalf("expected leaked-loopback to fail loopback_only, got %+v", sockSamples[2])
+	}
+	if sockSamples[3].Healthy || !strings.Contains(sockSamples[3].Detail, "not listening") {
+		t.Fatalf("expected missing-port to fail, got %+v", sockSamples[3])
+	}
+	if !sockSamples[4].Healthy {
+		t.Fatalf("expected rsyslog-udp healthy, got %+v", sockSamples[4])
+	}
+	if sockSamples[5].Healthy || !strings.Contains(sockSamples[5].Detail, "forbidden") {
+		t.Fatalf("expected forbid-ike to fail, got %+v", sockSamples[5])
+	}
+	if !sockSamples[6].Healthy {
+		t.Fatalf("expected forbid-l2tp healthy (absent), got %+v", sockSamples[6])
+	}
+
+	// Synthetic /proc/net/route:
+	// default 0.0.0.0/0 via enp0s6 metric 100
+	// 169.254.0.0/16 (0000FEA9 mask 0000FFFF) via enp0s6 metric 0
+	// 10.0.0.0/8 (0000000A mask 000000FF) via wg0 metric 10
+	write(t, filepath.Join(netDir, "route"), strings.Join([]string{
+		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT",
+		"enp0s6\t00000000\t010A1AAC\t0003\t0\t0\t100\t00000000\t0\t0\t0",
+		"enp0s6\t0000FEA9\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
+		"wg0\t0000000A\t00000000\t0001\t0\t0\t10\t000000FF\t0\t0\t0",
+	}, "\n")+"\n")
+
+	netMod := monitoring.NewNetworkModule(monitoring.NetworkModuleOptions{
+		ProcRoot: procDir,
+		InterfaceProvider: func() ([]monitoring.InterfaceInfo, error) {
+			return []monitoring.InterfaceInfo{
+				{Name: "enp0s6", Up: true, Addrs: []string{"172.26.10.78"}},
+				{Name: "eth1", Up: false, Addrs: nil},
+			}, nil
+		},
+		Checks: []monitoring.NetworkCheck{
+			{Name: "nic-ok", Type: "interface", Interface: "enp0s6", ExpectedIP: "172.26.10.78"},
+			{Name: "nic-down", Type: "interface", Interface: "eth1"},
+			{Name: "nic-wrong-ip", Type: "interface", Interface: "enp0s6", ExpectedIP: "10.0.0.1"},
+			{Name: "route-crs", Type: "route", Destination: "192.168.20.1", ExpectedDev: "enp0s6"},
+			{Name: "route-oci-dns", Type: "route", Destination: "169.254.169.254", ExpectedDev: "enp0s6"},
+			{Name: "route-lpm-mismatch", Type: "route", Destination: "10.1.2.3", ExpectedDev: "enp0s6"},
+		},
+	})
+	netSamples := netMod.ProbeAll(context.Background())
+	if len(netSamples) != 6 {
+		t.Fatalf("expected 6 network samples, got %d", len(netSamples))
+	}
+	if !netSamples[0].Healthy || netSamples[0].Key != "network:nic-ok" {
+		t.Fatalf("expected nic-ok healthy, got %+v", netSamples[0])
+	}
+	if netSamples[1].Healthy || netSamples[2].Healthy {
+		t.Fatalf("expected nic-down and nic-wrong-ip unhealthy, got %+v %+v", netSamples[1], netSamples[2])
+	}
+	if !netSamples[3].Healthy || !netSamples[4].Healthy {
+		t.Fatalf("expected route-crs and route-oci-dns healthy, got %+v %+v", netSamples[3], netSamples[4])
+	}
+	if netSamples[5].Healthy || !strings.Contains(netSamples[5].Detail, "via wg0") {
+		t.Fatalf("expected route-lpm-mismatch via wg0, got %+v", netSamples[5])
+	}
+}
+
+// @satisfies TST-093 DES-158 DES-159 REQ-146 REQ-147
+func TestSysctlAndDiskModules(t *testing.T) {
+	procDir := t.TempDir()
+	write(t, filepath.Join(procDir, "sys", "net", "ipv4", "ip_forward"), "0\n")
+	write(t, filepath.Join(procDir, "sys", "net", "ipv4", "conf", "all", "rp_filter"), "2\n")
+	write(t, filepath.Join(procDir, "sys", "net", "ipv4", "conf", "enp0s6", "rp_filter"), "2\n")
+	write(t, filepath.Join(procDir, "sys", "net", "ipv4", "conf", "all", "accept_redirects"), "0\n")
+	write(t, filepath.Join(procDir, "sys", "net", "ipv4", "conf", "enp0s6", "accept_redirects"), "1\n")
+
+	sysMod := monitoring.NewSysctlModule(monitoring.SysctlModuleOptions{
+		ProcRoot: procDir,
+		Checks: []monitoring.SysctlCheck{
+			{Name: "ip_forward", Key: "net.ipv4.ip_forward", Expected: "0"},
+			{Name: "rp_filter", Key: "net.ipv4.conf.*.rp_filter", Expected: "2"},
+			{Name: "redirects", Key: "net.ipv4.conf.*.accept_redirects", Expected: "0"},
+			{Name: "missing", Key: "net.ipv4.nonexistent_knob", Expected: "0"},
+		},
+	})
+	sysSamples := sysMod.ProbeAll(context.Background())
+	if len(sysSamples) != 4 {
+		t.Fatalf("expected 4 sysctl samples, got %d", len(sysSamples))
+	}
+	if !sysSamples[0].Healthy || sysSamples[0].Key != "sysctl:ip_forward" {
+		t.Fatalf("expected ip_forward healthy, got %+v", sysSamples[0])
+	}
+	if !sysSamples[1].Healthy || sysSamples[1].Metrics["checked_entries"] != 2 {
+		t.Fatalf("expected rp_filter wildcard healthy (2 checked), got %+v", sysSamples[1])
+	}
+	if sysSamples[2].Healthy || !strings.Contains(sysSamples[2].Detail, "enp0s6=1") {
+		t.Fatalf("expected redirects wildcard mismatch on enp0s6=1, got %+v", sysSamples[2])
+	}
+	if sysSamples[3].Healthy || sysSamples[3].Error == "" {
+		t.Fatalf("expected missing sysctl error, got %+v", sysSamples[3])
+	}
+
+	diskMod := monitoring.NewDiskModule(monitoring.DiskModuleOptions{
+		Stat: func(path string) (monitoring.DiskUsage, error) {
+			switch path {
+			case "/":
+				return monitoring.DiskUsage{TotalBytes: 1000, FreeBytes: 600}, nil // 40% used
+			case "/boot":
+				return monitoring.DiskUsage{TotalBytes: 1000, FreeBytes: 100}, nil // 90% used
+			case "/var":
+				return monitoring.DiskUsage{TotalBytes: 1000, FreeBytes: 400}, nil // 60% used, < min_free 500
+			default:
+				return monitoring.DiskUsage{}, errors.New("mount missing")
+			}
+		},
+		Checks: []monitoring.DiskCheck{
+			{Name: "root", Path: "/", MaxUsedPercent: 85},
+			{Name: "boot", Path: "/boot", MaxUsedPercent: 85},
+			{Name: "var", Path: "/var", MaxUsedPercent: 85, MinFreeBytes: 500},
+			{Name: "missing", Path: "/missing", MaxUsedPercent: 85},
+		},
+	})
+	diskSamples := diskMod.ProbeAll(context.Background())
+	if len(diskSamples) != 4 {
+		t.Fatalf("expected 4 disk samples, got %d", len(diskSamples))
+	}
+	if !diskSamples[0].Healthy || diskSamples[0].Metrics["used_percent"] != 40 || diskSamples[0].Metrics["free_bytes"] != 600 {
+		t.Fatalf("expected root disk healthy 40%%, got %+v", diskSamples[0])
+	}
+	if diskSamples[1].Healthy || !strings.Contains(diskSamples[1].Detail, "90.00%") {
+		t.Fatalf("expected /boot breach >85%%, got %+v", diskSamples[1])
+	}
+	if diskSamples[2].Healthy || !strings.Contains(diskSamples[2].Detail, "free 400 B") {
+		t.Fatalf("expected /var min_free_bytes breach, got %+v", diskSamples[2])
+	}
+	if diskSamples[3].Healthy || diskSamples[3].Error == "" {
+		t.Fatalf("expected /missing statfs error, got %+v", diskSamples[3])
+	}
+}

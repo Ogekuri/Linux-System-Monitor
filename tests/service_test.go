@@ -2715,3 +2715,162 @@ func TestSupervisorMultiTargetChecksAndReload(t *testing.T) {
 		t.Fatal("timed out waiting for SIGTERM exit")
 	}
 }
+
+// @satisfies TST-094 PRJ-022 DES-160 REQ-142 REQ-144 REQ-145 REQ-146 REQ-147
+func TestSupervisorHostNetworkChecksAndReload(t *testing.T) {
+	dir := t.TempDir()
+	procDir := syntheticProc(t)
+	if err := os.MkdirAll(filepath.Join(procDir, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(procDir, "net", "tcp"), "  sl local rem st\n   0: 0100007F:46A1 00000000:0000 0A\n")
+	write(t, filepath.Join(procDir, "net", "route"), "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nenp0s6\t00000000\t010A1AAC\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")
+	write(t, filepath.Join(procDir, "sys", "net", "ipv4", "ip_forward"), "0\n")
+
+	checksPath := filepath.Join(dir, "p2-checks.json")
+	write(t, checksPath, `{
+		"sockets": [{"name": "backend", "proto": "tcp", "port": 18081, "loopback_only": true}],
+		"network": [{"name": "default-route", "type": "route", "destination": "192.168.20.1", "expected_dev": "enp0s6"}],
+		"sysctl": [{"name": "ip_forward", "key": "net.ipv4.ip_forward", "expected": "0"}],
+		"disk": [{"name": "boot", "path": "/boot", "max_used_percent": 80}]
+	}`)
+	initialChecks, err := monitoring.LoadChecksFile(checksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := service.Config{
+		PIDFile:         filepath.Join(dir, "p2.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 4 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:         50 * time.Millisecond,
+			SystemctlEnabled:     false,
+			ResourcesEnabled:     false,
+			ResourcesInterval:    time.Hour,
+			ChecksFile:           checksPath,
+			Checks:               initialChecks,
+			SystemdUnitsEnabled:  false,
+			HTTPTLSEnabled:       false,
+			DNSEnabled:           false,
+			SocketsEnabled:       true,
+			SocketsInterval:      40 * time.Millisecond,
+			NetworkEnabled:       true,
+			NetworkInterval:      40 * time.Millisecond,
+			SysctlEnabled:        true,
+			SysctlInterval:       40 * time.Millisecond,
+			DiskEnabled:          true,
+			DiskInterval:         40 * time.Millisecond,
+			ProbeTimeout:         time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			MaxNotificationsPerHour: 20,
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          filepath.Join(dir, "p2.db.gz"),
+			SaveInterval:  time.Hour,
+			RetentionDays: 30,
+		},
+	}
+
+	sigCh := make(chan os.Signal, 8)
+	readyCh := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Program:  "systemmonitor",
+		Version:  "0.3.4",
+		Config:   cfg,
+		ProcRoot: procDir,
+		Stdout:   &outBuf,
+		Stderr:   &logBuf,
+		Signals:  sigCh,
+		OnReady: func(s *service.Supervisor) {
+			select {
+			case readyCh <- s:
+			default:
+			}
+		},
+		LoadConfig: func() (service.Config, error) {
+			spec, lErr := monitoring.LoadChecksFile(checksPath)
+			if lErr != nil {
+				return service.Config{}, lErr
+			}
+			c := cfg
+			c.Monitoring.Checks = spec
+			return c, nil
+		},
+		DiskStat: func(path string) (monitoring.DiskUsage, error) {
+			return monitoring.DiskUsage{TotalBytes: 1000, FreeBytes: 100}, nil // 90% used -> fires >80%
+		},
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	select {
+	case <-readyCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for supervisor readiness")
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	var diskFiring, sockOK bool
+	for time.Now().Before(deadline) {
+		for _, a := range sup.AlertingStatus().Alerts {
+			if a.Key == "disk:boot" && a.State == alerting.StateFiring {
+				diskFiring = true
+			}
+			if a.Key == "sockets:backend" && a.State == alerting.StateOK {
+				sockOK = true
+			}
+		}
+		if diskFiring && sockOK {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !diskFiring || !sockOK {
+		t.Fatalf("expected disk:boot firing and sockets:backend ok; alerts=%+v", sup.AlertingStatus().Alerts)
+	}
+
+	// Reload raising disk threshold to 95% resolves disk:boot cleanly.
+	write(t, checksPath, `{
+		"sockets": [{"name": "backend", "proto": "tcp", "port": 18081, "loopback_only": true}],
+		"disk": [{"name": "boot", "path": "/boot", "max_used_percent": 95}]
+	}`)
+	sigCh <- syscall.SIGHUP
+	deadline = time.Now().Add(3 * time.Second)
+	resolved := false
+	for time.Now().Before(deadline) {
+		for _, a := range sup.AlertingStatus().Alerts {
+			if a.Key == "disk:boot" && a.State == alerting.StateOK {
+				resolved = true
+			}
+		}
+		if resolved {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !resolved {
+		t.Fatalf("expected disk:boot resolved after SIGHUP reload, got %+v", sup.AlertingStatus().Alerts)
+	}
+
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM exit")
+	}
+}
