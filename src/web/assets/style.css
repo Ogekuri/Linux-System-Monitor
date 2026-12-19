@@ -1263,6 +1263,16 @@ thead th {
   }
 }
 
+.monitoring-subrow td {
+  background: var(--panel-subtle);
+  font-size: 0.84rem;
+}
+
+.monitoring-subrow td:first-child {
+  padding-left: 1.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 @media (max-width: 390px) {
   .kv-grid {
     grid-template-columns: 1fr;

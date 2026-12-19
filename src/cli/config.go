@@ -47,7 +47,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -165,6 +165,57 @@ var schema = []section{
 				description: "Sampling interval in seconds for the CPU and memory load monitoring module.",
 				kind:        kindInteger,
 				def:         10,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "checks-file",
+				description: "Declarative monitoring checks JSON file path; empty uses $HOME/.config/systemmonitor/checks.json.",
+				kind:        kindString,
+				def:         "",
+			},
+			{
+				name:        "systemd-units-enabled",
+				description: "Enable the systemd_units module checking configured systemd units and timers via systemctl is-active.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "systemd-units-interval-sec",
+				description: "Polling interval in seconds for the systemd_units monitoring module.",
+				kind:        kindInteger,
+				def:         15,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "http-tls-enabled",
+				description: "Enable the http_tls module probing configured HTTP/HTTPS endpoints and TLS certificate expiration.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "http-tls-interval-sec",
+				description: "Polling interval in seconds for the http_tls monitoring module.",
+				kind:        kindInteger,
+				def:         30,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "dns-enabled",
+				description: "Enable the dns module executing live system-stub and direct UDP/TCP DNS resolution probes.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "dns-interval-sec",
+				description: "Polling interval in seconds for the dns monitoring module.",
+				kind:        kindInteger,
+				def:         30,
 				min:         1,
 				max:         3600,
 			},
@@ -689,6 +740,11 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 	httpHost := httpVals["host"].(string)
 	httpPort := httpVals["port"].(int)
 	corsOrigin := service.ResolveCORSOrigin(restVals["cors-origin"].(string), httpHost, httpPort)
+	checksFile := service.ResolveChecksFile(monVals["checks-file"].(string), home)
+	checksSpec, err := monitoring.LoadChecksFile(checksFile)
+	if err != nil {
+		return service.Config{}, err
+	}
 
 	cfg := service.Config{
 		PIDFile:         service.ResolvePIDFile(svcVals["pid-file"].(string), home, xdgRuntimeDir),
@@ -700,10 +756,18 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 		HTTPPort:        httpPort,
 		CORSOrigin:      corsOrigin,
 		Monitoring: monitoring.Config{
-			PollInterval:      time.Duration(monVals["poll-interval-sec"].(int)) * time.Second,
-			SystemctlEnabled:  monVals["systemctl-enabled"].(string) == "yes",
-			ResourcesEnabled:  monVals["resources-enabled"].(string) == "yes",
-			ResourcesInterval: time.Duration(monVals["resources-interval-sec"].(int)) * time.Second,
+			PollInterval:         time.Duration(monVals["poll-interval-sec"].(int)) * time.Second,
+			SystemctlEnabled:     monVals["systemctl-enabled"].(string) == "yes",
+			ResourcesEnabled:     monVals["resources-enabled"].(string) == "yes",
+			ResourcesInterval:    time.Duration(monVals["resources-interval-sec"].(int)) * time.Second,
+			ChecksFile:           checksFile,
+			Checks:               checksSpec,
+			SystemdUnitsEnabled:  monVals["systemd-units-enabled"].(string) == "yes",
+			SystemdUnitsInterval: time.Duration(monVals["systemd-units-interval-sec"].(int)) * time.Second,
+			HTTPTLSEnabled:       monVals["http-tls-enabled"].(string) == "yes",
+			HTTPTLSInterval:      time.Duration(monVals["http-tls-interval-sec"].(int)) * time.Second,
+			DNSEnabled:           monVals["dns-enabled"].(string) == "yes",
+			DNSInterval:          time.Duration(monVals["dns-interval-sec"].(int)) * time.Second,
 		},
 		Alerting: alerting.Config{
 			Enabled:                 alertVals["enabled"].(string) == "yes",

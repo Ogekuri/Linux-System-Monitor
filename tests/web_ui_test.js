@@ -1198,6 +1198,61 @@ async function main() {
   assert.equal(histRun.elements.get("history-mem-kpi").textContent, "--");
   assert.equal(histRun.elements.get("history-swap-kpi").textContent, "--");
   assert.equal(histRun.elements.get("history-samples-kpi").textContent, "0 / 0 / 0");
+
+  // @satisfies DES-155 REQ-141 TST-090
+  // Scenario 9: Multi-target monitoring modules render additive per-check sub-rows (DES-155, REQ-141, TST-090).
+  const multiStatus = JSON.parse(JSON.stringify(sampleStatus));
+  multiStatus.monitoring.active_modules = 3;
+  multiStatus.monitoring.modules.push({
+    name: "systemd_units",
+    enabled: true,
+    interval_sec: 15,
+    check_count: 5,
+    error_count: 1,
+    last_sample: {
+      module: "systemd_units",
+      key: "systemd_units",
+      healthy: false,
+      state: "degraded",
+      detail: "1/2 checks healthy (failed: cloudflared.service)",
+      checked_at: "2026-12-19T10:00:00Z",
+    },
+    checks: [
+      {
+        module: "systemd_units",
+        key: "systemd_units:nginx.service",
+        healthy: true,
+        state: "running",
+        detail: "unit nginx.service: active",
+        checked_at: "2026-12-19T10:00:00Z",
+        duration_ms: 4,
+      },
+      {
+        module: "systemd_units",
+        key: "systemd_units:cloudflared.service",
+        healthy: false,
+        state: "degraded",
+        detail: "unit cloudflared.service: inactive (expected active)",
+        checked_at: "2026-12-19T10:00:00Z",
+        duration_ms: 6,
+      },
+    ],
+  });
+  const multiRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async (url) => {
+      if (url.startsWith("./api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
+      return { ok: true, status: 200, json: async () => multiStatus };
+    }
+  );
+  const monBody = multiRun.elements.get("monitoring-body");
+  const subRows = monBody.children.filter((tr) => tr.classList && tr.classList.contains("monitoring-subrow"));
+  assert.equal(subRows.length, 2, "expected 2 sub-check rows for systemd_units checks");
+  assert.ok(subRows[0].children[0].textContent.includes("systemd_units:nginx.service"));
+  assert.ok(subRows[1].children[0].textContent.includes("systemd_units:cloudflared.service"));
+  assert.ok(subRows[1].children[4].textContent.includes("inactive"));
 }
 
 main().catch((err) => {

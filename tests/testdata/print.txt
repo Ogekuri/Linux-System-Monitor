@@ -136,7 +136,77 @@ Application_Configuration - Current configuration
 │   │   ├─────┼───────┤
 │   │   │ [ ] │ "no"  │
 │   │   ╰─────┴───────╯
-│   └── resources-interval-sec = 10 (default)
+│   ├── resources-interval-sec = 10 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 10      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 10      │
+│   │   ╰──────────┴─────────╯
+│   ├── checks-file = "" (default)
+│   │   ╭──────────┬────────╮
+│   │   │ Property │ Value  │
+│   │   ╞══════════╪════════╡
+│   │   │ Type     │ String │
+│   │   ├──────────┼────────┤
+│   │   │ Current  │ ""     │
+│   │   ├──────────┼────────┤
+│   │   │ Default  │ ""     │
+│   │   ╰──────────┴────────╯
+│   ├── systemd-units-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── systemd-units-interval-sec = 15 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 15      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 15      │
+│   │   ╰──────────┴─────────╯
+│   ├── http-tls-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── http-tls-interval-sec = 30 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 30      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 30      │
+│   │   ╰──────────┴─────────╯
+│   ├── dns-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   └── dns-interval-sec = 30 (default)
 │       ╭──────────┬─────────╮
 │       │ Property │ Value   │
 │       ╞══════════╪═════════╡
@@ -144,9 +214,9 @@ Application_Configuration - Current configuration
 │       ├──────────┼─────────┤
 │       │ Range    │ 1..3600 │
 │       ├──────────┼─────────┤
-│       │ Current  │ 10      │
+│       │ Current  │ 30      │
 │       ├──────────┼─────────┤
-│       │ Default  │ 10      │
+│       │ Default  │ 30      │
 │       ╰──────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   ├── enabled = "yes" (default)

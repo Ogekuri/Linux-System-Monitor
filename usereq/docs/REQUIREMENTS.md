@@ -78,6 +78,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-018**: MUST expose historical CPU, memory, and swap utilization over REST with time-bucket aggregation and render an interactive, hover-inspectable, zoomable histogram with selectable time windows in the embedded Web UI.
 - **PRJ-019**: MUST send service lifecycle notifications on startup, configuration reload, and graceful shutdown through the configured Pushover and Web Push alerting channels.
 - **PRJ-020**: MUST provide automatic periodic self-update in Linux service mode (`--serve`), replacing `systemmonitor` and `sysmon` atomically, emitting an update notification, and triggering a systemd restart.
+- **PRJ-021**: MUST provide a multi-target declarative monitoring framework with pluggable unprivileged `systemd_units`, `http_tls`, and `dns` modules driven by an optional checks file and surfaced in REST and Web UI.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -103,6 +104,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-021**: MUST hardcode the production Pushover API URL to `https://api.pushover.net/1/messages.json` without exposing a user configuration parameter, while allowing test-only Go option injection.
 - **CTN-022**: MUST implement the in-memory monitoring database and its compressed disk persistence using only Go standard library packages without third-party dependencies.
 - **CTN-023**: MUST implement the automatic service self-updater using only Go standard library packages without adding third-party dependencies or altering `version_check` constraints (`CTN-006`..`CTN-008`).
+- **CTN-024**: MUST implement the multi-target monitoring framework, declarative checks loader, and `systemd_units`, `http_tls`, and `dns` modules using only Go standard library packages without root privileges or client private keys.
 
 ## 3. Requirements
 
@@ -292,6 +294,13 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-146**: MUST run periodic auto-update checks in a supervisor-managed background goroutine (`THR:main#auto-update`) while keeping `Supervisor.Threads()` restricted to the four canonical supervised workers (`PRJ-010`).
 - **DES-147**: MUST stage new binaries via `go install` in an isolated temporary directory with context-cancellable execution and atomic same-directory `chmod`/`fsync`/`rename` replacement preventing `ETXTBSY`.
 - **DES-148**: MUST extend `src/alerting/` with `EventUpdate = "update"` in the lifecycle event pipeline and `src/web/assets/app.js` foreground fallback additively without altering existing event types.
+- **DES-149**: MUST extend `src/monitoring/monitoring.go` with an optional `MultiProbeModule` interface (`ProbeAll`), per-check `Checks` slice in `ModuleStatus`, synthesized aggregate `LastSample`, and independent per-sample alerting dispatch while keeping `Module` backward-compatible.
+- **DES-150**: MUST isolate declarative checks-file loading and fail-closed JSON validation in `src/monitoring/checks_config.go`, rejecting unknown fields, invalid schemes, out-of-range ports, and oversized payloads without exposing secrets.
+- **DES-151**: MUST implement `systemd_units` in `src/monitoring/systemd_units.go` using injectable `CommandRunner` execution of `systemctl is-active` without root privileges or `src/alerting/` imports.
+- **DES-152**: MUST implement `http_tls` in `src/monitoring/http_tls.go` using Go stdlib `net` and `crypto/tls` without importing `net/http`, supporting SNI-preserving loopback address override, status matching, and certificate expiry inspection.
+- **DES-153**: MUST implement `dns` in `src/monitoring/dns.go` using Go stdlib `net.Resolver` with injectable resolver/dialer supporting system stub and direct UDP or TCP queries against explicit name servers.
+- **DES-154**: MUST register `systemd_units`, `http_tls`, and `dns` in `src/service/supervisor.go` with injectable test hooks, enlarged sample channel capacity (`256`), and live `SIGHUP` checks-file reload preserving active checks on error.
+- **DES-155**: MUST extend embedded `src/web/assets/` additively to render per-check sub-results (`checks`) for multi-target monitoring modules without altering existing DOM IDs (`DES-126`) or introducing external resources (`CTN-016`).
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -452,6 +461,15 @@ Options:
 - **REQ-130**: MUST emit a bounded, second-signal-abortable synchronous `update` lifecycle notification (`EventUpdate`) via Pushover and Web Push with non-secret version and PID details, clamped priority `<=0`, and tag `systemmonitor:service:lifecycle:update`.
 - **REQ-131**: MUST after atomic binary replacement log the update, send the `update` lifecycle notification, stop all workers, flush the purged database, release the PID file, and exit `75`.
 - **REQ-132**: MUST emit deduplicated foreground browser fallback notifications for `update` events in `src/web/assets/app.js` alongside `startup`, `reload`, and `shutdown`.
+- **REQ-133**: MUST define in section `monitoring` scalar parameters `checks-file` (String, default `""`), `systemd-units-enabled`, `http-tls-enabled`, `dns-enabled` (Selection `yes`/`no`, default `yes`), and `*-interval-sec` (Integer `1..3600`, defaults `15`/`30`/`30`).
+- **REQ-134**: MUST resolve an empty `monitoring:checks-file` to `$HOME/.config/systemmonitor/checks.json`, treating an absent file as a valid empty checks specification and rejecting malformed JSON or invalid targets.
+- **REQ-135**: MUST execute `MultiProbeModule.ProbeAll` under bounded per-module timeout and panic recovery, recording per-check `Checks`, synthesizing aggregate `LastSample` (`running` iff all checks healthy), and forwarding each non-`SkipAlerting` sample independently to alerting.
+- **REQ-136**: MUST probe every configured systemd unit or timer via `systemctl is-active` in `systemd_units`, emitting one sample per unit (`key: systemd_units:<unit>`) healthy iff stdout equals `active`.
+- **REQ-137**: MUST probe every configured HTTP/HTTPS endpoint in `http_tls`, checking expected HTTP status codes, optional body substring, and TLS certificate validity and `min_tls_expiry_days`, emitting `latency_ms`, `status_code`, and `tls_days_remaining` metrics.
+- **REQ-138**: MUST support optional `resolve_addr` in `http_tls` to dial a specified `host:port` while preserving URL host and TLS SNI without requiring client private keys, enabling live mTLS enforcement checks.
+- **REQ-139**: MUST probe every configured DNS check in `dns` (`system`, `udp`, or `tcp`), verifying expected IPv4/IPv6 addresses or non-empty answers and emitting per-check `latency_ms` (`key: dns:<name>`).
+- **REQ-140**: MUST reload `monitoring:checks-file`, checks content, and per-module toggles and intervals live on `SIGHUP`, keeping prior active checks intact on parse or validation error without changing PID.
+- **REQ-141**: MUST expose additive per-check `checks` arrays in `GET /api/v1/monitoring` and `GET /api/v1/status` and render per-check status badges and details in the embedded Web UI without secrets.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -537,3 +555,8 @@ Options:
 - **TST-083**: MUST verify `CTN-023`, `DES-145`, `DES-147`, and `REQ-124` through `REQ-128` in `tests/updater_test.go` covering proxy check, version comparison, non-Linux skip, staging, `buildinfo`, atomic replacement, failures, and cancellation.
 - **TST-084**: MUST verify `DES-148`, `REQ-130`, and `REQ-132` in `tests/alerting_test.go` and `tests/web_ui_test.js` covering `EventUpdate` parallel Pushover/Web Push delivery, secret redaction, priority clamping, tag, and UI fallback.
 - **TST-085**: MUST verify `PRJ-020`, `DES-146`, `REQ-129`, and `REQ-131` in `tests/service_test.go` covering live `SIGHUP` reload, end-to-end update notification, DB flush, PID release, exit `75`, and four-worker `Threads()`.
+- **TST-086**: MUST verify `REQ-133`, `REQ-134`, `DES-150`, and `TST-008` in `tests/cli_test.go` and `tests/monitoring_test.go` covering CLI parameters, golden trees, absent/valid/invalid `checks.json`, and unknown-field rejection.
+- **TST-087**: MUST verify `CTN-024`, `DES-149`, `DES-151`, `REQ-135`, and `REQ-136` in `tests/monitoring_test.go` covering stdlib-only isolation, `MultiProbeModule` dispatch, panic recovery, aggregate `LastSample`, and mocked `systemd_units` active/inactive/timeout states.
+- **TST-088**: MUST verify `DES-152`, `REQ-137`, and `REQ-138` in `tests/monitoring_test.go` using `httptest.NewTLSServer` covering HTTP status matching, body matching, `resolve_addr` SNI override, TLS expiry thresholds, and mTLS 400 status verification.
+- **TST-089**: MUST verify `DES-153` and `REQ-139` in `tests/monitoring_test.go` using in-process UDP and TCP DNS servers on loopback covering expected IP matching, mismatch failure, empty answer failure, and system resolver mode.
+- **TST-090**: MUST verify `DES-154`, `DES-155`, `REQ-140`, and `REQ-141` in `tests/service_test.go`, `tests/web_test.go`, and `tests/web_ui_test.js` covering multi-key alerting, live `SIGHUP` checks reload/rollback, REST `checks` exposure, and Web UI sub-check rendering.

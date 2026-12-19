@@ -1,7 +1,7 @@
 /**
  * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
  * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live CPU, memory, and swap hero telemetry cards and a rounded three-series inline SVG CPU/memory/swap histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
- * @satisfies PRJ-013 PRJ-018 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117
+ * @satisfies PRJ-013 PRJ-018 PRJ-021 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141
  */
 (function () {
   "use strict";
@@ -719,6 +719,30 @@
       appendCell(tr, detail);
       appendCell(tr, sample && sample.checked_at ? sample.checked_at : "--");
       tbody.appendChild(tr);
+
+      if (Array.isArray(mod.checks) && mod.checks.length > 0) {
+        for (const chk of mod.checks) {
+          const subTr = document.createElement("tr");
+          if (subTr.classList) {
+            subTr.classList.add("monitoring-subrow");
+          }
+          const chkState = chk && chk.state ? chk.state : "unknown";
+          const chkKey = chk && chk.key ? chk.key : (mod.name || "--");
+          let chkDetail = "-";
+          if (chk && chk.error) {
+            chkDetail = chk.error;
+          } else if (chk && chk.detail) {
+            chkDetail = chk.detail;
+          }
+          appendCell(subTr, "↳ " + chkKey);
+          appendCell(subTr, "");
+          appendPillCell(subTr, chkState, chkState);
+          appendCell(subTr, chk && chk.duration_ms != null ? String(chk.duration_ms) + "ms" : "--");
+          appendCell(subTr, chkDetail);
+          appendCell(subTr, chk && chk.checked_at ? chk.checked_at : "--");
+          tbody.appendChild(subTr);
+        }
+      }
     }
   }
 

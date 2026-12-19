@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +61,7 @@ const (
 
 const (
 	dispatchQueueCapacity         = 64
-	monitoringSampleQueueCapacity = 64
+	monitoringSampleQueueCapacity = 256
 )
 
 // ConfigLoader reloads and validates the runtime Config on SIGHUP and SIGUSR1.
@@ -84,9 +85,13 @@ type Options struct {
 	Signals                  chan os.Signal
 	OnReady                  func(*Supervisor)
 	WorkerHooks              map[string]func(context.Context) error
-	CommandRunner            monitoring.CommandRunner
-	ResourceSampler          monitoring.ResourceSampler
-	PushoverEndpoint         string
+	CommandRunner           monitoring.CommandRunner
+	ResourceSampler         monitoring.ResourceSampler
+	HTTPTLSRootCAs          *x509.CertPool
+	HTTPTLSDialContext      monitoring.HTTPDialFunc
+	DNSSystemLookup         monitoring.DNSLookupFunc
+	DNSDialContext          monitoring.DNSDialFunc
+	PushoverEndpoint        string
 	PushoverHTTPClient       *http.Client
 	WebPushHTTPClient        *http.Client
 	Now                      func() time.Time
@@ -229,7 +234,7 @@ type Supervisor struct {
 // @details Wires SystemctlModule and ResourcesModule (backed by a dedicated sysinfo.Collector and storage.Store history adapter) into monitoring.Runner. Complexity: O(1). Side effects: none until Run is called.
 // @param opts Supervisor configuration and optional test hooks.
 // @return Initialized Supervisor pointer.
-// @satisfies PRJ-017 DES-105 DES-112 DES-124 DES-125 DES-139 REQ-060 REQ-061 REQ-108 REQ-109
+// @satisfies PRJ-017 PRJ-021 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140
 func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
@@ -295,6 +300,23 @@ func NewSupervisor(opts Options) *Supervisor {
 		Sampler: resSampler,
 		History: historyAdapter,
 		Now:     opts.Now,
+	}))
+	reg.Register(monitoring.NewSystemdUnitsModule(monitoring.SystemdUnitsModuleOptions{
+		Runner: opts.CommandRunner,
+		Checks: opts.Config.Monitoring.Checks.SystemdUnits,
+		Now:    opts.Now,
+	}))
+	reg.Register(monitoring.NewHTTPTLSModule(monitoring.HTTPTLSModuleOptions{
+		Checks:      opts.Config.Monitoring.Checks.HTTPTLS,
+		RootCAs:     opts.HTTPTLSRootCAs,
+		DialContext: opts.HTTPTLSDialContext,
+		Now:         opts.Now,
+	}))
+	reg.Register(monitoring.NewDNSModule(monitoring.DNSModuleOptions{
+		Checks:       opts.Config.Monitoring.Checks.DNS,
+		SystemLookup: opts.DNSSystemLookup,
+		DialContext:  opts.DNSDialContext,
+		Now:          opts.Now,
 	}))
 	for _, mod := range opts.MonitoringModules {
 		reg.Register(mod)

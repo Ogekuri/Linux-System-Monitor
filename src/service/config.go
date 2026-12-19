@@ -46,6 +46,8 @@ func DefaultConfig(home, xdgRuntimeDir string) Config {
 	alertCfg.WebPushStateFile = ResolveWebPushStateFile("", home)
 	dbCfg := storage.DefaultConfig()
 	dbCfg.Path = ResolveDatabaseFile("", home)
+	monCfg := monitoring.DefaultConfig()
+	monCfg.ChecksFile = ResolveChecksFile("", home)
 	return Config{
 		PIDFile:         ResolvePIDFile("", home, xdgRuntimeDir),
 		SyslogEnabled:   true,
@@ -55,11 +57,25 @@ func DefaultConfig(home, xdgRuntimeDir string) Config {
 		HTTPHost:        "127.0.0.1",
 		HTTPPort:        8080,
 		CORSOrigin:      "",
-		Monitoring:      monitoring.DefaultConfig(),
+		Monitoring:      monCfg,
 		Alerting:        alertCfg,
 		Database:        dbCfg,
 		AutoUpdate:      updater.DefaultConfig(),
 	}
+}
+
+// ResolveChecksFile resolves an empty configured checks path to $HOME/.config/systemmonitor/checks.json.
+// @brief Resolve the effective declarative monitoring checks file path.
+// @details Complexity: O(1). Side effects: none.
+// @param configured Explicit monitoring:checks-file value from configuration (may be empty).
+// @param home User home directory path.
+// @return Resolved declarative checks file path.
+// @satisfies REQ-134
+func ResolveChecksFile(configured, home string) string {
+	if strings.TrimSpace(configured) != "" {
+		return strings.TrimSpace(configured)
+	}
+	return filepath.Join(home, ".config", "systemmonitor", "checks.json")
 }
 
 // ResolveDatabaseFile resolves an empty configured database path to $HOME/.local/state/systemmonitor/monitoring.db.gz.
@@ -158,6 +174,15 @@ func (c Config) Validate() error {
 	}
 	if c.Monitoring.ResourcesInterval < 0 || c.Monitoring.ResourcesInterval > 3600*time.Second {
 		return fmt.Errorf("monitoring:resources-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.SystemdUnitsInterval < 0 || c.Monitoring.SystemdUnitsInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:systemd-units-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.HTTPTLSInterval < 0 || c.Monitoring.HTTPTLSInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:http-tls-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.DNSInterval < 0 || c.Monitoring.DNSInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:dns-interval-sec must be between 1 and 3600 seconds")
 	}
 	if c.Alerting.FailThreshold < 0 || c.Alerting.FailThreshold > 100 {
 		return fmt.Errorf("alerting:fail-threshold must be between 1 and 100")

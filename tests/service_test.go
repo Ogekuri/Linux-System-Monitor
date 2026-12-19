@@ -2506,3 +2506,212 @@ func TestSupervisorAutoUpdateLiveReloadAndRestartExit75(t *testing.T) {
 		t.Fatal("timed out waiting for SIGTERM abort during EventUpdate")
 	}
 }
+
+// @satisfies TST-090 PRJ-021 DES-154 REQ-140 REQ-141
+func TestSupervisorMultiTargetChecksAndReload(t *testing.T) {
+	dir := t.TempDir()
+	procDir := syntheticProc(t)
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer httpSrv.Close()
+
+	checksPath := filepath.Join(dir, "checks.json")
+	write(t, checksPath, `{
+		"systemd_units": [{"unit": "nginx.service"}, {"unit": "bad.service"}],
+		"http_tls": [{"name": "local-api", "url": "`+httpSrv.URL+`", "expected_status": [200]}],
+		"dns": [{"name": "stub-ok", "query": "example.test", "mode": "system", "expected_ips": ["192.168.10.10"]}]
+	}`)
+
+	initialChecks, err := monitoring.LoadChecksFile(checksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseCfg := service.Config{
+		PIDFile:         filepath.Join(dir, "multi.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 4 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:         50 * time.Millisecond,
+			SystemctlEnabled:     false,
+			ResourcesEnabled:     false,
+			ResourcesInterval:    time.Hour,
+			ChecksFile:           checksPath,
+			Checks:               initialChecks,
+			SystemdUnitsEnabled:  true,
+			SystemdUnitsInterval: 40 * time.Millisecond,
+			HTTPTLSEnabled:       true,
+			HTTPTLSInterval:      40 * time.Millisecond,
+			DNSEnabled:           true,
+			DNSInterval:          40 * time.Millisecond,
+			ProbeTimeout:         time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			Cooldown:                0,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          filepath.Join(dir, "multi.db.gz"),
+			SaveInterval:  time.Hour,
+			RetentionDays: 30,
+		},
+	}
+
+	var (
+		cfgMu      sync.Mutex
+		reloadCfg  = baseCfg
+		reloadFail bool
+	)
+	sigCh := make(chan os.Signal, 8)
+	readyCh := make(chan *service.Supervisor, 1)
+	var outBuf, logBuf syncBuffer
+
+	sup := service.NewSupervisor(service.Options{
+		Program:  "systemmonitor",
+		Version:  "0.3.4",
+		Config:   baseCfg,
+		ProcRoot: procDir,
+		Stdout:   &outBuf,
+		Stderr:   &logBuf,
+		Signals:  sigCh,
+		OnReady: func(s *service.Supervisor) {
+			select {
+			case readyCh <- s:
+			default:
+			}
+		},
+		LoadConfig: func() (service.Config, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			if reloadFail {
+				return service.Config{}, errors.New("invalid checks.json")
+			}
+			spec, lErr := monitoring.LoadChecksFile(checksPath)
+			if lErr != nil {
+				return service.Config{}, lErr
+			}
+			c := reloadCfg
+			c.Monitoring.Checks = spec
+			return c, nil
+		},
+		CommandRunner: func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			if len(args) == 2 && args[1] == "nginx.service" {
+				return []byte("active\n"), nil, 0, nil
+			}
+			return []byte("inactive\n"), nil, 3, errors.New("exit status 3")
+		},
+		DNSSystemLookup: func(ctx context.Context, host string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("192.168.10.10")}}, nil
+		},
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+
+	select {
+	case <-readyCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for supervisor readiness")
+	}
+
+	baseURL := "http://" + sup.AppStatus().ListenAddress
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	// Wait until bad.service alert fires and nginx.service stays ok independently.
+	deadline := time.Now().Add(4 * time.Second)
+	var alertSnap alerting.Snapshot
+	for time.Now().Before(deadline) {
+		alertSnap = sup.AlertingStatus()
+		var badFiring, nginxOK bool
+		for _, a := range alertSnap.Alerts {
+			if a.Key == "systemd_units:bad.service" && a.State == alerting.StateFiring {
+				badFiring = true
+			}
+			if a.Key == "systemd_units:nginx.service" && a.State == alerting.StateOK {
+				nginxOK = true
+			}
+		}
+		if badFiring && nginxOK {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if alertSnap.ActiveAlerts < 1 {
+		t.Fatalf("expected active alert for bad.service, got %+v", alertSnap)
+	}
+
+	// Verify REST /api/v1/monitoring exposes additive per-check checks slice.
+	resp, err := client.Get(baseURL + "/api/v1/monitoring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var monPayload struct {
+		Monitoring monitoring.Snapshot `json:"monitoring"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&monPayload); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	var foundUnits bool
+	for _, m := range monPayload.Monitoring.Modules {
+		if m.Name == monitoring.SystemdUnitsModuleName && len(m.Checks) == 2 {
+			foundUnits = true
+		}
+	}
+	if !foundUnits {
+		t.Fatalf("expected systemd_units with 2 checks in /api/v1/monitoring, got %+v", monPayload.Monitoring.Modules)
+	}
+
+	// Invalid SIGHUP reload preserves prior 2 checks.
+	write(t, checksPath, `{"unknown": true}`)
+	sigCh <- syscall.SIGHUP
+	time.Sleep(120 * time.Millisecond)
+	for _, m := range sup.MonitoringStatus().Modules {
+		if m.Name == monitoring.SystemdUnitsModuleName && len(m.Checks) != 2 {
+			t.Fatalf("expected prior 2 checks preserved after invalid SIGHUP, got %d", len(m.Checks))
+		}
+	}
+
+	// Valid SIGHUP reload updates checks to 1 healthy unit.
+	write(t, checksPath, `{"systemd_units": [{"unit": "nginx.service"}]}`)
+	sigCh <- syscall.SIGHUP
+	deadline = time.Now().Add(3 * time.Second)
+	updated := false
+	for time.Now().Before(deadline) {
+		for _, m := range sup.MonitoringStatus().Modules {
+			if m.Name == monitoring.SystemdUnitsModuleName && len(m.Checks) == 1 && m.LastSample != nil && m.LastSample.Healthy {
+				updated = true
+			}
+		}
+		if updated {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !updated {
+		t.Fatalf("expected live SIGHUP reload to update systemd_units checks, got %+v", sup.MonitoringStatus().Modules)
+	}
+
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM exit")
+	}
+}

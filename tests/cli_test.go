@@ -111,7 +111,7 @@ func TestHelpAndStandaloneModifiers(t *testing.T) {
 	}
 }
 
-// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 REQ-019 REQ-020 REQ-107 REQ-123 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
+// @satisfies TST-008 TST-009 TST-024 TST-074 TST-082 TST-086 REQ-019 REQ-020 REQ-107 REQ-123 REQ-133 DES-012 DES-013 DES-053 DES-054 DES-055 DES-056 DES-109
 func TestConfigurationTrees(t *testing.T) {
 	config := gated(t)
 	for _, data := range []string{"{}", `{"obsolete":{"color":"red"}}`, `{"version_check":{"stale":true}}`} {
@@ -131,7 +131,8 @@ func TestConfigurationTrees(t *testing.T) {
 				"\n│   └── disable-version-check",
 				"\n│   └── cors-origin",
 				"\n│   ├── systemctl-enabled",
-				"\n│   └── resources-interval-sec",
+				"\n│   ├── resources-interval-sec",
+				"\n│   └── dns-interval-sec",
 				"\n│   └── web-push-state-file",
 				"\n│   └── retention-days",
 				"\n    └── check-interval-sec",
@@ -767,5 +768,85 @@ func TestAutoUpdateConfigurationSchema(t *testing.T) {
 
 	// Unsetting restores schema defaults and prunes config back to empty object.
 	equal(t, invoke(t, 0, "--unset", "auto_update"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-086 REQ-133 REQ-134 DES-150
+func TestMonitoringChecksConfigurationCLI(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	// Verify defaults for new monitoring parameters.
+	equal(t, invoke(t, 0, "--get", "monitoring:checks-file"), "\"\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:systemd-units-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:systemd-units-interval-sec"), "15\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:http-tls-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:http-tls-interval-sec"), "30\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:dns-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:dns-interval-sec"), "30\n")
+
+	// Missing checks file loads cleanly as an empty ChecksSpec with canonical default path.
+	cfg, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatalf("LoadServiceConfig with absent checks file failed: %v", err)
+	}
+	equal(t, cfg.Monitoring.ChecksFile, filepath.Join(home, ".config", "systemmonitor", "checks.json"))
+	if len(cfg.Monitoring.Checks.SystemdUnits) != 0 || len(cfg.Monitoring.Checks.HTTPTLS) != 0 || len(cfg.Monitoring.Checks.DNS) != 0 {
+		t.Fatalf("expected empty checks spec when checks.json absent, got %+v", cfg.Monitoring.Checks)
+	}
+
+	// Custom checks file path and per-module overrides load via LoadServiceConfig.
+	customChecks := filepath.Join(t.TempDir(), "custom-checks.json")
+	write(t, customChecks, `{
+		"systemd_units": [{"unit": "nginx.service"}],
+		"http_tls": [{"name": "local", "url": "http://127.0.0.1:18081/healthz"}],
+		"dns": [{"name": "stub", "query": "example.com"}]
+	}`)
+	equal(t, invoke(t, 0, "--set", "monitoring:checks-file", customChecks), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:systemd-units-enabled", "no"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:systemd-units-interval-sec", "45"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:http-tls-interval-sec", "60"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:dns-interval-sec", "20"), "")
+
+	loaded, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatalf("LoadServiceConfig with valid custom checks failed: %v", err)
+	}
+	equal(t, loaded.Monitoring.ChecksFile, customChecks)
+	if loaded.Monitoring.SystemdUnitsEnabled {
+		t.Fatal("expected SystemdUnitsEnabled=false")
+	}
+	if loaded.Monitoring.SystemdUnitsInterval != 45*time.Second {
+		t.Fatalf("expected SystemdUnitsInterval=45s, got %v", loaded.Monitoring.SystemdUnitsInterval)
+	}
+	if loaded.Monitoring.HTTPTLSInterval != 60*time.Second {
+		t.Fatalf("expected HTTPTLSInterval=60s, got %v", loaded.Monitoring.HTTPTLSInterval)
+	}
+	if loaded.Monitoring.DNSInterval != 20*time.Second {
+		t.Fatalf("expected DNSInterval=20s, got %v", loaded.Monitoring.DNSInterval)
+	}
+	if len(loaded.Monitoring.Checks.SystemdUnits) != 1 || len(loaded.Monitoring.Checks.HTTPTLS) != 1 || len(loaded.Monitoring.Checks.DNS) != 1 {
+		t.Fatalf("expected 1 check per section, got %+v", loaded.Monitoring.Checks)
+	}
+
+	// Invalid checks JSON (unknown field) causes LoadServiceConfig to fail closed.
+	write(t, customChecks, `{"unknown_section": []}`)
+	if _, err := cli.LoadServiceConfig(config, home, ""); err == nil {
+		t.Fatal("expected LoadServiceConfig to reject unknown field in checks.json")
+	}
+
+	// Invalid CLI bounds rejected without mutating config.
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "monitoring:systemd-units-enabled", "maybe"},
+		{"--set", "monitoring:systemd-units-interval-sec", "0"},
+		{"--set", "monitoring:http-tls-interval-sec", "3601"},
+		{"--set", "monitoring:dns-interval-sec", "-5"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
 	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
 }

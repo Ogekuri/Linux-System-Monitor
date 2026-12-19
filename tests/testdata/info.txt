@@ -129,7 +129,7 @@ Application_Configuration - Configuration schema and command reference
 │       │ Default    │ ""     │
 │       ╰────────────┴────────╯
 ├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
-│   Full overwrite : --set monitoring '{"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"systemctl-enabled":"yes"}'
+│   Full overwrite : --set monitoring '{"checks-file":"","dns-enabled":"yes","dns-interval-sec":30,"http-tls-enabled":"yes","http-tls-interval-sec":30,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
 │   Reset block : --unset monitoring
 │   ├── poll-interval-sec - [Integer: 1..3600] Polling interval in seconds between monitoring probe cycles.
 │   │   Default : 15 (restored via: --unset monitoring:poll-interval-sec)
@@ -167,9 +167,94 @@ Application_Configuration - Configuration schema and command reference
 │   │   ├───────┼─────────┼─────────┤
 │   │   │ no    │         │ -       │
 │   │   ╰───────┴─────────┴─────────╯
-│   └── resources-interval-sec - [Integer: 1..3600] Sampling interval in seconds for the CPU and memory load monitoring module.
-│       Default : 10 (restored via: --unset monitoring:resources-interval-sec)
-│       Set cmd : --set monitoring:resources-interval-sec 10
+│   ├── resources-interval-sec - [Integer: 1..3600] Sampling interval in seconds for the CPU and memory load monitoring module.
+│   │   Default : 10 (restored via: --unset monitoring:resources-interval-sec)
+│   │   Set cmd : --set monitoring:resources-interval-sec 10
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 10      │
+│   │   ╰────────────┴─────────╯
+│   ├── checks-file - [String] Declarative monitoring checks JSON file path; empty uses $HOME/.config/systemmonitor/checks.json.
+│   │   Default : "" (restored via: --unset monitoring:checks-file)
+│   │   Set cmd : --set monitoring:checks-file ""
+│   │   ╭────────────┬────────╮
+│   │   │ Constraint │ Value  │
+│   │   ╞════════════╪════════╡
+│   │   │ Type       │ String │
+│   │   ├────────────┼────────┤
+│   │   │ Default    │ ""     │
+│   │   ╰────────────┴────────╯
+│   ├── systemd-units-enabled - [Selection: 2 allowed values] Enable the systemd_units module checking configured systemd units and timers via systemctl is-active.
+│   │   Default : "yes" (restored via: --unset monitoring:systemd-units-enabled)
+│   │   Set cmd : --set monitoring:systemd-units-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── systemd-units-interval-sec - [Integer: 1..3600] Polling interval in seconds for the systemd_units monitoring module.
+│   │   Default : 15 (restored via: --unset monitoring:systemd-units-interval-sec)
+│   │   Set cmd : --set monitoring:systemd-units-interval-sec 15
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 15      │
+│   │   ╰────────────┴─────────╯
+│   ├── http-tls-enabled - [Selection: 2 allowed values] Enable the http_tls module probing configured HTTP/HTTPS endpoints and TLS certificate expiration.
+│   │   Default : "yes" (restored via: --unset monitoring:http-tls-enabled)
+│   │   Set cmd : --set monitoring:http-tls-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── http-tls-interval-sec - [Integer: 1..3600] Polling interval in seconds for the http_tls monitoring module.
+│   │   Default : 30 (restored via: --unset monitoring:http-tls-interval-sec)
+│   │   Set cmd : --set monitoring:http-tls-interval-sec 30
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 30      │
+│   │   ╰────────────┴─────────╯
+│   ├── dns-enabled - [Selection: 2 allowed values] Enable the dns module executing live system-stub and direct UDP/TCP DNS resolution probes.
+│   │   Default : "yes" (restored via: --unset monitoring:dns-enabled)
+│   │   Set cmd : --set monitoring:dns-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   └── dns-interval-sec - [Integer: 1..3600] Polling interval in seconds for the dns monitoring module.
+│       Default : 30 (restored via: --unset monitoring:dns-interval-sec)
+│       Set cmd : --set monitoring:dns-interval-sec 30
 │       ╭────────────┬─────────╮
 │       │ Constraint │ Value   │
 │       ╞════════════╪═════════╡
@@ -179,7 +264,7 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼─────────┤
 │       │ Maximum    │ 3600    │
 │       ├────────────┼─────────┤
-│       │ Default    │ 10      │
+│       │ Default    │ 30      │
 │       ╰────────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'
