@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.4.0..v0.5.0) - 2026-12-19
+### ⛰️  Features
+- add ntp clock sync and files/json_status monitoring modules [useReq] *(monitoring)*
+- add sockets, network, sysctl, and disk monitoring modules [useReq] *(monitoring)*
+- add multi-target checks framework and systemd/http_tls/dns modules [useReq] *(monitoring)*
+
 ## [0.4.0](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.4.0) - 2026-12-16
 ### ⛰️  Features
 - add periodic service self-update and update alerts [useReq] *(updater)*
@@ -47,6 +53,8 @@
 
 - \[0.3.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
 - \[0.4.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.4.0
+- \[0.5.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.5.0
 
 [0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
 [0.4.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.4.0
+[0.5.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.4.0..v0.5.0

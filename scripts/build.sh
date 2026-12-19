@@ -1,5 +1,5 @@
 #!/bin/bash
-# VERSION: 0.4.0
+# VERSION: 0.5.0
 # AUTHORS: Ogekuri
 # @brief Build and verify host binaries and source archives from this checkout.
 # @satisfies PRJ-007 DES-020 DES-021 DES-022 DES-023 DES-024 DES-025 DES-051 DES-052 DES-074 DES-075 DES-076 DES-077 DES-078 DES-079 DES-080 DES-081 DES-082
