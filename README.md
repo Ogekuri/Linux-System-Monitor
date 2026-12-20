@@ -46,7 +46,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - Run the same commands as `systemmonitor` or `sysmon`.
 - Run as a supervised Linux background service (`--serve`) managed through `systemd --user` (`systemmonitor.service`).
 - Serve an embedded responsive Progressive Web App (PWA) dashboard (`/`) with automatic and manual light/dark theming, iPhone/iPad Add-to-Home-Screen support, and a versioned REST API (`/api/v1/*`) through a single shared local TCP/IP entry point (`http://127.0.0.1:8080` by default) backed by four active supervised worker threads reporting service status, worker threads, live Linux host metrics, monitoring probes, and alerting state.
-- Run a modular monitoring worker (`monitoring`) with built-in `systemctl` system-state (`running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, `unknown`, plus failed unit details) and `resources` CPU/memory history modules feeding a stateful `alerting` worker with hysteresis, deduplication, cooldown, repeat reminders, hourly anti-flood caps, parallel Pushover and background Web Push delivery (with auto-generated VAPID keys), and service lifecycle notifications (`startup`, `reload`, `shutdown`, `update`) with Web UI foreground fallback.
+- Run a modular monitoring worker (`monitoring`) with built-in `systemctl` system-state (`running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, `unknown`, plus failed unit details), `resources` CPU/memory history, and `certificates` TLS/X.509 expiration probes (remote TLS endpoints and local PEM files configured via `checks.json`) feeding a stateful `alerting` worker with hysteresis, deduplication, cooldown, repeat reminders, expired-certificate escalation, hourly anti-flood caps, parallel Pushover and background Web Push delivery (with auto-generated VAPID keys), and service lifecycle notifications (`startup`, `reload`, `shutdown`, `update`) with Web UI foreground fallback.
 - Handle `SIGHUP` live configuration reloads (including listener rebind, monitoring schedule/toggles, alerting/Pushover/Web Push, database retention/sync, and auto-update settings), `SIGUSR1` soft in-process restarts, `SIGUSR2` hard restarts, and `SIGTERM`/`SIGINT` graceful shutdowns with `flock`-locked PID file protection and syslog logging.
 - Automatically check for newer tagged releases from the Go module proxy in Linux service mode (`--serve`), build and verify `systemmonitor` and `sysmon` binaries via `debug/buildinfo`, replace them atomically, emit an `update` lifecycle notification, and trigger a clean `systemd --user` restart (`RestartForceExitStatus=75`).
 - Compare the installed version with the Go module proxy and GitHub Releases.
@@ -226,7 +226,7 @@ When running in service mode (`--serve`) with `auto_update:enabled` set to `yes`
 
 The embedded UI is served by the `http-server` worker through the single shared TCP/IP entry point (`http://127.0.0.1:8080` by default) as a self-contained, responsive Progressive Web App (PWA) with HTML, CSS, vanilla JavaScript, Service Worker, manifest, and app icons embedded directly in the binary with no external assets.
 
-- `GET /`: Serves the responsive monitoring PWA across desktop, tablet, iPad, and iPhone viewports (`viewport-fit=cover` safe-area support). The header provides an icon-derived color theme switcher (`Auto`, `Light`, `Dark`, persisted in `localStorage` and tracking `prefers-color-scheme` in `Auto` mode), live local and UTC clocks, and connection status. Cards display application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters), the interactive **CPU and Memory History** histogram (`1h`..`7d` presets, hover/tap inspection, and drag/wheel zoom), the **Monitoring Modules** card (poll interval, active module count, dropped samples, and per-module state, check/error counters, detail/failed units, and last check timestamp), and the **Alerting & Notifications** card (engine status, secret-free Pushover and Web Push status/subscriber count, active alert count, hourly rate usage, last delivery status, interactive **Enable Web Push** / **Disable Web Push** controls with iOS/TLS guidance, deduplicated foreground browser fallback notifications for alert and service lifecycle events including `update`, evaluated alert keys table, and recent alert events table).
+- `GET /`: Serves the responsive monitoring PWA across desktop, tablet, iPad, and iPhone viewports (`viewport-fit=cover` safe-area support). The header provides an icon-derived color theme switcher (`Auto`, `Light`, `Dark`, persisted in `localStorage` and tracking `prefers-color-scheme` in `Auto` mode), live local and UTC clocks, and connection status. Cards display application status (program, PID, PID file, uptime, `SIGHUP` reloads, `SIGUSR1` soft restarts, `Listen Endpoint (Shared TCP)`, and `Dispatched Routes`), the four supervised worker threads table, live Linux host metrics (hostname, CPU cores, 1m/5m/15m load averages, host uptime, and CPU, memory, and swap meters), the conditional **TLS / X.509 Certificates** card (shown on the Dashboard tab only when `monitoring:certificates-enabled` is `yes` and at least one certificate check is configured in `checks.json`, showing summary counts and each certificate's name, source/target, `valid`/`expiring`/`expired`/`error` status badge, UTC expiration timestamp, and days remaining), the interactive **CPU and Memory History** histogram (`1h`..`7d` presets, hover/tap inspection, and drag/wheel zoom), the **Monitoring Modules** card (poll interval, active module count, dropped samples, and per-module state, check/error counters, detail/failed units, and last check timestamp), and the **Alerting & Notifications** card (engine status, secret-free Pushover and Web Push status/subscriber count, active alert count, hourly rate usage, last delivery status, interactive **Enable Web Push** / **Disable Web Push** controls with iOS/TLS guidance, deduplicated foreground browser fallback notifications for alert and service lifecycle events including `update`, evaluated alert keys table, and recent alert events table).
 - `GET /config.json`: Returns a non-cached (`Cache-Control: no-store`) JSON document (`{"restBaseUrl":"","refreshIntervalMs":2000}`) with an empty `restBaseUrl` so the dashboard polls `/api/v1/status` on the same origin through the shared TCP/IP entry point across custom hosts or ports, wildcard binds, port-forwarding, and reverse proxies.
 - `GET /manifest.webmanifest`, `GET /sw.js`, `GET /favicon.ico`, `GET /apple-touch-icon*.png`, and `GET /icons/*`: Serve the PWA web app manifest (`application/manifest+json; charset=utf-8`), the root-scoped Service Worker (`Service-Worker-Allowed: /`, registered at `./sw.js` with scope `./`) that precaches the app shell, handles background Web Push notifications, and resolves notification clicks relative to the active scope, and embedded favicons, maskable icons, and Apple touch icons (`180x180`, `167x167`, `152x152`, `120x120`, plus all nine root `/apple-touch-icon*.png` aliases). App-shell assets (`/`, `/index.html`, `/style.css`, `/app.js`, `/manifest.webmanifest`, `/sw.js`) and `/config.json` are served with `Cache-Control: no-store`, while `/favicon.ico`, `/icons/favicon.ico`, `/icons/*.png`, and `/apple-touch-icon*.png` carry `Cache-Control: public, max-age=86400, immutable` with strong SHA-256 `ETag` and exact `Content-Length` headers for both `GET` and `HEAD`.
 - **iPhone & iPad installation (Add to Home Screen)**: Open the dashboard in Safari over HTTPS, tap **Share -> Add to Home Screen**, and launch the installed **SysMon** standalone app. Opening in standalone mode over HTTPS enables background Web Push notifications on iOS/iPadOS 16.4+.
@@ -348,7 +348,7 @@ Requests matching `/api` and `/api/*` arrive on the single shared TCP/IP entry p
 | `GET /api/v1/status` | Combined snapshot returning `timestamp`, `application` metadata, `threads` array, live `system` metrics, `monitoring` snapshot, and secret-free `alerting` snapshot. |
 | `GET /api/v1/threads` | Ordered status snapshots (`id`, `name`, `implemented`, `state`, `restarts`, timestamps, `detail`) for all four active supervised workers (`http-server`, `rest-server`, `monitoring`, `alerting`). |
 | `GET /api/v1/system` | Live Linux host metrics read from `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, and `/proc/uptime` (hostname, uptime, load averages, differential CPU percentages, RAM and swap bytes and percentages). |
-| `GET /api/v1/monitoring` | Modular monitoring snapshot returning `poll_interval_sec`, `active_modules`, `dropped_samples`, `updated_at`, and per-module probe results (`name`, `enabled`, `last_sample` with `state`, `healthy`, `detail`, `failed_units`, `checked_at`, `duration_ms`, plus `check_count`, `error_count`, and `last_error`). |
+| `GET /api/v1/monitoring` | Modular monitoring snapshot returning `poll_interval_sec`, `active_modules`, `dropped_samples`, `updated_at`, and per-module probe results (`name`, `enabled`, `interval_sec`, `last_sample` with `state`, `healthy`, `detail`, `failed_units`, `checked_at`, `duration_ms`, optional per-target `checks` including public X.509 `certificate` metadata without private keys, plus `check_count`, `error_count`, and `last_error`). |
 | `GET /api/v1/monitoring/history` | Bucketed CPU and memory utilization history accepting preset `window` (`1h`, `2h`, `6h`, `24h`, `3d`, `7d`, default `1h`), optional `from`/`to` (Unix seconds or RFC3339), and `buckets` (`1`..`360`, default `72`). |
 | `GET /api/v1/alerts` | Secret-free alerting snapshot returning `enabled`, `pushover_configured` (boolean only), `pushover_priority`, `web_push_enabled`, `web_push_subscribers`, hysteresis and anti-flood settings, `notifications_last_hour`, `active_alerts`, last delivery status/timestamp/error, per-key `alerts` states, and newest-first `recent_events` history. |
 | `GET /api/v1/push/config` | Secret-free Web Push configuration returning `enabled`, the base64url VAPID `publicKey`, `subject`, and active `subscriberCount`. |
@@ -376,6 +376,54 @@ The `monitoring` worker runs a pluggable module registry that probes every enabl
 
 - **Built-in `systemctl` module** (`monitoring:systemctl-enabled`, default `yes`, alert key `systemctl:system`): Executes `systemctl is-system-running` and normalizes stdout onto canonical systemd states: `running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, and `unknown`. Only `running` is healthy; when `degraded`, the module runs a bounded best-effort `systemctl --failed --no-legend --plain --no-pager` check to include failed unit names (`failed_units`) in the sample and alert details. Probe timeouts, empty output, or execution failures report `unknown` with diagnostic errors.
 - **Built-in `resources` module and persisted history** (`monitoring:resources-enabled`, default `yes`; `monitoring:resources-interval-sec`, default `10`): Samples aggregate CPU and RAM utilization percentages from `/proc/stat` and `/proc/meminfo` and stores them in the in-memory monitoring database persisted atomically as gzip-compressed JSON (`database:path`, default `$HOME/.local/state/systemmonitor/monitoring.db.gz`, flushed every `database:save-interval-sec` seconds and purged past `database:retention-days` days).
+- **Built-in `certificates` module (TLS / X.509 expiration)** (`monitoring:certificates-enabled`, default `yes`; `monitoring:certificates-interval-sec`, default `300`, range `1`..`3600`; `monitoring:certificates-warn-days`, default `7`, range `1`..`3650`; alert key `certificates:<name>`): Probes configured remote TLS endpoints (`source: "tls"`) and local PEM certificate files (`source: "pem_file"`) declared in `checks.json` without requiring root privileges or private-key access. For `tls` targets, the probe performs a bounded TLS 1.2+ handshake, captures peer certificates so even expired leaf certificates report full public X.509 metadata (`subject`, `issuer`, `serial`, `not_before`, `not_after`, `days_remaining`, `warn_days`), and verifies the certificate chain against system roots unless `insecure_skip_verify` is `true`. For `pem_file` targets, the probe reads up to 256 KiB and parses only the first `CERTIFICATE` PEM block (ignoring any private keys). Each target is classified as `valid` (healthy, `days_remaining > warn_days`), `expiring` (unhealthy, within `warn_days` of `not_after`), `expired` (unhealthy, `now >= not_after`), or `error` (connection, handshake, chain verification, not-yet-valid, I/O, or PEM parsing failure). When no `certificates` checks are configured, the module stays idle with zero errors and the Web UI hides the **TLS / X.509 Certificates** dashboard card.
+
+### TLS / X.509 certificate checks (`checks.json`)
+
+Declarative multi-target checks live in `$HOME/.config/systemmonitor/checks.json` by default (override the path with `monitoring:checks-file`; changes are validated fail-closed and reloaded live on `SIGHUP`). An absent file or an omitted/empty `certificates` array leaves certificate monitoring idle without errors.
+
+Each item in the top-level `certificates` array supports the following fields (`tls`-only and `pem_file`-only fields are mutually exclusive and unknown JSON fields are rejected):
+
+| Field | Applies to | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | Both | Yes | — | Unique identifier for the check (used in alert key `certificates:<name>` and dashboard rows). |
+| `source` | Both | Yes | — | Probe source: `"tls"` for a remote TCP/TLS endpoint or `"pem_file"` for a local PEM certificate file. |
+| `target` | `tls` | Yes (`tls`) | — | Remote endpoint in `host:port` form (port `1`..`65535`). |
+| `server_name` | `tls` | No | Host from `target` | Optional TLS SNI and hostname-verification override (useful when dialing an IP address or internal proxy). |
+| `timeout_sec` | `tls` | No | `5` | Bounded dial and TLS handshake timeout in seconds (`1`..`60`). |
+| `insecure_skip_verify` | `tls` | No | `false` | When `true`, skips CA chain/hostname verification for self-signed or private-CA endpoints while still checking `NotBefore` and `NotAfter` expiration. |
+| `path` | `pem_file` | Yes (`pem_file`) | — | Clean absolute filesystem path to a readable PEM file (maximum 256 KiB; only the first `CERTIFICATE` block is parsed). |
+| `warn_days` | Both | No | `monitoring:certificates-warn-days` (`7`) | Per-check advance warning threshold in days (`0`..`3650`; `0` or omitted inherits `monitoring:certificates-warn-days`). |
+| `skip_alerting` | Both | No | `false` | When `true`, displays the certificate in REST/UI snapshots without forwarding samples to the alerting engine. |
+
+Example `$HOME/.config/systemmonitor/checks.json`:
+
+```json
+{
+  "certificates": [
+    {
+      "name": "public-web",
+      "source": "tls",
+      "target": "monitor.example.com:443",
+      "warn_days": 14,
+      "timeout_sec": 5
+    },
+    {
+      "name": "internal-gateway",
+      "source": "tls",
+      "target": "127.0.0.1:8443",
+      "server_name": "monitor.example.com",
+      "insecure_skip_verify": true
+    },
+    {
+      "name": "nginx-fullchain",
+      "source": "pem_file",
+      "path": "/etc/letsencrypt/live/monitor.example.com/fullchain.pem",
+      "warn_days": 7
+    }
+  ]
+}
+```
 
 ### Stateful alerting engine (`alerting` worker)
 
@@ -383,6 +431,7 @@ The `alerting` worker consumes monitoring samples and evaluates per-key alert li
 
 - **Enter and exit hysteresis**: Requires `alerting:fail-threshold` (default `3`) consecutive unhealthy samples before transitioning an alert to `firing`, and `alerting:recovery-threshold` (default `2`) consecutive healthy samples before resolving a firing alert back to `ok` (transient failures in `pending` clear silently without sending a notification).
 - **Steady-state deduplication and cooldown**: Already-firing alerts do not re-notify on every poll; `alerting:cooldown-sec` (default `300`, `0` disables) enforces a minimum delay between repeated `firing` notifications for the same alert key.
+- **Certificate warning and expired escalation**: Each certificate check (unless `skip_alerting: true`) evaluates under key `certificates:<name>`. When remaining validity enters the configured warning window (`warn_days` per check or `monitoring:certificates-warn-days`, default `7` days), `expiring` samples trigger a `firing` alert once `alerting:fail-threshold` consecutive unhealthy checks occur. If an already-firing `expiring` certificate later crosses its `NotAfter` expiration timestamp (`expired`), the alerting engine immediately emits a distinct escalated `firing` alert on the first `expired` transition — bypassing any active `expiring` cooldown (while still respecting `alerting:max-notifications-per-hour`) and tagging Web Push notifications with `systemmonitor:certificates:<name>:expired` so the expired escalation is delivered separately from the earlier pre-expiry warning. Renewing the certificate restores `valid` samples and emits a `RESOLVED` notification after `alerting:recovery-threshold` consecutive healthy checks.
 - **Optional ongoing reminders**: When `alerting:repeat-interval-sec` is greater than `0` (default `3600`), the worker emits periodic `repeat` (`ONGOING`) reminders while an alert stays firing; setting it to `0` disables repeat reminders.
 - **Global hourly rate limit**: Enforces a sliding one-hour cap of `alerting:max-notifications-per-hour` (default `20`) across all alert keys and records every delivery outcome (`sent`, `skipped`, `suppressed`, `failed`) in a bounded recent-events ring buffer.
 
@@ -419,6 +468,10 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | `monitoring` | `systemctl-enabled` | Selection | `yes`, `no` | `yes` | Enable the `systemctl is-system-running` system-state monitoring module. |
 | `monitoring` | `resources-enabled` | Selection | `yes`, `no` | `yes` | Enable the CPU and memory load monitoring module storing historical metrics in the monitoring database. |
 | `monitoring` | `resources-interval-sec` | Integer | `1`..`3600` | `10` | Sampling interval in seconds for the CPU and memory load monitoring module. |
+| `monitoring` | `checks-file` | String | Any path (empty for auto) | `""` | Declarative monitoring checks JSON file path; empty uses `$HOME/.config/systemmonitor/checks.json`. |
+| `monitoring` | `certificates-enabled` | Selection | `yes`, `no` | `yes` | Enable the `certificates` module checking TLS endpoints and PEM files for X.509 certificate expiration. |
+| `monitoring` | `certificates-interval-sec` | Integer | `1`..`3600` | `300` | Polling interval in seconds for the `certificates` monitoring module. |
+| `monitoring` | `certificates-warn-days` | Integer | `1`..`3650` | `7` | Default days before X.509 certificate expiration to trigger `expiring` alerts. |
 | `alerting` | `enabled` | Selection | `yes`, `no` | `yes` | Enable alert state evaluation and notification dispatch in the alerting worker. |
 | `alerting` | `fail-threshold` | Integer | `1`..`100` | `3` | Consecutive unhealthy samples required before transitioning an alert to firing. |
 | `alerting` | `recovery-threshold` | Integer | `1`..`100` | `2` | Consecutive healthy samples required before resolving a firing alert. |
@@ -466,6 +519,9 @@ systemmonitor --unset version_check:disable-version-check
 systemmonitor --set http_server:port 8090
 systemmonitor --set service:syslog-facility local0
 systemmonitor --set monitoring:poll-interval-sec 10
+systemmonitor --set monitoring:certificates-enabled yes
+systemmonitor --set monitoring:certificates-interval-sec 300
+systemmonitor --set monitoring:certificates-warn-days 14
 systemmonitor --set alerting:pushover-token "<your-app-token>"
 systemmonitor --set alerting:pushover-user "<your-user-key>"
 systemmonitor --set alerting:pushover-priority 1
@@ -498,7 +554,7 @@ When started with `--serve`, the main process binds a single shared TCP/IP entry
 | --- | --- | --- |
 | `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded responsive PWA (`/`, `/index.html`, `/style.css`, `/app.js`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/apple-touch-icon*.png`, `/icons/*`) and runtime configuration (`/config.json`). |
 | `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, and `/api/v1/push/{config,subscribe,unsubscribe}` with CORS and live Linux procfs, monitoring, and alerting snapshots. |
-| `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (`systemctl` and `resources` modules), stores CPU/memory history in the monitoring database, maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
+| `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (`systemctl`, `resources`, `certificates`, and declarative `checks.json` modules), stores CPU/memory history in the monitoring database, maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
 | `alerting` | Implemented (`running`) | Consumes monitoring samples and service lifecycle requests (`startup`, `reload`, `shutdown`, `update`), evaluates per-key hysteresis and anti-flood rules, records recent events, and delivers Pushover and RFC 8291/8292 Web Push notifications in parallel without exposing secrets. |
 
 Each worker tracks its lifecycle state (`stopped`, `starting`, `running`, `standby`, `restarting`, `stopping`, `error`), restart count, timestamps, and last error, and participates uniformly in `SIGHUP` live reloads, `SIGUSR1` soft restarts, `SIGTERM`/`SIGINT`/`SIGUSR2` shutdowns, and post-update restarts (exit status `75`). Alongside these four canonical workers, the supervisor also manages internal background loops for periodic monitoring database persistence and automatic service self-update checks (`auto_update:*`) without altering the four-worker roster exposed by `GET /api/v1/threads`.
