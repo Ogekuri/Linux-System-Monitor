@@ -81,6 +81,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-021**: MUST provide a multi-target declarative monitoring framework with pluggable unprivileged `systemd_units`, `http_tls`, and `dns` modules driven by an optional checks file and surfaced in REST and Web UI.
 - **PRJ-022**: MUST provide unprivileged real-time `sockets`, `network`, `sysctl`, and `disk` monitoring modules built on the declarative multi-target framework for Linux host and network health verification.
 - **PRJ-023**: MUST provide unprivileged `ntp` kernel clock synchronization and declarative `files` status/JSON monitoring modules for operational readiness and decoupled job-status observability.
+- **PRJ-024**: MUST provide an unprivileged `certificates` monitoring module inspecting `tls` and `pem_file` X.509 certificates with configurable warning thresholds, distinct expiring/expired alerting, and a conditional dashboard card when configured.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST ship a complete Go module template with sources, tests, documentation and tooling.
@@ -109,6 +110,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-024**: MUST implement the multi-target monitoring framework, declarative checks loader, and `systemd_units`, `http_tls`, and `dns` modules using only Go standard library packages without root privileges or client private keys.
 - **CTN-025**: MUST implement `sockets`, `network`, `sysctl`, and `disk` modules using only Go standard library packages reading Linux procfs, net interfaces, and statfs without root privileges or `net/http` imports.
 - **CTN-026**: MUST implement `ntp` and `files` modules using only Go standard library packages via read-only `syscall.Adjtimex` and unprivileged file reads without violating `NoNewPrivileges=true` (`DES-117`) or `CTN-019`.
+- **CTN-027**: MUST implement `certificates` using only Go stdlib packages without external dependencies, `net/http` or `src/alerting/` imports in `src/monitoring/`, private-key exposure, or root privileges (`NoNewPrivileges=true`).
 
 ## 3. Requirements
 
@@ -313,6 +315,11 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-161**: MUST implement `ntp` in `src/monitoring/ntp.go` querying kernel clock state via an injectable read-only `Adjtimex` provider verifying `STA_UNSYNC` clearance and bounded clock offset.
 - **DES-162**: MUST implement `files` in `src/monitoring/files.go` supporting unprivileged file existence/absence, `mtime` or JSON timestamp freshness, and typed JSON field assertions with bounded read sizes.
 - **DES-163**: MUST register `ntp` and `files` in `src/service/supervisor.go` with injectable hooks and extend `checks_config.go`, `src/cli/config.go`, and `src/service/config.go` for live `SIGHUP` reloads.
+- **DES-164**: MUST implement `CertificatesModule` (`certificates`) in `src/monitoring/certificates.go` implementing `Module`, `ScheduledModule`, `MultiProbeModule`, and `ConfigurableModule` with `CertificatesWarnDays` propagation and injectable `DialContext`, `RootCAs`, and `Now` hooks.
+- **DES-165**: MUST extend `monitoring.Sample` in `src/monitoring/monitoring.go` with additive cloned `Certificate *CertificateInfo` (`json:"certificate,omitempty"`) exposing only public X.509 metadata (`name`, `source`, `target`, `status`, `subject`, `issuer`, `serial`, `not_before`, `not_after`, `days_remaining`, `warn_days`).
+- **DES-166**: MUST extend `checks_config.go`, `src/cli/config.go`, `src/service/config.go`, and `src/service/supervisor.go` with `CertificateCheck`, `certificates-*` config bounds, module registration, injectable supervisor `Options`, and live `SIGHUP` reload.
+- **DES-167**: MUST extend `src/alerting/engine.go` with `keyState.notifiedExpired` (reset on `StateOK`) so `expiring` to `expired` transitions while `StateFiring` emit one distinct escalation `EventFiring` bypassing cooldown within hourly caps.
+- **DES-168**: MUST extend embedded `src/web/assets/` with conditional `#certificates-card` (initially `.hidden`) inside `#tab-panel-dashboard`, `.pill-warn` light/dark styles, preserved legacy DOM IDs, zero external URLs (`CTN-016`), and zero secrets (`CTN-020`).
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -492,6 +499,12 @@ Options:
 - **REQ-149**: MUST validate `ntp` and `files` sections in `checks.json`, rejecting invalid offset bounds, relative file paths, unsupported modes, negative `max_age_sec`, or empty JSON assertion field paths.
 - **REQ-150**: MUST probe Linux kernel NTP synchronization via read-only `Adjtimex` in `ntp`, emitting `offset_ms`, `max_error_ms`, and `synced` metrics (`key: ntp:kernel`) and flagging unsynchronized or over-threshold offsets.
 - **REQ-151**: MUST probe configured file rules (`must_exist`, `must_not_exist`, `json_status`) in `files`, verifying freshness (`max_age_sec` on `mtime` or JSON RFC3339/Unix timestamp) and dot-path JSON equality or numeric bounds (`key: files:<name>`).
+- **REQ-152**: MUST define in section `monitoring` parameters `certificates-enabled` (Selection `yes`/`no`, default `yes`), `certificates-interval-sec` (Integer `1..3600`, default `300`), and `certificates-warn-days` (Integer `1..3650`, default `7`).
+- **REQ-153**: MUST fail-closed validate `certificates` in `checks.json`: unique `name`, `source` (`tls`/`pem_file`), exclusive `tls` (`target`, `server_name`, `timeout_sec` `1..60`, `insecure_skip_verify`) or clean absolute `pem_file` `path`, `warn_days` (`0..3650`), and `skip_alerting`.
+- **REQ-154**: MUST probe `tls` targets via `tls.Client` (TLS 1.2+, SNI), extracting leaf X.509 even when expired before chain verification, emitting `certificates:<name>`, `CertificateInfo`, metrics (`days_remaining`, `not_after_unix`, `warn_days`, `expiring`, `expired`), and status.
+- **REQ-155**: MUST probe `pem_file` paths reading at most 256 KiB for the first `CERTIFICATE` PEM block without reading private keys, classifying `valid`, `expiring` (`0 < days <= warn_days`), `expired`, or `error`.
+- **REQ-156**: MUST alert `expiring` certificates with hysteresis (`REQ-081`), guarantee distinct `expired` escalation even while `StateFiring` with `repeat-interval-sec == 0`, deduplicate steady `expired` samples, and emit `resolved` upon renewal.
+- **REQ-157**: MUST expose additive `certificates` check metadata on `/api/v1/monitoring` and `/api/v1/status` and display `#certificates-card` (status, UTC expiry, remaining days) on the dashboard only when enabled with configured checks.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -589,3 +602,7 @@ Options:
 - **TST-095**: MUST verify `REQ-148`, `REQ-149`, `DES-163`, and `TST-008` in `tests/cli_test.go` and `tests/monitoring_checks_test.go` covering CLI parameters, golden trees, and valid/invalid `ntp` and `files` `checks.json` validation.
 - **TST-096**: MUST verify `CTN-026`, `DES-161`, `DES-162`, `REQ-150`, and `REQ-151` in `tests/monitoring_checks_test.go` covering mocked `Adjtimex` synced/unsynced/offset states and `files` existence, absence, mtime freshness, JSON timestamp freshness, and field assertions.
 - **TST-097**: MUST verify `PRJ-023`, `DES-163`, and live `SIGHUP` reload of `ntp` and `files` checks in `tests/service_test.go` with independent alerting and `skip_alerting` suppression.
+- **TST-098**: MUST verify `REQ-152`, `REQ-153`, `DES-166`, and `TST-008` in `tests/cli_test.go` and `tests/monitoring_checks_test.go` covering CLI parameters, golden trees, bounds validation, and fail-closed `certificates` `checks.json` validation.
+- **TST-099**: MUST verify `CTN-027`, `DES-164`, `DES-165`, `REQ-154`, and `REQ-155` in `tests/monitoring_checks_test.go` covering `tls` and `pem_file` valid, expiring, expired, not-yet-valid, untrusted, oversized, and error probes with injected clocks.
+- **TST-100**: MUST verify `DES-167`, `REQ-156`, and `PRJ-024` in `tests/alerting_test.go` and `tests/service_test.go` covering `expiring` hysteresis, `expiring` to `expired` escalation bypassing cooldown, steady-state deduplication, renewal recovery, and `SIGHUP` reload.
+- **TST-101**: MUST verify `DES-168`, `REQ-157`, `CTN-016`, and `CTN-020` in `tests/web_test.go` and `tests/web_ui_test.js` covering `/api/v1/monitoring` and `/api/v1/status` metadata plus `#certificates-card` conditional visibility, status pills, and UTC rendering.

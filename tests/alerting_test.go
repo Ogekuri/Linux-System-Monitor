@@ -1264,3 +1264,216 @@ func TestAlertingUpdateLifecycleNotification(t *testing.T) {
 		}
 	}
 }
+
+// @satisfies TST-100 PRJ-024 DES-167 REQ-156
+func TestAlertingCertificateExpiringToExpiredEscalation(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		forms []url.Values
+	)
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(body))
+		mu.Lock()
+		forms = append(forms, vals)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushSrv.Close()
+
+	clk := newFakeClock(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+	baseCfg := alerting.Config{
+		Enabled:                 true,
+		FailThreshold:           2,
+		RecoveryThreshold:       2,
+		Cooldown:                5 * time.Minute,
+		RepeatInterval:          0,
+		MaxNotificationsPerHour: 20,
+		PushoverToken:           "cert-tok",
+		PushoverUser:            "cert-usr",
+		PushoverPriority:        1,
+		WebPushEnabled:          false,
+	}
+	engine := alerting.NewEngine(alerting.EngineOptions{
+		Config:   baseCfg,
+		Client:   alerting.NewPushoverClient(pushSrv.URL, pushSrv.Client()),
+		Hostname: "cert-host",
+		Now:      clk.Now,
+	})
+
+	expiringSample := func() monitoring.Sample {
+		return monitoring.Sample{
+			Module:  monitoring.CertificatesModuleName,
+			Key:     "certificates:edge-tls",
+			Healthy: false,
+			State:   monitoring.CertStatusExpiring,
+			Detail:  "edge-tls: certificate expiring in 3.00d",
+			Metrics: map[string]float64{"days_remaining": 3, "expiring": 1, "expired": 0, "warn_days": 7},
+			Certificate: &monitoring.CertificateInfo{
+				Name:          "edge-tls",
+				Source:        "tls",
+				Target:        "127.0.0.1:443",
+				Status:        monitoring.CertStatusExpiring,
+				DaysRemaining: 3,
+				WarnDays:      7,
+			},
+			CheckedAt: clk.Now().Format(time.RFC3339),
+		}
+	}
+	expiredSample := func() monitoring.Sample {
+		return monitoring.Sample{
+			Module:  monitoring.CertificatesModuleName,
+			Key:     "certificates:edge-tls",
+			Healthy: false,
+			State:   monitoring.CertStatusExpired,
+			Detail:  "edge-tls: certificate expired (-1.00d)",
+			Metrics: map[string]float64{"days_remaining": -1, "expiring": 0, "expired": 1, "warn_days": 7},
+			Certificate: &monitoring.CertificateInfo{
+				Name:          "edge-tls",
+				Source:        "tls",
+				Target:        "127.0.0.1:443",
+				Status:        monitoring.CertStatusExpired,
+				DaysRemaining: -1,
+				WarnDays:      7,
+			},
+			CheckedAt: clk.Now().Format(time.RFC3339),
+		}
+	}
+	validSample := func() monitoring.Sample {
+		return monitoring.Sample{
+			Module:  monitoring.CertificatesModuleName,
+			Key:     "certificates:edge-tls",
+			Healthy: true,
+			State:   monitoring.StateRunning,
+			Detail:  "edge-tls: certificate valid (60.00d remaining)",
+			Metrics: map[string]float64{"days_remaining": 60, "expiring": 0, "expired": 0, "warn_days": 7},
+			Certificate: &monitoring.CertificateInfo{
+				Name:          "edge-tls",
+				Source:        "tls",
+				Target:        "127.0.0.1:443",
+				Status:        monitoring.CertStatusValid,
+				DaysRemaining: 60,
+				WarnDays:      7,
+			},
+			CheckedAt: clk.Now().Format(time.RFC3339),
+		}
+	}
+
+	// 1) Hysteresis on expiring: 1st sample -> pending (0 sent), 2nd -> firing (1 sent).
+	engine.ProcessSample(context.Background(), expiringSample())
+	mu.Lock()
+	if len(forms) != 0 {
+		t.Fatalf("expected 0 notifications during pending hysteresis, got %d", len(forms))
+	}
+	mu.Unlock()
+
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), expiringSample())
+	mu.Lock()
+	if len(forms) != 1 || !strings.Contains(forms[0].Get("message"), "State: expiring") {
+		t.Fatalf("expected 1 expiring firing notification, got %+v", forms)
+	}
+	mu.Unlock()
+
+	// 2) Steady expiring sample deduplicated.
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), expiringSample())
+	mu.Lock()
+	if len(forms) != 1 {
+		t.Fatalf("expected steady expiring sample deduplicated, got %d", len(forms))
+	}
+	mu.Unlock()
+
+	// 3) Transition expiring -> expired while still in 5m cooldown & RepeatInterval==0 MUST escalate distinctly.
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), expiredSample())
+	mu.Lock()
+	if len(forms) != 2 || !strings.Contains(forms[1].Get("message"), "State: expired") {
+		t.Fatalf("expected distinct expired escalation bypassing cooldown, got %+v", forms)
+	}
+	mu.Unlock()
+	snap := engine.Snapshot()
+	equal(t, snap.RecentEvents[0].Type, alerting.EventFiring)
+	equal(t, snap.RecentEvents[0].SampleState, monitoring.CertStatusExpired)
+
+	// 4) Subsequent steady expired samples MUST NOT duplicate notifications.
+	clk.Advance(15 * time.Second)
+	engine.ProcessSample(context.Background(), expiredSample())
+	clk.Advance(15 * time.Second)
+	engine.ProcessSample(context.Background(), expiredSample())
+	mu.Lock()
+	if len(forms) != 2 {
+		t.Fatalf("expected steady expired samples deduplicated, got %d", len(forms))
+	}
+	mu.Unlock()
+
+	// 5) Renewal (2 consecutive valid samples) resolves and resets notifiedExpired.
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), validSample())
+	mu.Lock()
+	if len(forms) != 2 {
+		t.Fatalf("expected recovery hysteresis to hold until 2nd valid sample, got %d", len(forms))
+	}
+	mu.Unlock()
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), validSample())
+	mu.Lock()
+	if len(forms) != 3 || !strings.Contains(forms[2].Get("title"), "[RESOLVED]") {
+		t.Fatalf("expected resolved notification on renewal, got %+v", forms)
+	}
+	mu.Unlock()
+
+	// 6) After renewal and cooldown, a new expiring -> expired cycle escalates again (proving notifiedExpired reset on StateOK).
+	clk.Advance(10 * time.Minute)
+	engine.ProcessSample(context.Background(), expiringSample())
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), expiringSample())
+	clk.Advance(10 * time.Second)
+	engine.ProcessSample(context.Background(), expiredSample())
+	mu.Lock()
+	if len(forms) != 5 || !strings.Contains(forms[3].Get("message"), "State: expiring") || !strings.Contains(forms[4].Get("message"), "State: expired") {
+		t.Fatalf("expected second cycle expiring+expired notifications after StateOK reset, got %d forms", len(forms))
+	}
+	mu.Unlock()
+
+	// 7) Direct expired entry into StateFiring sets notifiedExpired so the next expired sample does not duplicate,
+	//    and hourly rate cap still governs escalation.
+	capCfg := baseCfg
+	capCfg.FailThreshold = 1
+	capCfg.MaxNotificationsPerHour = 1
+	capEng := alerting.NewEngine(alerting.EngineOptions{
+		Config:   capCfg,
+		Client:   alerting.NewPushoverClient(pushSrv.URL, pushSrv.Client()),
+		Hostname: "cert-cap",
+		Now:      clk.Now,
+	})
+	clk.Advance(time.Second)
+	capEng.ProcessSample(context.Background(), expiringSample())
+	clk.Advance(time.Second)
+	capEng.ProcessSample(context.Background(), expiredSample())
+	capSnap := capEng.Snapshot()
+	equal(t, capSnap.RecentEvents[0].DeliveryStatus, alerting.DeliverySuppressed)
+	contains(t, capSnap.RecentEvents[0].Reason, "hourly rate limit")
+
+	// Direct expired firing deduplication check.
+	directCfg := baseCfg
+	directCfg.FailThreshold = 1
+	directEng := alerting.NewEngine(alerting.EngineOptions{
+		Config:   directCfg,
+		Client:   alerting.NewPushoverClient(pushSrv.URL, pushSrv.Client()),
+		Hostname: "cert-direct",
+		Now:      clk.Now,
+	})
+	mu.Lock()
+	beforeDirect := len(forms)
+	mu.Unlock()
+	clk.Advance(time.Second)
+	directEng.ProcessSample(context.Background(), expiredSample())
+	clk.Advance(time.Second)
+	directEng.ProcessSample(context.Background(), expiredSample())
+	mu.Lock()
+	if len(forms)-beforeDirect != 1 {
+		t.Fatalf("expected exactly 1 notification for direct expired entry + duplicate, got %d", len(forms)-beforeDirect)
+	}
+	mu.Unlock()
+}

@@ -73,7 +73,7 @@ type ConfigLoader func() (Config, error)
 // Options configures a Supervisor instance.
 // @brief Configure supervisor version, initial config, hooks, monitoring/alerting/auto-update test injectors, and signal injection.
 // @details Optional Signals, OnReady, WorkerHooks, CommandRunner, ResourceSampler, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, MonitoringModules, and AutoUpdate* hooks enable deterministic testing without external network access.
-// @satisfies DES-105 DES-112 DES-124 DES-139 DES-145 DES-146 CTN-021 REQ-060
+// @satisfies DES-105 DES-112 DES-124 DES-139 DES-145 DES-146 DES-166 CTN-021 REQ-060
 type Options struct {
 	Program                  string
 	Version                  string
@@ -89,6 +89,8 @@ type Options struct {
 	ResourceSampler         monitoring.ResourceSampler
 	HTTPTLSRootCAs          *x509.CertPool
 	HTTPTLSDialContext      monitoring.HTTPDialFunc
+	CertificatesRootCAs     *x509.CertPool
+	CertificatesDialContext monitoring.CertDialFunc
 	DNSSystemLookup          monitoring.DNSLookupFunc
 	DNSDialContext           monitoring.DNSDialFunc
 	NetworkInterfaceProvider monitoring.InterfaceProvider
@@ -237,7 +239,7 @@ type Supervisor struct {
 // @details Wires SystemctlModule and ResourcesModule (backed by a dedicated sysinfo.Collector and storage.Store history adapter) into monitoring.Runner. Complexity: O(1). Side effects: none until Run is called.
 // @param opts Supervisor configuration and optional test hooks.
 // @return Initialized Supervisor pointer.
-// @satisfies PRJ-017 PRJ-021 PRJ-022 PRJ-023 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 DES-163 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142 REQ-148
+// @satisfies PRJ-017 PRJ-021 PRJ-022 PRJ-023 PRJ-024 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 DES-163 DES-166 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142 REQ-148 REQ-152
 func NewSupervisor(opts Options) *Supervisor {
 	if opts.Program == "" {
 		opts.Program = "systemmonitor"
@@ -350,6 +352,13 @@ func NewSupervisor(opts Options) *Supervisor {
 	reg.Register(monitoring.NewFilesModule(monitoring.FilesModuleOptions{
 		Checks: opts.Config.Monitoring.Checks.Files,
 		Now:    opts.Now,
+	}))
+	reg.Register(monitoring.NewCertificatesModule(monitoring.CertificatesModuleOptions{
+		Checks:      opts.Config.Monitoring.Checks.Certificates,
+		WarnDays:    opts.Config.Monitoring.CertificatesWarnDays,
+		RootCAs:     opts.CertificatesRootCAs,
+		DialContext: opts.CertificatesDialContext,
+		Now:         opts.Now,
 	}))
 	for _, mod := range opts.MonitoringModules {
 		reg.Register(mod)

@@ -129,7 +129,7 @@ Application_Configuration - Configuration schema and command reference
 │       │ Default    │ ""     │
 │       ╰────────────┴────────╯
 ├── monitoring - [Path: monitoring] Modular monitoring worker polling schedule and pluggable probe toggles.
-│   Full overwrite : --set monitoring '{"checks-file":"","disk-enabled":"yes","disk-interval-sec":60,"dns-enabled":"yes","dns-interval-sec":30,"files-enabled":"yes","files-interval-sec":60,"http-tls-enabled":"yes","http-tls-interval-sec":30,"network-enabled":"yes","network-interval-sec":30,"ntp-enabled":"yes","ntp-interval-sec":60,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"sockets-enabled":"yes","sockets-interval-sec":30,"sysctl-enabled":"yes","sysctl-interval-sec":60,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
+│   Full overwrite : --set monitoring '{"certificates-enabled":"yes","certificates-interval-sec":300,"certificates-warn-days":7,"checks-file":"","disk-enabled":"yes","disk-interval-sec":60,"dns-enabled":"yes","dns-interval-sec":30,"files-enabled":"yes","files-interval-sec":60,"http-tls-enabled":"yes","http-tls-interval-sec":30,"network-enabled":"yes","network-interval-sec":30,"ntp-enabled":"yes","ntp-interval-sec":60,"poll-interval-sec":15,"resources-enabled":"yes","resources-interval-sec":10,"sockets-enabled":"yes","sockets-interval-sec":30,"sysctl-enabled":"yes","sysctl-interval-sec":60,"systemctl-enabled":"yes","systemd-units-enabled":"yes","systemd-units-interval-sec":15}'
 │   Reset block : --unset monitoring
 │   ├── poll-interval-sec - [Integer: 1..3600] Polling interval in seconds between monitoring probe cycles.
 │   │   Default : 15 (restored via: --unset monitoring:poll-interval-sec)
@@ -402,9 +402,48 @@ Application_Configuration - Configuration schema and command reference
 │   │   ├───────┼─────────┼─────────┤
 │   │   │ no    │         │ -       │
 │   │   ╰───────┴─────────┴─────────╯
-│   └── files-interval-sec - [Integer: 1..3600] Polling interval in seconds for the files monitoring module.
-│       Default : 60 (restored via: --unset monitoring:files-interval-sec)
-│       Set cmd : --set monitoring:files-interval-sec 60
+│   ├── files-interval-sec - [Integer: 1..3600] Polling interval in seconds for the files monitoring module.
+│   │   Default : 60 (restored via: --unset monitoring:files-interval-sec)
+│   │   Set cmd : --set monitoring:files-interval-sec 60
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 60      │
+│   │   ╰────────────┴─────────╯
+│   ├── certificates-enabled - [Selection: 2 allowed values] Enable the certificates module checking TLS endpoints and PEM files for X.509 certificate expiration.
+│   │   Default : "yes" (restored via: --unset monitoring:certificates-enabled)
+│   │   Set cmd : --set monitoring:certificates-enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ yes   │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ no    │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── certificates-interval-sec - [Integer: 1..3600] Polling interval in seconds for the certificates monitoring module.
+│   │   Default : 300 (restored via: --unset monitoring:certificates-interval-sec)
+│   │   Set cmd : --set monitoring:certificates-interval-sec 300
+│   │   ╭────────────┬─────────╮
+│   │   │ Constraint │ Value   │
+│   │   ╞════════════╪═════════╡
+│   │   │ Type       │ Integer │
+│   │   ├────────────┼─────────┤
+│   │   │ Minimum    │ 1       │
+│   │   ├────────────┼─────────┤
+│   │   │ Maximum    │ 3600    │
+│   │   ├────────────┼─────────┤
+│   │   │ Default    │ 300     │
+│   │   ╰────────────┴─────────╯
+│   └── certificates-warn-days - [Integer: 1..3650] Default days before X.509 certificate expiration to trigger expiring alerts.
+│       Default : 7 (restored via: --unset monitoring:certificates-warn-days)
+│       Set cmd : --set monitoring:certificates-warn-days 7
 │       ╭────────────┬─────────╮
 │       │ Constraint │ Value   │
 │       ╞════════════╪═════════╡
@@ -412,9 +451,9 @@ Application_Configuration - Configuration schema and command reference
 │       ├────────────┼─────────┤
 │       │ Minimum    │ 1       │
 │       ├────────────┼─────────┤
-│       │ Maximum    │ 3600    │
+│       │ Maximum    │ 3650    │
 │       ├────────────┼─────────┤
-│       │ Default    │ 60      │
+│       │ Default    │ 7       │
 │       ╰────────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   Full overwrite : --set alerting '{"cooldown-sec":300,"enabled":"yes","fail-threshold":3,"max-notifications-per-hour":20,"pushover-priority":0,"pushover-token":"","pushover-user":"","recovery-threshold":2,"repeat-interval-sec":3600,"web-push-enabled":"yes","web-push-state-file":"","web-push-subject":"mailto:systemmonitor@localhost"}'

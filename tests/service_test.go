@@ -3032,3 +3032,199 @@ func TestSupervisorNTPAndFilesChecksAndReload(t *testing.T) {
 		t.Fatal("timed out waiting for SIGTERM exit")
 	}
 }
+
+// @satisfies TST-100 PRJ-024 DES-166 REQ-156 REQ-157
+func TestSupervisorCertificatesEndToEndAndSIGHUP(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	caCert, caKey, caPool := makeTestCA(t, now)
+
+	expiringBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x201, "pem.test", []string{"pem.test"}, nil, now.Add(-24*time.Hour), now.Add(3*24*time.Hour))
+	expiredBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x202, "pem.test", []string{"pem.test"}, nil, now.Add(-30*24*time.Hour), now.Add(-2*24*time.Hour))
+	validBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x203, "pem.test", []string{"pem.test"}, nil, now.Add(-24*time.Hour), now.Add(30*24*time.Hour))
+	tlsBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x204, "edge.test", []string{"edge.test"}, []net.IP{net.ParseIP("127.0.0.1")}, now.Add(-24*time.Hour), now.Add(45*24*time.Hour))
+
+	tlsAddr, stopTLS := startLocalTLSServer(t, tlsBundle.tlsCert)
+	defer stopTLS()
+
+	pemPath := filepath.Join(dir, "service.pem")
+	write(t, pemPath, string(expiringBundle.certPEM))
+
+	checksPath := filepath.Join(dir, "checks.json")
+	write(t, checksPath, `{
+		"certificates": [
+			{"name": "local-cert", "source": "pem_file", "path": "`+pemPath+`"},
+			{"name": "edge-tls", "source": "tls", "target": "`+tlsAddr+`", "server_name": "edge.test", "skip_alerting": true}
+		]
+	}`)
+	initialSpec, err := monitoring.LoadChecksFile(checksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		pushMu sync.Mutex
+		forms  []url.Values
+	)
+	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(body))
+		pushMu.Lock()
+		forms = append(forms, vals)
+		pushMu.Unlock()
+		_, _ = w.Write([]byte(`{"status":1}`))
+	}))
+	defer pushSrv.Close()
+
+	hasPushMessage := func(substr string) bool {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		for _, f := range forms {
+			if strings.Contains(f.Get("message"), substr) || strings.Contains(f.Get("title"), substr) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var cfgMu sync.Mutex
+	warnDays := 7
+	cfg := service.Config{
+		PIDFile:         filepath.Join(dir, "sysmon.pid"),
+		SyslogEnabled:   false,
+		SyslogTag:       "systemmonitor",
+		SyslogFacility:  "daemon",
+		ShutdownTimeout: 5 * time.Second,
+		HTTPHost:        "127.0.0.1",
+		HTTPPort:        0,
+		Monitoring: monitoring.Config{
+			PollInterval:         100 * time.Millisecond,
+			CertificatesEnabled:  true,
+			CertificatesInterval: 80 * time.Millisecond,
+			CertificatesWarnDays: 7,
+			ChecksFile:           checksPath,
+			Checks:               initialSpec,
+			ProbeTimeout:         2 * time.Second,
+		},
+		Alerting: alerting.Config{
+			Enabled:                 true,
+			FailThreshold:           1,
+			RecoveryThreshold:       1,
+			Cooldown:                5 * time.Minute,
+			RepeatInterval:          0,
+			MaxNotificationsPerHour: 20,
+			PushoverToken:           "svc-cert-token",
+			PushoverUser:            "svc-cert-user",
+			PushoverPriority:        0,
+			WebPushEnabled:          false,
+		},
+		Database: storage.Config{
+			Path:          filepath.Join(dir, "db.gz"),
+			SaveInterval:  time.Minute,
+			RetentionDays: 7,
+		},
+		AutoUpdate: updater.Config{Enabled: false, CheckInterval: 5 * time.Minute},
+	}
+
+	sigCh := make(chan os.Signal, 4)
+	readyCh := make(chan *service.Supervisor, 1)
+	sup := service.NewSupervisor(service.Options{
+		Version:             "0.3.1",
+		Config:              cfg,
+		ProcRoot:            syntheticProc(t),
+		Stdout:              &syncBuffer{},
+		Stderr:              &syncBuffer{},
+		Signals:             sigCh,
+		OnReady:             func(s *service.Supervisor) { readyCh <- s },
+		PushoverEndpoint:    pushSrv.URL,
+		PushoverHTTPClient:  pushSrv.Client(),
+		CertificatesRootCAs: caPool,
+		LoadConfig: func() (service.Config, error) {
+			spec, lErr := monitoring.LoadChecksFile(checksPath)
+			if lErr != nil {
+				return service.Config{}, lErr
+			}
+			cfgMu.Lock()
+			wd := warnDays
+			cfgMu.Unlock()
+			c := cfg
+			c.Monitoring.CertificatesWarnDays = wd
+			c.Monitoring.Checks = spec
+			return c, nil
+		},
+	})
+
+	exitCh := make(chan int, 1)
+	go func() { exitCh <- sup.Run() }()
+	s := <-readyCh
+
+	// 1) Wait for expiring Pushover notification and verify /api/v1/monitoring & /api/v1/status expose CertificateInfo.
+	waitUntil(t, 4*time.Second, func() bool {
+		return hasPushMessage("State: expiring")
+	}, "expiring certificate Pushover notification")
+
+	addr := s.ListenAddress()
+	for _, ep := range []string{"/api/v1/monitoring", "/api/v1/status"} {
+		resp, gErr := http.Get("http://" + addr + ep)
+		if gErr != nil {
+			t.Fatalf("GET %s failed: %v", ep, gErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		body := string(raw)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s returned %d", ep, resp.StatusCode)
+		}
+		contains(t, body, `"certificates"`, `"local-cert"`, `"edge-tls"`, `"expiring"`, `"not_after"`, `"days_remaining"`)
+		if strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, "svc-cert-token") {
+			t.Fatalf("unexpected secret leakage in %s", ep)
+		}
+	}
+
+	// 2) Replace PEM with expired certificate -> distinct expired escalation fires despite 5m cooldown and RepeatInterval==0.
+	write(t, pemPath, string(expiredBundle.certPEM))
+	waitUntil(t, 4*time.Second, func() bool {
+		return hasPushMessage("State: expired")
+	}, "expired certificate escalation notification")
+
+	// 3) Replace PEM with valid 30d certificate and raise warn_days via SIGHUP to 10 -> resolves cleanly and reflects warn_days=10.
+	write(t, pemPath, string(validBundle.certPEM))
+	cfgMu.Lock()
+	warnDays = 10
+	cfgMu.Unlock()
+	sigCh <- syscall.SIGHUP
+
+	waitUntil(t, 4*time.Second, func() bool {
+		if !hasPushMessage("[RESOLVED]") {
+			return false
+		}
+		for _, mod := range s.MonitoringStatus().Modules {
+			if mod.Name == monitoring.CertificatesModuleName {
+				for _, chk := range mod.Checks {
+					if chk.Key == "certificates:local-cert" && chk.Certificate != nil &&
+						chk.Certificate.Status == monitoring.CertStatusValid && chk.Certificate.WarnDays == 10 {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}, "certificate renewal resolved and SIGHUP warn_days=10 propagation")
+
+	// Confirm skip_alerting TLS check never entered alerting keys.
+	for _, a := range s.AlertingStatus().Alerts {
+		if a.Key == "certificates:edge-tls" {
+			t.Fatalf("skip_alerting check certificates:edge-tls must not enter alerting state: %+v", a)
+		}
+	}
+
+	sigCh <- syscall.SIGTERM
+	select {
+	case code := <-exitCh:
+		if code != service.ExitOK {
+			t.Fatalf("expected ExitOK, got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM exit")
+	}
+}

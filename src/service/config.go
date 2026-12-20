@@ -152,7 +152,7 @@ func (c Config) ListenAddr() string {
 // @brief Validate runtime service, monitoring, alerting, and database configuration invariants.
 // @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting/database bounds.
 // @return Nil if valid, or a descriptive validation error.
-// @satisfies DES-119 DES-124 DES-133 DES-145 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107 REQ-123
+// @satisfies DES-119 DES-124 DES-133 DES-145 DES-166 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107 REQ-123 REQ-152
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.PIDFile) == "" {
 		return fmt.Errorf("service pid-file must not be empty")
@@ -201,6 +201,12 @@ func (c Config) Validate() error {
 	}
 	if c.Monitoring.FilesInterval < 0 || c.Monitoring.FilesInterval > 3600*time.Second {
 		return fmt.Errorf("monitoring:files-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.CertificatesInterval < 0 || c.Monitoring.CertificatesInterval > 3600*time.Second {
+		return fmt.Errorf("monitoring:certificates-interval-sec must be between 1 and 3600 seconds")
+	}
+	if c.Monitoring.CertificatesWarnDays < 0 || c.Monitoring.CertificatesWarnDays > 3650 {
+		return fmt.Errorf("monitoring:certificates-warn-days must be between 1 and 3650 days")
 	}
 	if c.Alerting.FailThreshold < 0 || c.Alerting.FailThreshold > 100 {
 		return fmt.Errorf("alerting:fail-threshold must be between 1 and 100")

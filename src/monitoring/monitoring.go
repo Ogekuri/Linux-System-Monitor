@@ -42,9 +42,9 @@ type LogSink interface {
 }
 
 // Config holds runtime settings for the monitoring worker and its modules.
-// @brief Carry validated monitoring polling intervals, per-module enable flags, and declarative checks specification.
+// @brief Carry validated monitoring polling intervals, per-module enable flags, certificate warning threshold, and declarative checks specification.
 // @details Updated live on SIGHUP reloads via Runner.UpdateConfig.
-// @satisfies PRJ-014 PRJ-017 PRJ-021 DES-120 DES-138 DES-149 DES-150 REQ-074 REQ-087 REQ-107 REQ-111 REQ-133 REQ-134 REQ-140
+// @satisfies PRJ-014 PRJ-017 PRJ-021 PRJ-024 DES-120 DES-138 DES-149 DES-150 DES-164 DES-166 REQ-074 REQ-087 REQ-107 REQ-111 REQ-133 REQ-134 REQ-140 REQ-152
 type Config struct {
 	PollInterval         time.Duration
 	SystemctlEnabled     bool
@@ -70,14 +70,17 @@ type Config struct {
 	NTPInterval          time.Duration
 	FilesEnabled         bool
 	FilesInterval        time.Duration
+	CertificatesEnabled  bool
+	CertificatesInterval time.Duration
+	CertificatesWarnDays int
 	ProbeTimeout         time.Duration
 }
 
 // DefaultConfig returns a Config initialized with canonical schema defaults.
 // @brief Construct default monitoring runtime settings.
-// @details Defaults to 15s polling interval, all pluggable monitoring modules enabled, canonical per-module cadences, and 5s bounded probe timeout.
+// @details Defaults to 15s polling interval, all pluggable monitoring modules enabled, canonical per-module cadences, 7-day certificate warning threshold, and 5s bounded probe timeout.
 // @return Default Config value.
-// @satisfies REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 DES-121 DES-138 DES-149
+// @satisfies REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 REQ-152 DES-121 DES-138 DES-149 DES-166
 func DefaultConfig() Config {
 	return Config{
 		PollInterval:         defaultPollInterval,
@@ -102,12 +105,15 @@ func DefaultConfig() Config {
 		NTPInterval:          defaultNTPInterval,
 		FilesEnabled:         true,
 		FilesInterval:        defaultFilesInterval,
+		CertificatesEnabled:  true,
+		CertificatesInterval: defaultCertificatesInterval,
+		CertificatesWarnDays: defaultCertificatesWarnDays,
 		ProbeTimeout:         defaultProbeTimeout,
 	}
 }
 
-// @brief Normalize unset timing durations to safe bounded defaults.
-// @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-107 REQ-133 REQ-142 REQ-148
+// @brief Normalize unset timing durations and thresholds to safe bounded defaults.
+// @satisfies DES-121 DES-138 DES-149 DES-166 REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 REQ-152
 func (c Config) normalized() Config {
 	if c.PollInterval <= 0 {
 		c.PollInterval = defaultPollInterval
@@ -142,6 +148,12 @@ func (c Config) normalized() Config {
 	if c.FilesInterval <= 0 {
 		c.FilesInterval = defaultFilesInterval
 	}
+	if c.CertificatesInterval <= 0 {
+		c.CertificatesInterval = defaultCertificatesInterval
+	}
+	if c.CertificatesWarnDays <= 0 {
+		c.CertificatesWarnDays = defaultCertificatesWarnDays
+	}
 	if c.ProbeTimeout <= 0 {
 		c.ProbeTimeout = defaultProbeTimeout
 	}
@@ -152,10 +164,28 @@ func (c Config) normalized() Config {
 	return c
 }
 
+// CertificateInfo holds public X.509 certificate metadata exposed in monitoring samples.
+// @brief Represent public X.509 metadata emitted by the certificates monitoring module without private-key exposure.
+// @details Cloned by value in cloneSample and serialized additively in REST snapshots.
+// @satisfies PRJ-024 CTN-027 DES-165 REQ-154 REQ-155 REQ-157
+type CertificateInfo struct {
+	Name          string  `json:"name"`
+	Source        string  `json:"source"`
+	Target        string  `json:"target"`
+	Status        string  `json:"status"`
+	Subject       string  `json:"subject,omitempty"`
+	Issuer        string  `json:"issuer,omitempty"`
+	Serial        string  `json:"serial,omitempty"`
+	NotBefore     string  `json:"not_before,omitempty"`
+	NotAfter      string  `json:"not_after,omitempty"`
+	DaysRemaining float64 `json:"days_remaining"`
+	WarnDays      int     `json:"warn_days"`
+}
+
 // Sample represents one immutable observation emitted by a monitoring module.
 // @brief Capture a single point-in-time probe result for observability, telemetry, and alerting handoff.
 // @details Produced inside THR:main#monitoring and forwarded over a bounded channel to THR:main#alerting unless SkipAlerting is true.
-// @satisfies PRJ-014 PRJ-017 DES-120 DES-121 DES-125 DES-139 REQ-078 REQ-079 REQ-080 REQ-110
+// @satisfies PRJ-014 PRJ-017 PRJ-024 DES-120 DES-121 DES-125 DES-139 DES-165 REQ-078 REQ-079 REQ-080 REQ-110 REQ-154 REQ-155
 type Sample struct {
 	Module       string             `json:"module"`
 	Key          string             `json:"key"`
@@ -164,14 +194,15 @@ type Sample struct {
 	Detail       string             `json:"detail,omitempty"`
 	FailedUnits  []string           `json:"failed_units,omitempty"`
 	Metrics      map[string]float64 `json:"metrics,omitempty"`
+	Certificate  *CertificateInfo   `json:"certificate,omitempty"`
 	Error        string             `json:"error,omitempty"`
 	CheckedAt    string             `json:"checked_at"`
 	DurationMs   int64              `json:"duration_ms"`
 	SkipAlerting bool               `json:"-"`
 }
 
-// @brief Create an isolated copy of Sample slice- and map-backed fields.
-// @satisfies DES-121 REQ-110
+// @brief Create an isolated copy of Sample slice-, map-, and pointer-backed fields.
+// @satisfies DES-121 DES-165 REQ-110
 func cloneSample(s Sample) Sample {
 	if len(s.FailedUnits) > 0 {
 		units := make([]string, len(s.FailedUnits))
@@ -184,6 +215,10 @@ func cloneSample(s Sample) Sample {
 			metrics[k] = v
 		}
 		s.Metrics = metrics
+	}
+	if s.Certificate != nil {
+		certCopy := *s.Certificate
+		s.Certificate = &certCopy
 	}
 	return s
 }
@@ -247,6 +282,13 @@ type MultiProbeModule interface {
 // @satisfies DES-150 REQ-140
 type ConfigurableModule interface {
 	UpdateChecks(spec ChecksSpec)
+}
+
+// ConfigAwareModule is an optional interface implemented by modules that consume global monitoring.Config fields.
+// @brief Receive updated monitoring.Config values on Runner initialization and live SIGHUP reload.
+// @satisfies DES-164 DES-166 REQ-152
+type ConfigAwareModule interface {
+	UpdateConfig(cfg Config)
 }
 
 // Registry maintains an ordered collection of pluggable monitoring modules.
@@ -356,6 +398,9 @@ func NewRunner(opts RunnerOptions) *Runner {
 		if cm, ok := m.(ConfigurableModule); ok {
 			cm.UpdateChecks(cfg.Checks)
 		}
+		if cam, ok := m.(ConfigAwareModule); ok {
+			cam.UpdateConfig(cfg)
+		}
 		statuses[m.Name()] = &ModuleStatus{
 			Name:        m.Name(),
 			Enabled:     m.Enabled(cfg),
@@ -415,6 +460,9 @@ func (r *Runner) UpdateConfig(cfg Config) {
 	for _, m := range mods {
 		if cm, ok := m.(ConfigurableModule); ok {
 			cm.UpdateChecks(norm.Checks)
+		}
+		if cam, ok := m.(ConfigAwareModule); ok {
+			cam.UpdateConfig(norm)
 		}
 	}
 	r.mu.Lock()

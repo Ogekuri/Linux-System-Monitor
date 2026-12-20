@@ -1,7 +1,7 @@
 /**
  * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
  * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live CPU, memory, and swap hero telemetry cards and a rounded three-series inline SVG CPU/memory/swap histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
- * @satisfies PRJ-013 PRJ-018 PRJ-021 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141
+ * @satisfies PRJ-013 PRJ-018 PRJ-021 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141 REQ-157
  */
 (function () {
   "use strict";
@@ -346,12 +346,16 @@
       case "running":
       case "ok":
       case "sent":
+      case "valid":
         return "pill pill-ok";
+      case "expiring":
+        return "pill pill-warn";
       case "standby":
       case "skipped":
       case "suppressed":
         return "pill pill-standby";
       case "error":
+      case "expired":
       case "firing":
       case "failed":
       case "degraded":
@@ -660,8 +664,108 @@
     }
   }
 
+  /**
+   * @brief Render the conditional TLS/X.509 certificates dashboard card only when certificates monitoring is enabled with configured checks.
+   * @satisfies PRJ-024 CTN-016 CTN-020 DES-168 REQ-157
+   */
+  function renderCertificates(modules) {
+    const card = byId("certificates-card");
+    const tbody = byId("certificates-body");
+    if (!card) {
+      return;
+    }
+    const list = Array.isArray(modules) ? modules : [];
+    const certMod = list.find((m) => m && m.name === "certificates");
+    const checks = certMod && certMod.enabled === true && Array.isArray(certMod.checks) ? certMod.checks : [];
+
+    if (checks.length === 0) {
+      if (card.classList) {
+        card.classList.add("hidden");
+      }
+      if (tbody) {
+        tbody.textContent = "";
+      }
+      return;
+    }
+
+    if (card.classList) {
+      card.classList.remove("hidden");
+    }
+
+    let validCount = 0;
+    let expiringCount = 0;
+    let expiredCount = 0;
+    let errorCount = 0;
+
+    if (tbody) {
+      tbody.textContent = "";
+    }
+    for (const chk of checks) {
+      const cert = chk && chk.certificate && typeof chk.certificate === "object" ? chk.certificate : null;
+      const name =
+        (cert && cert.name) ||
+        (chk && typeof chk.key === "string" ? chk.key.replace(/^certificates:/, "") : "--");
+      const sourceTarget = cert
+        ? (cert.source ? cert.source + ": " : "") + (cert.target || "--")
+        : "--";
+      let status = (cert && cert.status) || "";
+      if (!status) {
+        if (chk && chk.state === "running") {
+          status = "valid";
+        } else if (chk && chk.state) {
+          status = chk.state;
+        } else {
+          status = "error";
+        }
+      }
+      if (status === "valid") {
+        validCount += 1;
+      } else if (status === "expiring") {
+        expiringCount += 1;
+      } else if (status === "expired") {
+        expiredCount += 1;
+      } else {
+        errorCount += 1;
+      }
+
+      const expiresUtc =
+        cert && typeof cert.not_after === "string" && cert.not_after
+          ? cert.not_after.replace("T", " ").replace(/Z$/, " UTC")
+          : "--";
+      let daysText = "--";
+      if (cert && cert.not_after && typeof cert.days_remaining === "number" && Number.isFinite(cert.days_remaining)) {
+        daysText = cert.days_remaining.toFixed(1) + "d";
+      } else if (chk && chk.error) {
+        daysText = chk.error;
+      }
+
+      if (tbody) {
+        const tr = document.createElement("tr");
+        appendCell(tr, name);
+        appendCell(tr, sourceTarget);
+        appendPillCell(tr, status, status);
+        appendCell(tr, expiresUtc);
+        appendCell(tr, daysText);
+        tbody.appendChild(tr);
+      }
+    }
+
+    const summaryParts = [String(validCount) + "/" + String(checks.length) + " valid"];
+    if (expiringCount > 0) {
+      summaryParts.push(String(expiringCount) + " expiring");
+    }
+    if (expiredCount > 0) {
+      summaryParts.push(String(expiredCount) + " expired");
+    }
+    if (errorCount > 0) {
+      summaryParts.push(String(errorCount) + " error");
+    }
+    setText("certificates-summary", summaryParts.join(" · "));
+  }
+
   function renderMonitoring(mon) {
     if (!mon || typeof mon !== "object") {
+      renderCertificates([]);
       return;
     }
     const activeCount = mon.active_modules != null ? Number(mon.active_modules) : 0;
@@ -671,6 +775,7 @@
     setText("hero-modules-chip", String(activeCount) + " modules");
 
     const modules = Array.isArray(mon.modules) ? mon.modules : [];
+    renderCertificates(modules);
     let overallHealth = "healthy";
     for (const mod of modules) {
       if (mod.last_error) {

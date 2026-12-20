@@ -27,6 +27,7 @@ type fakeProvider struct {
 	webPushStore *alerting.WebPushStore
 	webPushOff   bool
 	history      map[string][]monitoring.MetricPoint
+	monitoring   *monitoring.Snapshot
 	now          time.Time
 }
 
@@ -64,6 +65,9 @@ func (f fakeProvider) SystemMetrics() (sysinfo.SystemMetrics, error) {
 }
 
 func (f fakeProvider) MonitoringStatus() monitoring.Snapshot {
+	if f.monitoring != nil {
+		return *f.monitoring
+	}
 	sample := monitoring.Sample{
 		Module:      "systemctl",
 		Key:         "systemctl:system",
@@ -1063,4 +1067,138 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// @satisfies TST-101 DES-165 REQ-157 CTN-020
+func TestRESTMonitoringAndStatusCertificatesMetadata(t *testing.T) {
+	agg := monitoring.Sample{
+		Module:    monitoring.CertificatesModuleName,
+		Key:       monitoring.CertificatesModuleName,
+		Healthy:   false,
+		State:     monitoring.StateDegraded,
+		Detail:    "1/4 checks healthy (failed: expiring-tls, expired-pem, err-pem)",
+		CheckedAt: "2026-12-20T12:00:00Z",
+	}
+	monSnap := monitoring.Snapshot{
+		PollIntervalSec: 15,
+		ActiveModules:   1,
+		UpdatedAt:       "2026-12-20T12:00:00Z",
+		Modules: []monitoring.ModuleStatus{
+			{
+				Name:        monitoring.CertificatesModuleName,
+				Enabled:     true,
+				IntervalSec: 300,
+				LastSample:  &agg,
+				CheckCount:  2,
+				ErrorCount:  1,
+				Checks: []monitoring.Sample{
+					{
+						Module:    monitoring.CertificatesModuleName,
+						Key:       "certificates:valid-tls",
+						Healthy:   true,
+						State:     monitoring.StateRunning,
+						CheckedAt: "2026-12-20T12:00:00Z",
+						Certificate: &monitoring.CertificateInfo{
+							Name:          "valid-tls",
+							Source:        "tls",
+							Target:        "127.0.0.1:443",
+							Status:        monitoring.CertStatusValid,
+							Subject:       "CN=valid.example",
+							Issuer:        "CN=Test CA",
+							Serial:        "A1",
+							NotBefore:     "2026-01-01T00:00:00Z",
+							NotAfter:      "2027-01-20T00:00:00Z",
+							DaysRemaining: 30.5,
+							WarnDays:      7,
+						},
+					},
+					{
+						Module:    monitoring.CertificatesModuleName,
+						Key:       "certificates:expiring-tls",
+						Healthy:   false,
+						State:     monitoring.CertStatusExpiring,
+						CheckedAt: "2026-12-20T12:00:00Z",
+						Certificate: &monitoring.CertificateInfo{
+							Name:          "expiring-tls",
+							Source:        "tls",
+							Target:        "127.0.0.1:8443",
+							Status:        monitoring.CertStatusExpiring,
+							Subject:       "CN=expiring.example",
+							Issuer:        "CN=Test CA",
+							Serial:        "A2",
+							NotBefore:     "2026-01-01T00:00:00Z",
+							NotAfter:      "2026-12-24T00:00:00Z",
+							DaysRemaining: 3.5,
+							WarnDays:      7,
+						},
+					},
+					{
+						Module:    monitoring.CertificatesModuleName,
+						Key:       "certificates:expired-pem",
+						Healthy:   false,
+						State:     monitoring.CertStatusExpired,
+						CheckedAt: "2026-12-20T12:00:00Z",
+						Certificate: &monitoring.CertificateInfo{
+							Name:          "expired-pem",
+							Source:        "pem_file",
+							Target:        "/etc/ssl/expired.pem",
+							Status:        monitoring.CertStatusExpired,
+							Subject:       "CN=expired.example",
+							Issuer:        "CN=Test CA",
+							Serial:        "A3",
+							NotBefore:     "2025-01-01T00:00:00Z",
+							NotAfter:      "2026-12-18T00:00:00Z",
+							DaysRemaining: -2.0,
+							WarnDays:      7,
+						},
+					},
+					{
+						Module:    monitoring.CertificatesModuleName,
+						Key:       "certificates:err-pem",
+						Healthy:   false,
+						State:     monitoring.CertStatusError,
+						Error:     "cannot stat PEM file",
+						CheckedAt: "2026-12-20T12:00:00Z",
+						Certificate: &monitoring.CertificateInfo{
+							Name:     "err-pem",
+							Source:   "pem_file",
+							Target:   "/etc/ssl/missing.pem",
+							Status:   monitoring.CertStatusError,
+							WarnDays: 7,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	handler := web.NewRESTHandler(fakeProvider{
+		origin:     "http://127.0.0.1:8080",
+		monitoring: &monSnap,
+		now:        time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	})
+
+	for _, ep := range []string{"/api/v1/monitoring", "/api/v1/status"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", ep, rec.Code, rec.Body.String())
+		}
+		equal(t, rec.Header().Get("Cache-Control"), "no-store")
+		body := rec.Body.String()
+		contains(t, body,
+			`"certificates"`,
+			`"valid-tls"`,
+			`"expiring-tls"`,
+			`"expired-pem"`,
+			`"err-pem"`,
+			`"2027-01-20T00:00:00Z"`,
+			`"days_remaining":30.5`,
+			`"days_remaining":-2`,
+			`"warn_days":7`,
+		)
+		if strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, "pushover-token") {
+			t.Fatalf("unexpected secret material in %s", ep)
+		}
+	}
 }

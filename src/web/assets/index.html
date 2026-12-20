@@ -166,6 +166,29 @@
         </div>
       </section>
 
+      <section id="certificates-card" class="card hidden" aria-labelledby="certificates-title">
+        <div class="card-head">
+          <h2 id="certificates-title">TLS / X.509 Certificates</h2>
+          <span id="certificates-summary" class="card-subtitle">Certificate expiration status</span>
+        </div>
+        <div class="table-wrap section-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Certificate</th>
+                <th>Source / Target</th>
+                <th>Status</th>
+                <th>Expires (UTC)</th>
+                <th>Days Remaining</th>
+              </tr>
+            </thead>
+            <tbody id="certificates-body">
+              <tr><td colspan="5" class="muted">No certificates configured.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="card" aria-labelledby="monitoring-title">
         <div class="card-head">
           <h2 id="monitoring-title">Monitoring Modules</h2>

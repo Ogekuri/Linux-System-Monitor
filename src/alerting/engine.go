@@ -239,6 +239,7 @@ type keyState struct {
 	consecutiveFailures   int
 	consecutiveRecoveries int
 	notifiedFiring        bool
+	notifiedExpired       bool
 	lastTransitionAt      time.Time
 	lastFiringNotifiedAt  time.Time
 	lastNotifiedAt        time.Time
@@ -659,6 +660,7 @@ type pendingNotification struct {
 	detail        string
 	tag           string
 	lifecycle     bool
+	isExpired     bool
 	cfg           Config
 	ts            time.Time
 	msg           PushoverMessage
@@ -670,10 +672,10 @@ type pendingNotification struct {
 
 // ProcessSample evaluates one monitoring sample against hysteresis and anti-flood rules and dispatches Pushover notifications if warranted.
 // @brief Evaluate one monitoring sample and perform exclusive Pushover delivery when triggered.
-// @details Releases internal mutex before network I/O so REST snapshot queries never block on Pushover latency.
+// @details Releases internal mutex before network I/O so REST snapshot queries never block on Pushover latency. Escalates expiring-to-expired certificate transitions distinctly while already firing.
 // @param ctx Context bounding any outbound Pushover HTTP call.
 // @param sample Observed monitoring.Sample.
-// @satisfies PRJ-015 CTN-020 DES-122 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086
+// @satisfies PRJ-015 PRJ-024 CTN-020 DES-122 DES-167 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-156
 func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample) {
 	ts := e.now().UTC()
 	key := strings.TrimSpace(sample.Key)
@@ -706,6 +708,7 @@ func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample) {
 	}
 
 	unhealthy := !sample.Healthy || sample.State != monitoring.StateRunning || sample.Error != ""
+	expiredCert := isExpiredCertificateSample(sample)
 	if unhealthy {
 		st.consecutiveRecoveries = 0
 		st.consecutiveFailures++
@@ -718,6 +721,9 @@ func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample) {
 			} else {
 				st.state = StatePending
 			}
+		} else if expiredCert && !st.notifiedExpired {
+			// Escalate expiring -> expired distinctly, bypassing residual expiring cooldown while honoring hourly caps.
+			toSend, logLevel, logFmt, logArgs = e.planNotificationLocked(cfg, st, sample, EventFiring, ts, false)
 		} else if cfg.RepeatInterval > 0 {
 			anchor := st.lastNotifiedAt
 			if anchor.IsZero() {
@@ -734,6 +740,7 @@ func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample) {
 		case StatePending:
 			st.state = StateOK
 			st.consecutiveRecoveries = 0
+			st.notifiedExpired = false
 			st.lastTransitionAt = ts
 		case StateFiring:
 			st.consecutiveRecoveries++
@@ -742,6 +749,7 @@ func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample) {
 				st.state = StateOK
 				st.consecutiveRecoveries = 0
 				st.notifiedFiring = false
+				st.notifiedExpired = false
 				st.lastTransitionAt = ts
 				if wasNotified {
 					toSend, logLevel, logFmt, logArgs = e.planNotificationLocked(cfg, st, sample, EventResolved, ts, false)
@@ -828,14 +836,20 @@ func (e *Engine) planNotificationLocked(
 	}
 
 	msg := e.formatMessage(st.key, eventType, sample, cfg.PushoverPriority, ts)
+	expiredCert := isExpiredCertificateSample(sample)
+	tag := "systemmonitor:" + st.key
+	if expiredCert && eventType == EventFiring {
+		tag += ":expired"
+	}
 	return &pendingNotification{
 		key:           st.key,
 		module:        st.module,
 		eventType:     eventType,
 		sampleState:   sample.State,
 		detail:        sampleDetail(sample),
-		tag:           "systemmonitor:" + st.key,
+		tag:           tag,
 		lifecycle:     false,
+		isExpired:     expiredCert,
 		cfg:           cfg,
 		ts:            ts,
 		msg:           msg,
@@ -971,6 +985,9 @@ func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification
 			st.notifiedFiring = true
 			if p.eventType == EventFiring {
 				st.lastFiringNotifiedAt = p.ts
+			}
+			if p.isExpired {
+				st.notifiedExpired = true
 			}
 		}
 	}
@@ -1189,6 +1206,21 @@ func (e *Engine) pruneSentLocked(now time.Time) {
 		}
 	}
 	e.sentTimestamps = keep
+}
+
+// @brief Report whether sample represents an expired X.509 certificate requiring distinct escalation.
+// @satisfies DES-167 REQ-156
+func isExpiredCertificateSample(sample monitoring.Sample) bool {
+	if sample.Certificate != nil && sample.Certificate.Status == monitoring.CertStatusExpired {
+		return true
+	}
+	if sample.State == monitoring.CertStatusExpired {
+		return true
+	}
+	if sample.Metrics != nil && sample.Metrics["expired"] >= 1 {
+		return true
+	}
+	return false
 }
 
 // @brief Return the best non-empty diagnostic description from a Sample.

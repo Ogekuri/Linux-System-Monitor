@@ -1,7 +1,7 @@
 "use strict";
 
 // @brief Verify embedded web assets, interactive history histogram, responsive/theme CSS, PWA metadata, Service Worker, and Web Push UI behavior.
-// @satisfies TST-052 TST-062 TST-069 TST-079 TST-081 TST-084 PRJ-018 PRJ-019 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-148 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-122 REQ-132
+// @satisfies TST-052 TST-062 TST-069 TST-079 TST-081 TST-084 TST-101 PRJ-018 PRJ-019 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-148 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-122 REQ-132 REQ-157
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -1253,6 +1253,189 @@ async function main() {
   assert.ok(subRows[0].children[0].textContent.includes("systemd_units:nginx.service"));
   assert.ok(subRows[1].children[0].textContent.includes("systemd_units:cloudflared.service"));
   assert.ok(subRows[1].children[4].textContent.includes("inactive"));
+
+  // @satisfies DES-168 REQ-157 TST-101 CTN-016 CTN-020
+  // Scenario 10: Conditional #certificates-card visibility, status pills (.pill-warn), UTC expiry, and remaining days.
+  assert.ok(styleCss.includes(".pill-warn"), "style.css must define .pill-warn");
+  assert.ok(indexHtml.includes('id="certificates-card"'), "index.html must include #certificates-card");
+  assert.ok(
+    indexHtml.includes('<section id="certificates-card" class="card hidden"'),
+    "#certificates-card must start with class hidden in index.html"
+  );
+  assert.ok(
+    multiRun.elements.get("certificates-card").classList.contains("hidden"),
+    "#certificates-card must stay hidden when certificates module is absent"
+  );
+
+  // Disabled or empty checks keeps #certificates-card hidden.
+  const emptyCertStatus = JSON.parse(JSON.stringify(sampleStatus));
+  emptyCertStatus.monitoring.modules.push({
+    name: "certificates",
+    enabled: true,
+    interval_sec: 300,
+    check_count: 1,
+    error_count: 0,
+    checks: [],
+  });
+  const emptyCertRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async (url) => {
+      if (url.startsWith("./api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
+      return { ok: true, status: 200, json: async () => emptyCertStatus };
+    }
+  );
+  assert.ok(
+    emptyCertRun.elements.get("certificates-card").classList.contains("hidden"),
+    "#certificates-card must stay hidden when certificates checks array is empty"
+  );
+
+  const disabledCertStatus = JSON.parse(JSON.stringify(sampleStatus));
+  disabledCertStatus.monitoring.modules.push({
+    name: "certificates",
+    enabled: false,
+    interval_sec: 300,
+    checks: [
+      {
+        module: "certificates",
+        key: "certificates:edge",
+        healthy: true,
+        state: "running",
+        certificate: {
+          name: "edge",
+          source: "tls",
+          target: "127.0.0.1:443",
+          status: "valid",
+          not_after: "2027-02-01T00:00:00Z",
+          days_remaining: 40,
+          warn_days: 7,
+        },
+      },
+    ],
+  });
+  const disabledCertRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async (url) => {
+      if (url.startsWith("./api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
+      return { ok: true, status: 200, json: async () => disabledCertStatus };
+    }
+  );
+  assert.ok(
+    disabledCertRun.elements.get("certificates-card").classList.contains("hidden"),
+    "#certificates-card must stay hidden when certificates module is disabled"
+  );
+
+  // Enabled certificates module with checks displays #certificates-card with valid/expiring/expired/error pills.
+  const activeCertStatus = JSON.parse(JSON.stringify(sampleStatus));
+  activeCertStatus.monitoring.active_modules = 2;
+  activeCertStatus.monitoring.modules.push({
+    name: "certificates",
+    enabled: true,
+    interval_sec: 300,
+    check_count: 2,
+    error_count: 1,
+    last_sample: {
+      module: "certificates",
+      key: "certificates",
+      healthy: false,
+      state: "degraded",
+      detail: "1/4 checks healthy",
+      checked_at: "2026-12-20T12:00:00Z",
+    },
+    checks: [
+      {
+        module: "certificates",
+        key: "certificates:edge-ok",
+        healthy: true,
+        state: "running",
+        checked_at: "2026-12-20T12:00:00Z",
+        certificate: {
+          name: "edge-ok",
+          source: "tls",
+          target: "127.0.0.1:443",
+          status: "valid",
+          not_after: "2027-01-20T00:00:00Z",
+          days_remaining: 31.0,
+          warn_days: 7,
+        },
+      },
+      {
+        module: "certificates",
+        key: "certificates:api-soon",
+        healthy: false,
+        state: "expiring",
+        checked_at: "2026-12-20T12:00:00Z",
+        certificate: {
+          name: "api-soon",
+          source: "tls",
+          target: "127.0.0.1:8443",
+          status: "expiring",
+          not_after: "2026-12-23T12:00:00Z",
+          days_remaining: 3.0,
+          warn_days: 7,
+        },
+      },
+      {
+        module: "certificates",
+        key: "certificates:old-pem",
+        healthy: false,
+        state: "expired",
+        checked_at: "2026-12-20T12:00:00Z",
+        certificate: {
+          name: "old-pem",
+          source: "pem_file",
+          target: "/etc/ssl/old.pem",
+          status: "expired",
+          not_after: "2026-12-18T00:00:00Z",
+          days_remaining: -2.5,
+          warn_days: 7,
+        },
+      },
+      {
+        module: "certificates",
+        key: "certificates:missing-pem",
+        healthy: false,
+        state: "error",
+        error: "cannot stat PEM file",
+        checked_at: "2026-12-20T12:00:00Z",
+        certificate: {
+          name: "missing-pem",
+          source: "pem_file",
+          target: "/etc/ssl/missing.pem",
+          status: "error",
+          warn_days: 7,
+        },
+      },
+    ],
+  });
+  const activeCertRun = await runAppScenario(
+    { restBaseUrl: "", refreshIntervalMs: 2000 },
+    async (url) => {
+      if (url.startsWith("./api/v1/monitoring/history")) {
+        return { ok: true, status: 200, json: async () => sampleHistory };
+      }
+      return { ok: true, status: 200, json: async () => activeCertStatus };
+    }
+  );
+  const certCard = activeCertRun.elements.get("certificates-card");
+  assert.ok(!certCard.classList.contains("hidden"), "#certificates-card must be visible when enabled with checks");
+  const certSummary = activeCertRun.elements.get("certificates-summary").textContent;
+  assert.ok(certSummary.includes("1/4 valid") && certSummary.includes("1 expiring") && certSummary.includes("1 expired") && certSummary.includes("1 error"), "unexpected summary: " + certSummary);
+  const certBody = activeCertRun.elements.get("certificates-body");
+  assert.equal(certBody.children.length, 4, "expected 4 certificate rows");
+  assert.equal(certBody.children[0].children[0].textContent, "edge-ok");
+  assert.equal(certBody.children[0].children[2].children[0].className, "pill pill-ok");
+  assert.equal(certBody.children[0].children[3].textContent, "2027-01-20 00:00:00 UTC");
+  assert.equal(certBody.children[0].children[4].textContent, "31.0d");
+  assert.equal(certBody.children[1].children[2].children[0].className, "pill pill-warn");
+  assert.equal(certBody.children[1].children[2].children[0].textContent, "expiring");
+  assert.equal(certBody.children[2].children[2].children[0].className, "pill pill-error");
+  assert.equal(certBody.children[2].children[4].textContent, "-2.5d");
+  assert.equal(certBody.children[3].children[2].children[0].className, "pill pill-error");
+  assert.ok(certBody.children[3].children[4].textContent.includes("cannot stat PEM file"));
 }
 
 main().catch((err) => {

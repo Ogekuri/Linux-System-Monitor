@@ -14,6 +14,7 @@
     │   ├── render.go
     │   └── version_check.go
     ├── monitoring
+    │   ├── certificates.go
     │   ├── checks_config.go
     │   ├── disk.go
     │   ├── dns.go
@@ -47,7 +48,7 @@
         └── rest_server.go
 ```
 
-# engine.go | Go | 1215L | 54 symbols | 1 imports | 150 comments
+# engine.go | Go | 1247L | 55 symbols | 1 imports | 153 comments
 > Path: `src/alerting/engine.go`
 
 ## Imports
@@ -105,64 +106,64 @@ import (
 - @details Optional Now callback, Hostname, Client, WebPushClient, and WebPushStore support fully deterministic tests.
 - @satisfies DES-122 DES-123 DES-127 DES-128
 
-### struct `type keyState struct` `priv` (L233-245)
+### struct `type keyState struct` `priv` (L233-246)
 
-### struct `type lifecycleRequest struct` `priv` (L247-252)
+### struct `type lifecycleRequest struct` `priv` (L248-253)
 
-### struct `type Engine struct` (L258-277)
+### struct `type Engine struct` (L259-278)
 - @brief Execute alert state evaluation, lifecycle notification dispatch, and parallel Pushover + Web Push delivery inside THR:main#alerting.
 - @details Thread-safe; supports live SIGHUP configuration updates and exposes credential-free snapshots and Web Push subscription management.
 - @satisfies PRJ-015 PRJ-019 CTN-018 CTN-020 CTN-021 DES-122 DES-123 DES-127 DES-128 DES-129 DES-143 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-087 REQ-091 REQ-092 REQ-093 REQ-094 REQ-118 REQ-119 REQ-120 REQ-121
 
-### fn `func NewEngine(opts EngineOptions) *Engine` (L285-338)
+### fn `func NewEngine(opts EngineOptions) *Engine` (L286-339)
 - @brief Create a new alerting Engine with Pushover and Web Push support.
 - @details Defaults to DefaultPushoverEndpoint client, pure-stdlib WebPushClient, auto-generated WebPushStore when enabled, OS hostname, UTC clock, and 50-event ring buffer.
 - @param opts EngineOptions specifying configuration, Pushover/Web Push clients, store, and optional test hooks.
 - @return Initialized Engine pointer.
 - @satisfies DES-122 DES-123 DES-127 DES-128 REQ-091
 
-### method `func (e *Engine) SetLogger(logger LogSink)` (L345-349)
+### method `func (e *Engine) SetLogger(logger LogSink)` (L346-350)
 - @brief Replace the alerting engine log sink under mutex.
 - @details Complexity: O(1).
 - @param logger New LogSink implementation (may be nil).
 - @satisfies DES-122 REQ-087
 
-### method `func (e *Engine) UpdateConfig(cfg Config)` (L356-383)
+### method `func (e *Engine) UpdateConfig(cfg Config)` (L357-384)
 - @brief Update alerting configuration without restarting the process.
 - @details Thread-safe; preserves active per-key alert states and sliding hourly window, and initializes or reloads WebPushStore when Web Push is enabled or its state file changes.
 - @param cfg Updated alerting Config.
 - @satisfies DES-122 DES-127 REQ-075 REQ-076 REQ-077 REQ-087 REQ-089 REQ-090 REQ-091
 
-- const `var newStore *WebPushStore` `priv` (L364)
-- const `var loadErr error` `priv` (L365)
-### method `func (e *Engine) WebPushConfig() WebPushConfigSnapshot` (L390-416)
+- const `var newStore *WebPushStore` `priv` (L365)
+- const `var loadErr error` `priv` (L366)
+### method `func (e *Engine) WebPushConfig() WebPushConfigSnapshot` (L391-417)
 - @brief Return active Web Push enabled state, VAPID public key, subject, and subscriber count.
 - @details Never exposes VAPID private key or subscriber secret material.
 - @return WebPushConfigSnapshot copy.
 - @satisfies CTN-020 REQ-092
 
-### method `func (e *Engine) SubscribeWebPush(sub WebPushSubscription) (WebPushConfigSnapshot, error)` (L424-449)
+### method `func (e *Engine) SubscribeWebPush(sub WebPushSubscription) (WebPushConfigSnapshot, error)` (L425-450)
 - @brief Register or update a Web Push subscription in the engine's store.
 - @details Rejects subscriptions with ErrWebPushDisabled when Web Push is disabled in configuration.
 - @param sub Candidate browser WebPushSubscription.
 - @return Updated WebPushConfigSnapshot and any validation/persistence error.
 - @satisfies CTN-020 DES-127 REQ-093
 
-### method `func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapshot, error)` (L457-470)
+### method `func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapshot, error)` (L458-471)
 - @brief Unregister a Web Push subscription by endpoint URL.
 - @details Safe and idempotent when endpoint is absent.
 - @param endpoint Exact subscription endpoint URL to remove.
 - @return Removed flag, updated WebPushConfigSnapshot, and any error.
 - @satisfies DES-127 REQ-093
 
-### method `func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample)` (L478-492)
+### method `func (e *Engine) Run(ctx context.Context, samples <-chan monitoring.Sample)` (L479-493)
 - @brief Run the supervised alerting consumer loop inside THR:main#alerting.
 - @details Processes monitoring samples with hysteresis/anti-flood controls and service lifecycle notifications sequentially via parallel Pushover and Web Push delivery.
 - @param ctx Cancellation context owned by the supervisor.
 - @param samples Read-only channel carrying monitoring.Sample values from THR:main#monitoring.
 - @satisfies PRJ-015 PRJ-019 DES-122 DES-125 DES-143 REQ-081 REQ-085 REQ-087 REQ-118 REQ-119 REQ-120 REQ-121
 
-### method `func (e *Engine) EnqueueLifecycle(eventType, detail string) bool` (L501-519)
+### method `func (e *Engine) EnqueueLifecycle(eventType, detail string) bool` (L502-520)
 - @brief Enqueue an asynchronous startup, reload, or shutdown lifecycle notification.
 - @details Non-blocking send onto the internal buffered lifecycle queue; drops with a warning log if the queue is full.
 - @param eventType Lifecycle event type (EventStartup, EventReload, or EventShutdown).
@@ -170,7 +171,7 @@ import (
 - @return True when the request was enqueued; false when dropped or eventType is invalid.
 - @satisfies PRJ-019 DES-143 REQ-118 REQ-119
 
-### method `func (e *Engine) EnqueueLifecycleWait(ctx context.Context, eventType, detail string) bool` (L529-554)
+### method `func (e *Engine) EnqueueLifecycleWait(ctx context.Context, eventType, detail string) bool` (L530-555)
 - @brief Enqueue a bounded synchronous lifecycle notification processed inside THR:main#alerting.
 - @details Respects ctx cancellation both while enqueueing and while awaiting outbound Pushover and Web Push delivery.
 - @param ctx Context bounding queue wait and outbound notification delivery.
@@ -179,12 +180,12 @@ import (
 - @return True when delivery completed before ctx expired; false on cancellation, timeout, or invalid eventType.
 - @satisfies PRJ-019 DES-143 DES-148 REQ-120 REQ-130
 
-### method `func (e *Engine) handleLifecycleRequest(workerCtx context.Context, req lifecycleRequest)` `priv` (L558-576)
+### method `func (e *Engine) handleLifecycleRequest(workerCtx context.Context, req lifecycleRequest)` `priv` (L559-577)
 - @brief Execute one queued lifecycle notification inside THR:main#alerting while honoring both worker and caller cancellation.
 - @satisfies DES-143 REQ-118 REQ-119 REQ-120
 
-- const `var cancel context.CancelFunc` `priv` (L567)
-### method `func (e *Engine) NotifyLifecycle(ctx context.Context, eventType, detail string)` (L585-652)
+- const `var cancel context.CancelFunc` `priv` (L568)
+### method `func (e *Engine) NotifyLifecycle(ctx context.Context, eventType, detail string)` (L586-653)
 - @brief Dispatch one service lifecycle notification bypassing hysteresis, cooldown, hourly rate caps, and AlertKeySnapshot state.
 - @details Honors alerting:enabled, clamps Pushover priority to <= 0, uses Web Push normal urgency with distinct per-event tags, records recent_events, and redacts all secrets.
 - @param ctx Context bounding outbound Pushover and Web Push HTTP calls.
@@ -192,76 +193,80 @@ import (
 - @param detail Non-secret human-readable runtime metadata describing the lifecycle transition.
 - @satisfies PRJ-019 PRJ-020 CTN-020 DES-143 DES-148 REQ-118 REQ-119 REQ-120 REQ-121 REQ-130
 
-- const `var wpSubs []WebPushSubscription` `priv` (L603)
-### struct `type pendingNotification struct` `priv` (L654-669)
+- const `var wpSubs []WebPushSubscription` `priv` (L604)
+### struct `type pendingNotification struct` `priv` (L655-671)
 
-### method `func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample)` (L677-759)
+### method `func (e *Engine) ProcessSample(ctx context.Context, sample monitoring.Sample)` (L679-767)
 - @brief Evaluate one monitoring sample and perform exclusive Pushover delivery when triggered.
-- @details Releases internal mutex before network I/O so REST snapshot queries never block on Pushover latency.
+- @details Releases internal mutex before network I/O so REST snapshot queries never block on Pushover latency. Escalates expiring-to-expired certificate transitions distinctly while already firing.
 - @param ctx Context bounding any outbound Pushover HTTP call.
 - @param sample Observed monitoring.Sample.
-- @satisfies PRJ-015 CTN-020 DES-122 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086
+- @satisfies PRJ-015 PRJ-024 CTN-020 DES-122 DES-167 REQ-081 REQ-082 REQ-083 REQ-084 REQ-085 REQ-086 REQ-156
 
-- const `var toSend *pendingNotification` `priv` (L691)
-- const `var logLevel, logFmt string` `priv` (L692)
-- const `var logArgs []any` `priv` (L693)
-### method `func (e *Engine) planNotificationLocked(cfg Config, st *keyState, sample monitoring.Sample, eventType string, ts time.Time, checkCooldown bool,) (*pendingNotification, string, string, []any)` `priv` (L763-847)
+- const `var toSend *pendingNotification` `priv` (L693)
+- const `var logLevel, logFmt string` `priv` (L694)
+- const `var logArgs []any` `priv` (L695)
+### method `func (e *Engine) planNotificationLocked(cfg Config, st *keyState, sample monitoring.Sample, eventType string, ts time.Time, checkCooldown bool,) (*pendingNotification, string, string, []any)` `priv` (L771-861)
 - @brief Decide whether a notification should be sent, skipped, or suppressed under cooldown and hourly rate cap.
 - @satisfies CTN-020 REQ-083 REQ-084 REQ-086
 
-- const `var wpSubs []WebPushSubscription` `priv` (L789)
-### method `func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification)` `priv` (L851-1001)
+- const `var wpSubs []WebPushSubscription` `priv` (L797)
+### method `func (e *Engine) deliverNotification(ctx context.Context, p *pendingNotification)` `priv` (L865-1018)
 - @brief Perform parallel outbound Pushover and Web Push delivery outside the mutex with fault isolation and secret redaction.
 - @satisfies CTN-020 DES-123 DES-128 DES-129 DES-143 REQ-084 REQ-085 REQ-086 REQ-094 REQ-121
 
-- const `var errParts []string` `priv` (L916)
-- const `var succeededChannels []string` `priv` (L925)
-- const `var attemptedChannels []string` `priv` (L932)
-### method `func (e *Engine) Snapshot() Snapshot` (L1008-1077)
+- const `var errParts []string` `priv` (L930)
+- const `var succeededChannels []string` `priv` (L939)
+- const `var attemptedChannels []string` `priv` (L946)
+### method `func (e *Engine) Snapshot() Snapshot` (L1025-1094)
 - @brief Return point-in-time alerting status for REST API and Web UI consumers.
 - @details Exposes pushover_configured boolean only and returns recent events newest-first.
 - @return Credential-free Snapshot copy.
 - @satisfies CTN-020 DES-122 DES-126 REQ-088
 
-- const `var transAt, notifAt string` `priv` (L1022)
-- const `var lastDeliveryAt string` `priv` (L1048)
-### method `func (e *Engine) formatMessage(key, eventType string, sample monitoring.Sample, priority int, ts time.Time) PushoverMessage` `priv` (L1081-1104)
+- const `var transAt, notifAt string` `priv` (L1039)
+- const `var lastDeliveryAt string` `priv` (L1065)
+### method `func (e *Engine) formatMessage(key, eventType string, sample monitoring.Sample, priority int, ts time.Time) PushoverMessage` `priv` (L1098-1121)
 - @brief Build a structured Pushover title and message body without credentials.
 - @satisfies CTN-020 REQ-085
 
-- const `var b strings.Builder` `priv` (L1090)
-### method `func (e *Engine) formatLifecycleMessage(eventType, detail string, priority int, ts time.Time) PushoverMessage` `priv` (L1108-1122)
+- const `var b strings.Builder` `priv` (L1107)
+### method `func (e *Engine) formatLifecycleMessage(eventType, detail string, priority int, ts time.Time) PushoverMessage` `priv` (L1125-1139)
 - @brief Build a structured lifecycle notification title and message body without credentials.
 - @satisfies CTN-020 DES-143 REQ-118 REQ-119 REQ-120 REQ-121
 
-- const `var b strings.Builder` `priv` (L1111)
-### fn `func isLifecycleEvent(eventType string) bool` `priv` (L1126-1128)
+- const `var b strings.Builder` `priv` (L1128)
+### fn `func isLifecycleEvent(eventType string) bool` `priv` (L1143-1145)
 - @brief Report whether eventType is a recognized service lifecycle notification type.
 - @satisfies DES-143 DES-148 REQ-121 REQ-130
 
-### fn `func clampLifecyclePriority(priority int) int` `priv` (L1132-1140)
+### fn `func clampLifecyclePriority(priority int) int` `priv` (L1149-1157)
 - @brief Clamp Pushover priority for lifecycle notifications to <= 0 so emergency/high levels are never sent.
 - @satisfies REQ-121
 
-### fn `func collectAlertingSecrets(cfg Config, store *WebPushStore, subs []WebPushSubscription) []string` `priv` (L1144-1153)
+### fn `func collectAlertingSecrets(cfg Config, store *WebPushStore, subs []WebPushSubscription) []string` `priv` (L1161-1170)
 - @brief Collect all active Pushover and Web Push secret strings for redaction.
 - @satisfies CTN-020 DES-143 REQ-121
 
-### method `func (e *Engine) ensureKeyLocked(key, module string) *keyState` `priv` (L1156-1168)
+### method `func (e *Engine) ensureKeyLocked(key, module string) *keyState` `priv` (L1173-1185)
 - @brief Ensure a keyState entry exists in deterministic order while holding write lock.
 
-### method `func (e *Engine) recordEventLocked(ev Event)` `priv` (L1172-1179)
+### method `func (e *Engine) recordEventLocked(ev Event)` `priv` (L1189-1196)
 - @brief Append an Event to the bounded recent-events ring buffer while holding write lock.
 - @satisfies DES-122
 
-### method `func (e *Engine) pruneSentLocked(now time.Time)` `priv` (L1183-1192)
+### method `func (e *Engine) pruneSentLocked(now time.Time)` `priv` (L1200-1209)
 - @brief Remove delivery timestamps older than one hour from the sliding rate-limit window.
 - @satisfies REQ-084
 
-### fn `func sampleDetail(sample monitoring.Sample) string` `priv` (L1195-1200)
+### fn `func isExpiredCertificateSample(sample monitoring.Sample) bool` `priv` (L1213-1224)
+- @brief Report whether sample represents an expired X.509 certificate requiring distinct escalation.
+- @satisfies DES-167 REQ-156
+
+### fn `func sampleDetail(sample monitoring.Sample) string` `priv` (L1227-1232)
 - @brief Return the best non-empty diagnostic description from a Sample.
 
-### fn `func emitLog(logger LogSink, level, format string, args ...any)` `priv` (L1203-1215)
+### fn `func emitLog(logger LogSink, level, format string, args ...any)` `priv` (L1235-1247)
 - @brief Emit a log line safely when a LogSink is configured.
 
 ## Symbol Index
@@ -277,50 +282,51 @@ import (
 |`Event`|struct|pub|182-192|type Event struct|
 |`Snapshot`|struct|pub|198-216|type Snapshot struct|
 |`EngineOptions`|struct|pub|222-231|type EngineOptions struct|
-|`keyState`|struct|priv|233-245|type keyState struct|
-|`lifecycleRequest`|struct|priv|247-252|type lifecycleRequest struct|
-|`Engine`|struct|pub|258-277|type Engine struct|
-|`NewEngine`|fn|pub|285-338|func NewEngine(opts EngineOptions) *Engine|
-|`SetLogger`|method|pub|345-349|func (e *Engine) SetLogger(logger LogSink)|
-|`UpdateConfig`|method|pub|356-383|func (e *Engine) UpdateConfig(cfg Config)|
-|`newStore`|const|priv|364||
-|`loadErr`|const|priv|365||
-|`WebPushConfig`|method|pub|390-416|func (e *Engine) WebPushConfig() WebPushConfigSnapshot|
-|`SubscribeWebPush`|method|pub|424-449|func (e *Engine) SubscribeWebPush(sub WebPushSubscription...|
-|`UnsubscribeWebPush`|method|pub|457-470|func (e *Engine) UnsubscribeWebPush(endpoint string) (boo...|
-|`Run`|method|pub|478-492|func (e *Engine) Run(ctx context.Context, samples <-chan ...|
-|`EnqueueLifecycle`|method|pub|501-519|func (e *Engine) EnqueueLifecycle(eventType, detail strin...|
-|`EnqueueLifecycleWait`|method|pub|529-554|func (e *Engine) EnqueueLifecycleWait(ctx context.Context...|
-|`handleLifecycleRequest`|method|priv|558-576|func (e *Engine) handleLifecycleRequest(workerCtx context...|
-|`cancel`|const|priv|567||
-|`NotifyLifecycle`|method|pub|585-652|func (e *Engine) NotifyLifecycle(ctx context.Context, eve...|
-|`wpSubs`|const|priv|603||
-|`pendingNotification`|struct|priv|654-669|type pendingNotification struct|
-|`ProcessSample`|method|pub|677-759|func (e *Engine) ProcessSample(ctx context.Context, sampl...|
-|`toSend`|const|priv|691||
-|`logLevel`|const|priv|692||
-|`logArgs`|const|priv|693||
-|`planNotificationLocked`|method|priv|763-847|func (e *Engine) planNotificationLocked(cfg Config, st *k...|
-|`wpSubs`|const|priv|789||
-|`deliverNotification`|method|priv|851-1001|func (e *Engine) deliverNotification(ctx context.Context,...|
-|`errParts`|const|priv|916||
-|`succeededChannels`|const|priv|925||
-|`attemptedChannels`|const|priv|932||
-|`Snapshot`|method|pub|1008-1077|func (e *Engine) Snapshot() Snapshot|
-|`transAt`|const|priv|1022||
-|`lastDeliveryAt`|const|priv|1048||
-|`formatMessage`|method|priv|1081-1104|func (e *Engine) formatMessage(key, eventType string, sam...|
-|`b`|const|priv|1090||
-|`formatLifecycleMessage`|method|priv|1108-1122|func (e *Engine) formatLifecycleMessage(eventType, detail...|
-|`b`|const|priv|1111||
-|`isLifecycleEvent`|fn|priv|1126-1128|func isLifecycleEvent(eventType string) bool|
-|`clampLifecyclePriority`|fn|priv|1132-1140|func clampLifecyclePriority(priority int) int|
-|`collectAlertingSecrets`|fn|priv|1144-1153|func collectAlertingSecrets(cfg Config, store *WebPushSto...|
-|`ensureKeyLocked`|method|priv|1156-1168|func (e *Engine) ensureKeyLocked(key, module string) *key...|
-|`recordEventLocked`|method|priv|1172-1179|func (e *Engine) recordEventLocked(ev Event)|
-|`pruneSentLocked`|method|priv|1183-1192|func (e *Engine) pruneSentLocked(now time.Time)|
-|`sampleDetail`|fn|priv|1195-1200|func sampleDetail(sample monitoring.Sample) string|
-|`emitLog`|fn|priv|1203-1215|func emitLog(logger LogSink, level, format string, args ....|
+|`keyState`|struct|priv|233-246|type keyState struct|
+|`lifecycleRequest`|struct|priv|248-253|type lifecycleRequest struct|
+|`Engine`|struct|pub|259-278|type Engine struct|
+|`NewEngine`|fn|pub|286-339|func NewEngine(opts EngineOptions) *Engine|
+|`SetLogger`|method|pub|346-350|func (e *Engine) SetLogger(logger LogSink)|
+|`UpdateConfig`|method|pub|357-384|func (e *Engine) UpdateConfig(cfg Config)|
+|`newStore`|const|priv|365||
+|`loadErr`|const|priv|366||
+|`WebPushConfig`|method|pub|391-417|func (e *Engine) WebPushConfig() WebPushConfigSnapshot|
+|`SubscribeWebPush`|method|pub|425-450|func (e *Engine) SubscribeWebPush(sub WebPushSubscription...|
+|`UnsubscribeWebPush`|method|pub|458-471|func (e *Engine) UnsubscribeWebPush(endpoint string) (boo...|
+|`Run`|method|pub|479-493|func (e *Engine) Run(ctx context.Context, samples <-chan ...|
+|`EnqueueLifecycle`|method|pub|502-520|func (e *Engine) EnqueueLifecycle(eventType, detail strin...|
+|`EnqueueLifecycleWait`|method|pub|530-555|func (e *Engine) EnqueueLifecycleWait(ctx context.Context...|
+|`handleLifecycleRequest`|method|priv|559-577|func (e *Engine) handleLifecycleRequest(workerCtx context...|
+|`cancel`|const|priv|568||
+|`NotifyLifecycle`|method|pub|586-653|func (e *Engine) NotifyLifecycle(ctx context.Context, eve...|
+|`wpSubs`|const|priv|604||
+|`pendingNotification`|struct|priv|655-671|type pendingNotification struct|
+|`ProcessSample`|method|pub|679-767|func (e *Engine) ProcessSample(ctx context.Context, sampl...|
+|`toSend`|const|priv|693||
+|`logLevel`|const|priv|694||
+|`logArgs`|const|priv|695||
+|`planNotificationLocked`|method|priv|771-861|func (e *Engine) planNotificationLocked(cfg Config, st *k...|
+|`wpSubs`|const|priv|797||
+|`deliverNotification`|method|priv|865-1018|func (e *Engine) deliverNotification(ctx context.Context,...|
+|`errParts`|const|priv|930||
+|`succeededChannels`|const|priv|939||
+|`attemptedChannels`|const|priv|946||
+|`Snapshot`|method|pub|1025-1094|func (e *Engine) Snapshot() Snapshot|
+|`transAt`|const|priv|1039||
+|`lastDeliveryAt`|const|priv|1065||
+|`formatMessage`|method|priv|1098-1121|func (e *Engine) formatMessage(key, eventType string, sam...|
+|`b`|const|priv|1107||
+|`formatLifecycleMessage`|method|priv|1125-1139|func (e *Engine) formatLifecycleMessage(eventType, detail...|
+|`b`|const|priv|1128||
+|`isLifecycleEvent`|fn|priv|1143-1145|func isLifecycleEvent(eventType string) bool|
+|`clampLifecyclePriority`|fn|priv|1149-1157|func clampLifecyclePriority(priority int) int|
+|`collectAlertingSecrets`|fn|priv|1161-1170|func collectAlertingSecrets(cfg Config, store *WebPushSto...|
+|`ensureKeyLocked`|method|priv|1173-1185|func (e *Engine) ensureKeyLocked(key, module string) *key...|
+|`recordEventLocked`|method|priv|1189-1196|func (e *Engine) recordEventLocked(ev Event)|
+|`pruneSentLocked`|method|priv|1200-1209|func (e *Engine) pruneSentLocked(now time.Time)|
+|`isExpiredCertificateSample`|fn|priv|1213-1224|func isExpiredCertificateSample(sample monitoring.Sample)...|
+|`sampleDetail`|fn|priv|1227-1232|func sampleDetail(sample monitoring.Sample) string|
+|`emitLog`|fn|priv|1235-1247|func emitLog(logger LogSink, level, format string, args ....|
 
 
 ---
@@ -632,7 +638,7 @@ import (
 
 ---
 
-# config.go | Go | 1059L | 36 symbols | 1 imports | 54 comments
+# config.go | Go | 1085L | 36 symbols | 1 imports | 54 comments
 > Path: `src/cli/config.go`
 
 ## Imports
@@ -650,109 +656,109 @@ import (
 ### struct `type section struct` `priv` (L40-43)
 
 - const `var schema = []section{` `priv` (L51)
-- @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 REQ-148 CTN-017 CTN-021
-### fn `func asInt(v any) (int, bool)` `priv` (L461-476)
+- @satisfies DES-010 DES-108 DES-166 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 REQ-148 REQ-152 CTN-017 CTN-021
+### fn `func asInt(v any) (int, bool)` `priv` (L484-499)
 - @brief Convert an integer or integral float64 JSON value to int.
 - @satisfies DES-108
 
-### method `func (p parameter) isDefault(value any) bool` `priv` (L480-489)
+### method `func (p parameter) isDefault(value any) bool` `priv` (L503-512)
 - @brief Check whether a raw value equals the parameter schema default.
 - @satisfies DES-101 DES-108 REQ-049 REQ-050
 
-### method `func (p parameter) validateValue(sectionName string, value any) error` `priv` (L493-515)
+### method `func (p parameter) validateValue(sectionName string, value any) error` `priv` (L516-538)
 - @brief Validate one JSON-decoded parameter value against schema constraints.
 - @satisfies DES-108 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057
 
-### method `func (p parameter) parseCLIValue(raw string) (any, error)` `priv` (L519-537)
+### method `func (p parameter) parseCLIValue(raw string) (any, error)` `priv` (L542-560)
 - @brief Parse one CLI string value into the parameter schema type.
 - @satisfies DES-108 REQ-017 REQ-054 REQ-055 REQ-056 REQ-057
 
-### fn `func compact(v any) string` `priv` (L541-548)
+### fn `func compact(v any) string` `priv` (L564-571)
 - @brief Encode one JSON value without HTML escaping.
 - @satisfies REQ-016
 
-- const `var buf bytes.Buffer` `priv` (L542)
-### fn `func jsonType(v any) string` `priv` (L552-567)
+- const `var buf bytes.Buffer` `priv` (L565)
+### fn `func jsonType(v any) string` `priv` (L575-590)
 - @brief Name the JSON type in a validation error.
 - @satisfies REQ-023
 
-### fn `func sectionNames() []string` `priv` (L571-577)
+### fn `func sectionNames() []string` `priv` (L594-600)
 - @brief List valid configuration sections in schema order.
 - @satisfies DES-010
 
-- const `var names []string` `priv` (L572)
-### method `func (s section) names() []string` `priv` (L581-587)
+- const `var names []string` `priv` (L595)
+### method `func (s section) names() []string` `priv` (L604-610)
 - @brief List valid parameter names for a section.
 - @satisfies DES-010
 
-- const `var names []string` `priv` (L582)
-### fn `func unknown(obj object, valid []string) string` `priv` (L591-603)
+- const `var names []string` `priv` (L605)
+### fn `func unknown(obj object, valid []string) string` `priv` (L614-626)
 - @brief List unexpected JSON keys in lexical order.
 - @satisfies REQ-053
 
-- const `var extra []string` `priv` (L592)
-### fn `func validate(root object) error` `priv` (L607-632)
+- const `var extra []string` `priv` (L615)
+### fn `func validate(root object) error` `priv` (L630-655)
 - @brief Reject unknown members and invalid typed values.
 - @satisfies DES-108 REQ-053
 
-### fn `func prune(root object)` `priv` (L636-659)
+### fn `func prune(root object)` `priv` (L659-682)
 - @brief Remove default-valued parameters, normalize integers, and omit empty sections.
 - @satisfies REQ-049 REQ-050 REQ-051 DES-101 DES-108
 
-### method `func (s section) effective(root object) object` `priv` (L663-696)
+### method `func (s section) effective(root object) object` `priv` (L686-719)
 - @brief Resolve stored overrides against schema defaults.
 - @satisfies DES-108 REQ-016 REQ-053
 
-### fn `func resolve(path string) (*section, *parameter, error)` `priv` (L700-726)
+### fn `func resolve(path string) (*section, *parameter, error)` `priv` (L723-749)
 - @brief Resolve a colon-separated section or parameter path.
 - @satisfies REQ-022 DES-058
 
-### fn `func validSurrogates(data []byte) bool` `priv` (L732-752)
+### fn `func validSurrogates(data []byte) bool` `priv` (L755-775)
 - @brief Check paired UTF-16 escapes in syntactically valid JSON.
 - @satisfies REQ-023
 
-### fn `func load(path string, data []byte) (object, error)` `priv` (L756-772)
+### fn `func load(path string, data []byte) (object, error)` `priv` (L779-795)
 - @brief Decode a UTF-8 configuration document with an object root.
 - @satisfies REQ-023
 
-- const `var payload any` `priv` (L760)
-### fn `func checkDisabled(path string) bool` `priv` (L776-787)
+- const `var payload any` `priv` (L783)
+### fn `func checkDisabled(path string) bool` `priv` (L799-810)
 - @brief Read the check switch without initializing storage.
 - @satisfies REQ-043 REQ-044
 
-### fn `func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)` (L797-902)
+### fn `func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)` (L820-928)
 - @brief Load and validate service runtime settings from the canonical JSON file.
 - @details Treats a missing configuration file as an empty object with schema defaults; rejects invalid JSON, unknown keys, or invalid runtime settings.
 - @param path Path to $HOME/.config/systemmonitor/config.json.
 - @param home Resolved user home directory for fallback PID file resolution.
 - @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 - @return Validated service.Config or a descriptive error.
-- @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 DES-145 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123
+- @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 DES-145 DES-166 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-152
 
-### fn `func persist(path string, root object) error` `priv` (L906-936)
+### fn `func persist(path string, root object) error` `priv` (L932-962)
 - @brief Sync a temporary file before replacing the configuration.
 - @satisfies DES-014 REQ-017 REQ-018
 
-### fn `func bootstrap(path string) error` `priv` (L940-948)
+### fn `func bootstrap(path string) error` `priv` (L966-974)
 - @brief Create absent configuration storage as an empty object.
 - @satisfies REQ-052
 
-### fn `func usage(flag string) string` `priv` (L952-966)
+### fn `func usage(flag string) string` `priv` (L978-992)
 - @brief Generate command examples from the configuration schema.
 - @satisfies REQ-023
 
-### fn `func update(root object, s *section, p *parameter, values []string) error` `priv` (L970-997)
+### fn `func update(root object, s *section, p *parameter, values []string) error` `priv` (L996-1023)
 - @brief Apply a set or reset operation and validate the sparse result.
 - @satisfies DES-101 DES-108
 
-- const `var replacement any` `priv` (L979)
-### fn `func configure(path, flag string, args []string, out io.Writer) error` `priv` (L1001-1059)
+- const `var replacement any` `priv` (L1005)
+### fn `func configure(path, flag string, args []string, out io.Writer) error` `priv` (L1027-1085)
 - @brief Validate command arity and execute one configuration handler.
 - @satisfies REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-023
 
-- const `var s *section` `priv` (L1031)
-- const `var p *parameter` `priv` (L1032)
-- const `var fields []string` `priv` (L1047)
+- const `var s *section` `priv` (L1057)
+- const `var p *parameter` `priv` (L1058)
+- const `var fields []string` `priv` (L1073)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
@@ -761,37 +767,37 @@ import (
 |`parameter`|struct|priv|32-38|type parameter struct|
 |`section`|struct|priv|40-43|type section struct|
 |`schema`|const|priv|51||
-|`asInt`|fn|priv|461-476|func asInt(v any) (int, bool)|
-|`isDefault`|method|priv|480-489|func (p parameter) isDefault(value any) bool|
-|`validateValue`|method|priv|493-515|func (p parameter) validateValue(sectionName string, valu...|
-|`parseCLIValue`|method|priv|519-537|func (p parameter) parseCLIValue(raw string) (any, error)|
-|`compact`|fn|priv|541-548|func compact(v any) string|
-|`buf`|const|priv|542||
-|`jsonType`|fn|priv|552-567|func jsonType(v any) string|
-|`sectionNames`|fn|priv|571-577|func sectionNames() []string|
-|`names`|const|priv|572||
-|`names`|method|priv|581-587|func (s section) names() []string|
-|`names`|const|priv|582||
-|`unknown`|fn|priv|591-603|func unknown(obj object, valid []string) string|
-|`extra`|const|priv|592||
-|`validate`|fn|priv|607-632|func validate(root object) error|
-|`prune`|fn|priv|636-659|func prune(root object)|
-|`effective`|method|priv|663-696|func (s section) effective(root object) object|
-|`resolve`|fn|priv|700-726|func resolve(path string) (*section, *parameter, error)|
-|`validSurrogates`|fn|priv|732-752|func validSurrogates(data []byte) bool|
-|`load`|fn|priv|756-772|func load(path string, data []byte) (object, error)|
-|`payload`|const|priv|760||
-|`checkDisabled`|fn|priv|776-787|func checkDisabled(path string) bool|
-|`LoadServiceConfig`|fn|pub|797-902|func LoadServiceConfig(path, home, xdgRuntimeDir string) ...|
-|`persist`|fn|priv|906-936|func persist(path string, root object) error|
-|`bootstrap`|fn|priv|940-948|func bootstrap(path string) error|
-|`usage`|fn|priv|952-966|func usage(flag string) string|
-|`update`|fn|priv|970-997|func update(root object, s *section, p *parameter, values...|
-|`replacement`|const|priv|979||
-|`configure`|fn|priv|1001-1059|func configure(path, flag string, args []string, out io.W...|
-|`s`|const|priv|1031||
-|`p`|const|priv|1032||
-|`fields`|const|priv|1047||
+|`asInt`|fn|priv|484-499|func asInt(v any) (int, bool)|
+|`isDefault`|method|priv|503-512|func (p parameter) isDefault(value any) bool|
+|`validateValue`|method|priv|516-538|func (p parameter) validateValue(sectionName string, valu...|
+|`parseCLIValue`|method|priv|542-560|func (p parameter) parseCLIValue(raw string) (any, error)|
+|`compact`|fn|priv|564-571|func compact(v any) string|
+|`buf`|const|priv|565||
+|`jsonType`|fn|priv|575-590|func jsonType(v any) string|
+|`sectionNames`|fn|priv|594-600|func sectionNames() []string|
+|`names`|const|priv|595||
+|`names`|method|priv|604-610|func (s section) names() []string|
+|`names`|const|priv|605||
+|`unknown`|fn|priv|614-626|func unknown(obj object, valid []string) string|
+|`extra`|const|priv|615||
+|`validate`|fn|priv|630-655|func validate(root object) error|
+|`prune`|fn|priv|659-682|func prune(root object)|
+|`effective`|method|priv|686-719|func (s section) effective(root object) object|
+|`resolve`|fn|priv|723-749|func resolve(path string) (*section, *parameter, error)|
+|`validSurrogates`|fn|priv|755-775|func validSurrogates(data []byte) bool|
+|`load`|fn|priv|779-795|func load(path string, data []byte) (object, error)|
+|`payload`|const|priv|783||
+|`checkDisabled`|fn|priv|799-810|func checkDisabled(path string) bool|
+|`LoadServiceConfig`|fn|pub|820-928|func LoadServiceConfig(path, home, xdgRuntimeDir string) ...|
+|`persist`|fn|priv|932-962|func persist(path string, root object) error|
+|`bootstrap`|fn|priv|966-974|func bootstrap(path string) error|
+|`usage`|fn|priv|978-992|func usage(flag string) string|
+|`update`|fn|priv|996-1023|func update(root object, s *section, p *parameter, values...|
+|`replacement`|const|priv|1005||
+|`configure`|fn|priv|1027-1085|func configure(path, flag string, args []string, out io.W...|
+|`s`|const|priv|1057||
+|`p`|const|priv|1058||
+|`fields`|const|priv|1073||
 
 
 ---
@@ -807,7 +813,7 @@ import (
 ## Definitions
 
 ### mod `package cli` `priv` (L2-38)
-- const `const Version = "0.4.0"` (L23)
+- const `const Version = "0.5.0"` (L23)
   - @brief Identify the installed release.
   - @details Updated together with script headers and README by galias.
   - @satisfies DES-072 REQ-002 REQ-012
@@ -1064,7 +1070,144 @@ import (
 
 ---
 
-# checks_config.go | Go | 680L | 22 symbols | 1 imports | 60 comments
+# certificates.go | Go | 522L | 22 symbols | 1 imports | 76 comments
+> Path: `src/monitoring/certificates.go`
+
+## Imports
+```
+import (
+```
+
+## Definitions
+
+### mod `package monitoring` `priv` (L1-58)
+- type `type CertDialFunc func(ctx context.Context, network, address string) (net.Conn, error)` (L42)
+  - @brief Open a TCP connection to a TLS endpoint bounded by ctx.
+  - @satisfies DES-164 REQ-154
+
+### struct `type CertificateCheck struct` (L48-58)
+- @brief Configure a single TLS or PEM file certificate probe for CertificatesModule.
+- @details Source must be "tls" or "pem_file"; TLS-only and file-only attributes are mutually exclusive.
+- @satisfies PRJ-024 CTN-027 DES-164 DES-166 REQ-153 REQ-154 REQ-155
+
+### struct `type CertificatesModuleOptions struct` (L63-69)
+- @brief Configure initial certificate checks, default warning threshold, optional root CA pool, custom dialer, and clock hook.
+- @satisfies DES-164 REQ-152 REQ-154 REQ-155
+
+### struct `type CertificatesModule struct` (L75-83)
+- @brief Implement the pluggable multi-target certificates monitoring module using Go standard library crypto/tls, crypto/x509, and encoding/pem.
+- @details Implements Module, ScheduledModule, MultiProbeModule, ConfigurableModule, and ConfigAwareModule; extracts leaf X.509 metadata even when expired and classifies valid, expiring, expired, and error states.
+- @satisfies PRJ-024 CTN-027 CTN-019 DES-149 DES-164 DES-165 REQ-152 REQ-154 REQ-155
+
+### fn `func NewCertificatesModule(opts CertificatesModuleOptions) *CertificatesModule` (L91-113)
+- @brief Create a pluggable certificates monitoring module instance.
+- @details Defaults DialContext to net.Dialer.DialContext, Now to time.Now().UTC(), and WarnDays to 7. Complexity: O(N) over initial checks.
+- @param opts CertificatesModuleOptions carrying Checks, WarnDays, optional RootCAs, DialContext, and Now clock.
+- @return Initialized CertificatesModule pointer.
+- @satisfies PRJ-024 DES-164 REQ-152 REQ-154 REQ-155
+
+### method `func (m *CertificatesModule) Name() string` (L120-122)
+- @brief Return the canonical certificates module identifier.
+- @details Complexity: O(1). Side effects: none.
+- @return Canonical module name string.
+- @satisfies DES-164
+
+### method `func (m *CertificatesModule) Enabled(cfg Config) bool` (L130-132)
+- @brief Evaluate module enablement from monitoring configuration.
+- @details Complexity: O(1). Side effects: none.
+- @param cfg Active monitoring Config.
+- @return True when monitoring:certificates-enabled is yes.
+- @satisfies DES-164 REQ-152
+
+### method `func (m *CertificatesModule) Interval(cfg Config) time.Duration` (L140-145)
+- @brief Implement ScheduledModule to supply the certificates polling interval.
+- @details Falls back to 300s when cfg.CertificatesInterval is non-positive. Complexity: O(1).
+- @param cfg Active monitoring Config.
+- @return Positive polling interval duration.
+- @satisfies DES-138 DES-164 REQ-152
+
+### method `func (m *CertificatesModule) UpdateChecks(spec ChecksSpec)` (L152-157)
+- @brief Update configured certificate targets under mutex.
+- @details Complexity: O(N). Side effects: replaces check slice.
+- @param spec Validated ChecksSpec containing updated Certificates targets.
+- @satisfies DES-164 DES-166 REQ-140
+
+### method `func (m *CertificatesModule) UpdateConfig(cfg Config)` (L164-172)
+- @brief Propagate monitoring:certificates-warn-days on Runner initialization and live SIGHUP reloads.
+- @details Ignores non-positive WarnDays values and preserves the 7-day default. Complexity: O(1).
+- @param cfg Active monitoring Config.
+- @satisfies DES-164 DES-166 REQ-152
+
+### method `func (m *CertificatesModule) Probe(ctx context.Context) Sample` (L179-182)
+- @brief Execute all configured certificate probes and return an aggregate summary Sample.
+- @param ctx Bounded probe context.
+- @return Synthesized aggregate Sample.
+- @satisfies DES-149 DES-164 REQ-135 REQ-154 REQ-155
+
+### method `func (m *CertificatesModule) ProbeAll(ctx context.Context) []Sample` (L190-207)
+- @brief Execute all configured X.509 certificate probes sequentially under bounded timeouts.
+- @details Never imports net/http or src/alerting and never reads or exposes private keys. Emits key "certificates:<name>", CertificateInfo, and days_remaining/not_after_unix/warn_days/expiring/expired metrics.
+- @param ctx Bounded probe context.
+- @return Slice of per-certificate Sample results in configuration order.
+- @satisfies PRJ-024 CTN-027 CTN-019 DES-149 DES-164 DES-165 REQ-135 REQ-154 REQ-155
+
+### method `func (m *CertificatesModule) probeOne(ctx context.Context, chk CertificateCheck, defaultWarnDays int) Sample` `priv` (L211-225)
+- @brief Dispatch one certificate check to the TLS or PEM file probe path.
+- @satisfies DES-164 REQ-154 REQ-155
+
+### method `func (m *CertificatesModule) probeTLS(ctx context.Context, chk CertificateCheck, warnDays int) Sample` `priv` (L229-305)
+- @brief Probe a remote TLS endpoint, extracting the leaf X.509 certificate even when expired before verifying the chain.
+- @satisfies CTN-027 DES-164 DES-165 REQ-154
+
+### method `func (m *CertificatesModule) probePEMFile(ctx context.Context, chk CertificateCheck, warnDays int) Sample` `priv` (L309-379)
+- @brief Probe a local PEM file with a 256 KiB read cap, parsing only the first CERTIFICATE block without inspecting private keys.
+- @satisfies CTN-027 DES-164 DES-165 REQ-155
+
+- const `var certDER []byte` `priv` (L352)
+- const `var block *pem.Block` `priv` (L355)
+### fn `func classifyCertificate(chk CertificateCheck, source string, target string, leaf *x509.Certificate, now time.Time, elapsed int64, warnDays int,) Sample` `priv` (L383-453)
+- @brief Classify a parsed X.509 certificate into valid, expiring, or expired and build its Sample and metrics.
+- @satisfies DES-165 REQ-154 REQ-155
+
+### fn `func certErrorSample(chk CertificateCheck, source string, target string, warnDays int, leaf *x509.Certificate, now time.Time, elapsed int64, errMsg string,) Sample` `priv` (L457-500)
+- @brief Construct an error Sample with public CertificateInfo metadata when a probe or validation fails.
+- @satisfies CTN-027 DES-165 REQ-154 REQ-155
+
+- const `var info CertificateInfo` `priv` (L473)
+### fn `func buildCertInfo(name, source, target string, leaf *x509.Certificate, now time.Time, warnDays int) CertificateInfo` `priv` (L504-522)
+- @brief Extract public X.509 metadata fields into CertificateInfo without private-key material.
+- @satisfies CTN-027 DES-165 REQ-154 REQ-155
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`monitoring`|mod|priv|1-58||
+|`monitoring.CertDialFunc`|type|pub|42||
+|`CertificateCheck`|struct|pub|48-58|type CertificateCheck struct|
+|`CertificatesModuleOptions`|struct|pub|63-69|type CertificatesModuleOptions struct|
+|`CertificatesModule`|struct|pub|75-83|type CertificatesModule struct|
+|`NewCertificatesModule`|fn|pub|91-113|func NewCertificatesModule(opts CertificatesModuleOptions...|
+|`Name`|method|pub|120-122|func (m *CertificatesModule) Name() string|
+|`Enabled`|method|pub|130-132|func (m *CertificatesModule) Enabled(cfg Config) bool|
+|`Interval`|method|pub|140-145|func (m *CertificatesModule) Interval(cfg Config) time.Du...|
+|`UpdateChecks`|method|pub|152-157|func (m *CertificatesModule) UpdateChecks(spec ChecksSpec)|
+|`UpdateConfig`|method|pub|164-172|func (m *CertificatesModule) UpdateConfig(cfg Config)|
+|`Probe`|method|pub|179-182|func (m *CertificatesModule) Probe(ctx context.Context) S...|
+|`ProbeAll`|method|pub|190-207|func (m *CertificatesModule) ProbeAll(ctx context.Context...|
+|`probeOne`|method|priv|211-225|func (m *CertificatesModule) probeOne(ctx context.Context...|
+|`probeTLS`|method|priv|229-305|func (m *CertificatesModule) probeTLS(ctx context.Context...|
+|`probePEMFile`|method|priv|309-379|func (m *CertificatesModule) probePEMFile(ctx context.Con...|
+|`certDER`|const|priv|352||
+|`block`|const|priv|355||
+|`classifyCertificate`|fn|priv|383-453|func classifyCertificate(chk CertificateCheck, source str...|
+|`certErrorSample`|fn|priv|457-500|func certErrorSample(chk CertificateCheck, source string,...|
+|`info`|const|priv|473||
+|`buildCertInfo`|fn|priv|504-522|func buildCertInfo(name, source, target string, leaf *x50...|
+
+
+---
+
+# checks_config.go | Go | 749L | 23 symbols | 1 imports | 62 comments
 > Path: `src/monitoring/checks_config.go`
 
 ## Imports
@@ -1091,80 +1234,84 @@ import (
 - @details Mode must be "system" (default), "udp", or "tcp"; Server is required for "udp" and "tcp".
 - @satisfies PRJ-021 CTN-024 DES-150 DES-153 REQ-134 REQ-139
 
-### struct `type ChecksSpec struct` (L73-83)
+### struct `type ChecksSpec struct` (L73-84)
 - @brief Aggregate declarative monitoring check specifications loaded from checks.json.
 - @details All sections are optional; an empty ChecksSpec leaves target-driven modules idle with zero errors.
 - @satisfies PRJ-021 CTN-024 DES-150 REQ-134 REQ-140
 
-### method `func (s ChecksSpec) Clone() ChecksSpec` (L90-161)
+### method `func (s ChecksSpec) Clone() ChecksSpec` (L91-166)
 - @brief Deep-copy all check slices inside ChecksSpec.
 - @details Complexity: O(N) over configured checks. Side effects: none.
 - @return Isolated ChecksSpec copy.
 - @satisfies DES-150 REQ-140
 
-### fn `func LoadChecksFile(path string) (ChecksSpec, error)` (L169-195)
+### fn `func LoadChecksFile(path string) (ChecksSpec, error)` (L174-200)
 - @brief Load and validate ChecksSpec from path, treating an absent file as an empty specification.
 - @details Enforces a 1 MiB size cap, rejects unknown JSON fields and trailing tokens, and normalizes defaults. Complexity: O(N) over file size.
 - @param path Filesystem path to checks.json (empty returns empty spec).
 - @return Validated ChecksSpec and any I/O, JSON syntax, or validation error.
 - @satisfies PRJ-021 CTN-024 DES-150 REQ-134 REQ-140
 
-### fn `func ParseChecksJSON(data []byte) (ChecksSpec, error)` (L203-226)
+### fn `func ParseChecksJSON(data []byte) (ChecksSpec, error)` (L208-231)
 - @brief Parse raw JSON bytes into a normalized, validated ChecksSpec.
 - @details Rejects unknown fields, non-object roots, trailing JSON tokens, and invalid target attributes. Complexity: O(N).
 - @param data Raw UTF-8 JSON bytes.
 - @return Validated ChecksSpec or descriptive error.
 - @satisfies DES-150 REQ-134
 
-- const `var spec ChecksSpec` `priv` (L212)
-- const `var extra any` `priv` (L218)
-### method `func (s *ChecksSpec) ValidateAndNormalize() error` (L233-262)
+- const `var spec ChecksSpec` `priv` (L217)
+- const `var extra any` `priv` (L223)
+### method `func (s *ChecksSpec) ValidateAndNormalize() error` (L238-270)
 - @brief Validate check targets fail-closed and fill canonical default fields.
 - @details Verifies unique check identifiers per module, safe systemd unit names, HTTP/HTTPS URL schemes, ports, IP addresses, and timeout bounds.
 - @return Nil if valid, or a descriptive validation error.
 - @satisfies DES-150 REQ-134 REQ-136 REQ-137 REQ-138 REQ-139
 
-### method `func (s *ChecksSpec) validateSystemdUnits() error` `priv` (L266-292)
+### method `func (s *ChecksSpec) validateSystemdUnits() error` `priv` (L274-300)
 - @brief Validate and normalize systemd_units check entries.
 - @satisfies DES-150 REQ-136
 
-### method `func (s *ChecksSpec) validateHTTPTLS() error` `priv` (L296-366)
+### method `func (s *ChecksSpec) validateHTTPTLS() error` `priv` (L304-374)
 - @brief Validate and normalize http_tls check entries.
 - @satisfies DES-150 REQ-137 REQ-138
 
-### method `func (s *ChecksSpec) validateDNS() error` `priv` (L370-420)
+### method `func (s *ChecksSpec) validateDNS() error` `priv` (L378-428)
 - @brief Validate and normalize dns check entries.
 - @satisfies DES-150 REQ-139
 
-### method `func (s *ChecksSpec) validateSockets() error` `priv` (L424-460)
+### method `func (s *ChecksSpec) validateSockets() error` `priv` (L432-468)
 - @brief Validate and normalize sockets check entries.
 - @satisfies DES-150 DES-156 REQ-143 REQ-144
 
-### method `func (s *ChecksSpec) validateNetwork() error` `priv` (L464-508)
+### method `func (s *ChecksSpec) validateNetwork() error` `priv` (L472-516)
 - @brief Validate and normalize network check entries.
 - @satisfies DES-150 DES-157 REQ-143 REQ-145
 
-### method `func (s *ChecksSpec) validateSysctl() error` `priv` (L512-554)
+### method `func (s *ChecksSpec) validateSysctl() error` `priv` (L520-562)
 - @brief Validate and normalize sysctl check entries, forbidding path traversal.
 - @satisfies DES-150 DES-158 REQ-143 REQ-146
 
-### method `func (s *ChecksSpec) validateDisk() error` `priv` (L558-584)
+### method `func (s *ChecksSpec) validateDisk() error` `priv` (L566-592)
 - @brief Validate and normalize disk check entries.
 - @satisfies DES-150 DES-159 REQ-143 REQ-147
 
-### method `func (s *ChecksSpec) validateNTP() error` `priv` (L588-599)
+### method `func (s *ChecksSpec) validateNTP() error` `priv` (L596-607)
 - @brief Validate and normalize optional ntp check configuration.
 - @satisfies DES-150 DES-161 REQ-149 REQ-150
 
-### method `func (s *ChecksSpec) validateFiles() error` `priv` (L603-645)
+### method `func (s *ChecksSpec) validateFiles() error` `priv` (L611-653)
 - @brief Validate and normalize files check entries.
 - @satisfies DES-150 DES-162 REQ-149 REQ-151
 
-### fn `func validatePortString(portStr string) error` `priv` (L649-655)
+### method `func (s *ChecksSpec) validateCertificates() error` `priv` (L657-714)
+- @brief Validate and normalize certificates check entries fail-closed.
+- @satisfies DES-150 DES-166 REQ-153
+
+### fn `func validatePortString(portStr string) error` `priv` (L718-724)
 - @brief Validate a decimal TCP/UDP port token in 1..65535.
 - @satisfies DES-150
 
-### fn `func normalizeHostPort(raw, defaultPort string) (string, error)` `priv` (L659-680)
+### fn `func normalizeHostPort(raw, defaultPort string) (string, error)` `priv` (L728-749)
 - @brief Normalize a host or host:port server specification using defaultPort when omitted.
 - @satisfies DES-150 REQ-139
 
@@ -1175,24 +1322,25 @@ import (
 |`SystemdUnitCheck`|struct|pub|31-36|type SystemdUnitCheck struct|
 |`HTTPTLSCheck`|struct|pub|42-53|type HTTPTLSCheck struct|
 |`DNSCheck`|struct|pub|59-67|type DNSCheck struct|
-|`ChecksSpec`|struct|pub|73-83|type ChecksSpec struct|
-|`Clone`|method|pub|90-161|func (s ChecksSpec) Clone() ChecksSpec|
-|`LoadChecksFile`|fn|pub|169-195|func LoadChecksFile(path string) (ChecksSpec, error)|
-|`ParseChecksJSON`|fn|pub|203-226|func ParseChecksJSON(data []byte) (ChecksSpec, error)|
-|`spec`|const|priv|212||
-|`extra`|const|priv|218||
-|`ValidateAndNormalize`|method|pub|233-262|func (s *ChecksSpec) ValidateAndNormalize() error|
-|`validateSystemdUnits`|method|priv|266-292|func (s *ChecksSpec) validateSystemdUnits() error|
-|`validateHTTPTLS`|method|priv|296-366|func (s *ChecksSpec) validateHTTPTLS() error|
-|`validateDNS`|method|priv|370-420|func (s *ChecksSpec) validateDNS() error|
-|`validateSockets`|method|priv|424-460|func (s *ChecksSpec) validateSockets() error|
-|`validateNetwork`|method|priv|464-508|func (s *ChecksSpec) validateNetwork() error|
-|`validateSysctl`|method|priv|512-554|func (s *ChecksSpec) validateSysctl() error|
-|`validateDisk`|method|priv|558-584|func (s *ChecksSpec) validateDisk() error|
-|`validateNTP`|method|priv|588-599|func (s *ChecksSpec) validateNTP() error|
-|`validateFiles`|method|priv|603-645|func (s *ChecksSpec) validateFiles() error|
-|`validatePortString`|fn|priv|649-655|func validatePortString(portStr string) error|
-|`normalizeHostPort`|fn|priv|659-680|func normalizeHostPort(raw, defaultPort string) (string, ...|
+|`ChecksSpec`|struct|pub|73-84|type ChecksSpec struct|
+|`Clone`|method|pub|91-166|func (s ChecksSpec) Clone() ChecksSpec|
+|`LoadChecksFile`|fn|pub|174-200|func LoadChecksFile(path string) (ChecksSpec, error)|
+|`ParseChecksJSON`|fn|pub|208-231|func ParseChecksJSON(data []byte) (ChecksSpec, error)|
+|`spec`|const|priv|217||
+|`extra`|const|priv|223||
+|`ValidateAndNormalize`|method|pub|238-270|func (s *ChecksSpec) ValidateAndNormalize() error|
+|`validateSystemdUnits`|method|priv|274-300|func (s *ChecksSpec) validateSystemdUnits() error|
+|`validateHTTPTLS`|method|priv|304-374|func (s *ChecksSpec) validateHTTPTLS() error|
+|`validateDNS`|method|priv|378-428|func (s *ChecksSpec) validateDNS() error|
+|`validateSockets`|method|priv|432-468|func (s *ChecksSpec) validateSockets() error|
+|`validateNetwork`|method|priv|472-516|func (s *ChecksSpec) validateNetwork() error|
+|`validateSysctl`|method|priv|520-562|func (s *ChecksSpec) validateSysctl() error|
+|`validateDisk`|method|priv|566-592|func (s *ChecksSpec) validateDisk() error|
+|`validateNTP`|method|priv|596-607|func (s *ChecksSpec) validateNTP() error|
+|`validateFiles`|method|priv|611-653|func (s *ChecksSpec) validateFiles() error|
+|`validateCertificates`|method|priv|657-714|func (s *ChecksSpec) validateCertificates() error|
+|`validatePortString`|fn|priv|718-724|func validatePortString(portStr string) error|
+|`normalizeHostPort`|fn|priv|728-749|func normalizeHostPort(raw, defaultPort string) (string, ...|
 
 
 ---
@@ -1657,7 +1805,7 @@ import (
 
 ---
 
-# monitoring.go | Go | 950L | 42 symbols | 1 imports | 136 comments
+# monitoring.go | Go | 998L | 44 symbols | 1 imports | 143 comments
 > Path: `src/monitoring/monitoring.go`
 
 ## Imports
@@ -1674,100 +1822,109 @@ import (
 - @details Implementations must be safe for concurrent invocation.
 - @satisfies DES-120 CTN-019
 
-### struct `type Config struct` (L48-74)
-- @brief Carry validated monitoring polling intervals, per-module enable flags, and declarative checks specification.
+### struct `type Config struct` (L48-77)
+- @brief Carry validated monitoring polling intervals, per-module enable flags, certificate warning threshold, and declarative checks specification.
 - @details Updated live on SIGHUP reloads via Runner.UpdateConfig.
-- @satisfies PRJ-014 PRJ-017 PRJ-021 DES-120 DES-138 DES-149 DES-150 REQ-074 REQ-087 REQ-107 REQ-111 REQ-133 REQ-134 REQ-140
+- @satisfies PRJ-014 PRJ-017 PRJ-021 PRJ-024 DES-120 DES-138 DES-149 DES-150 DES-164 DES-166 REQ-074 REQ-087 REQ-107 REQ-111 REQ-133 REQ-134 REQ-140 REQ-152
 
-### fn `func DefaultConfig() Config` (L81-107)
+### fn `func DefaultConfig() Config` (L84-113)
 - @brief Construct default monitoring runtime settings.
-- @details Defaults to 15s polling interval, all pluggable monitoring modules enabled, canonical per-module cadences, and 5s bounded probe timeout.
+- @details Defaults to 15s polling interval, all pluggable monitoring modules enabled, canonical per-module cadences, 7-day certificate warning threshold, and 5s bounded probe timeout.
 - @return Default Config value.
-- @satisfies REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 DES-121 DES-138 DES-149
+- @satisfies REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 REQ-152 DES-121 DES-138 DES-149 DES-166
 
-### method `func (c Config) normalized() Config` `priv` (L111-153)
-- @brief Normalize unset timing durations to safe bounded defaults.
-- @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-107 REQ-133 REQ-142 REQ-148
+### method `func (c Config) normalized() Config` `priv` (L117-165)
+- @brief Normalize unset timing durations and thresholds to safe bounded defaults.
+- @satisfies DES-121 DES-138 DES-149 DES-166 REQ-074 REQ-107 REQ-133 REQ-142 REQ-148 REQ-152
 
-### struct `type Sample struct` (L159-171)
+### struct `type CertificateInfo struct` (L171-183)
+- @brief Represent public X.509 metadata emitted by the certificates monitoring module without private-key exposure.
+- @details Cloned by value in cloneSample and serialized additively in REST snapshots.
+- @satisfies PRJ-024 CTN-027 DES-165 REQ-154 REQ-155 REQ-157
+
+### struct `type Sample struct` (L189-202)
 - @brief Capture a single point-in-time probe result for observability, telemetry, and alerting handoff.
 - @details Produced inside THR:main#monitoring and forwarded over a bounded channel to THR:main#alerting unless SkipAlerting is true.
-- @satisfies PRJ-014 PRJ-017 DES-120 DES-121 DES-125 DES-139 REQ-078 REQ-079 REQ-080 REQ-110
+- @satisfies PRJ-014 PRJ-017 PRJ-024 DES-120 DES-121 DES-125 DES-139 DES-165 REQ-078 REQ-079 REQ-080 REQ-110 REQ-154 REQ-155
 
-### fn `func cloneSample(s Sample) Sample` `priv` (L175-189)
-- @brief Create an isolated copy of Sample slice- and map-backed fields.
-- @satisfies DES-121 REQ-110
+### fn `func cloneSample(s Sample) Sample` `priv` (L206-224)
+- @brief Create an isolated copy of Sample slice-, map-, and pointer-backed fields.
+- @satisfies DES-121 DES-165 REQ-110
 
-### struct `type ModuleStatus struct` (L195-204)
+### struct `type ModuleStatus struct` (L230-239)
 - @brief Represent per-module monitoring status and optional multi-target sub-checks in REST and Web UI snapshots.
 - @details Stored under mutex inside Runner and cloned when Snapshot is queried.
 - @satisfies DES-121 DES-138 DES-149 REQ-088 REQ-110 REQ-135 REQ-141
 
-### struct `type Snapshot struct` (L210-217)
+### struct `type Snapshot struct` (L245-252)
 - @brief Represent point-in-time monitoring status exposed via REST API and Web UI.
 - @details Contains zero credentials and deep-copied module records.
 - @satisfies DES-121 DES-126 DES-138 REQ-088 REQ-110
 
-### iface `type Module interface` (L223-227)
+### iface `type Module interface` (L258-262)
 - @brief Abstract a single modular monitoring check executed by Runner.
 - @details Implementations must honor context cancellation and must not import or invoke alerting directly.
 - @satisfies PRJ-014 CTN-019 DES-120
 
-### iface `type ScheduledModule interface` (L233-235)
+### iface `type ScheduledModule interface` (L268-270)
 - @brief Supply a per-module sampling interval to Runner.
 - @details Modules not implementing ScheduledModule inherit Config.PollInterval.
 - @satisfies DES-138 REQ-107
 
-### iface `type MultiProbeModule interface` (L241-243)
+### iface `type MultiProbeModule interface` (L276-278)
 - @brief Execute multiple target probes in one cycle and return one Sample per target for independent alerting.
 - @details Runner synthesizes an aggregate ModuleStatus.LastSample while storing per-target results in ModuleStatus.Checks.
 - @satisfies PRJ-021 DES-149 REQ-135
 
-### iface `type ConfigurableModule interface` (L248-250)
+### iface `type ConfigurableModule interface` (L283-285)
 - @brief Receive updated ChecksSpec definitions live when Runner.UpdateConfig runs.
 - @satisfies DES-150 REQ-140
 
-### struct `type Registry struct` (L256-260)
+### iface `type ConfigAwareModule interface` (L290-292)
+- @brief Receive updated monitoring.Config values on Runner initialization and live SIGHUP reload.
+- @satisfies DES-164 DES-166 REQ-152
+
+### struct `type Registry struct` (L298-302)
 - @brief Store and enumerate registered monitoring modules deterministically.
 - @details Thread-safe for concurrent registration and enumeration.
 - @satisfies PRJ-014 DES-120
 
-### fn `func NewRegistry() *Registry` (L267-271)
+### fn `func NewRegistry() *Registry` (L309-313)
 - @brief Construct a new Registry instance.
 - @details Complexity: O(1). Side effects: none.
 - @return Initialized Registry pointer.
 - @satisfies DES-120
 
-### method `func (r *Registry) Register(m Module)` (L278-289)
+### method `func (r *Registry) Register(m Module)` (L320-331)
 - @brief Register a pluggable monitoring module by its canonical name.
 - @details Ignores nil modules or modules with empty names. Complexity: O(1).
 - @param m Module implementation to register.
 - @satisfies DES-120
 
-### method `func (r *Registry) Modules() []Module` (L296-304)
+### method `func (r *Registry) Modules() []Module` (L338-346)
 - @brief Return a snapshot slice of registered monitoring modules.
 - @details Complexity: O(N) where N is the number of registered modules.
 - @return Ordered slice of Module instances.
 - @satisfies DES-120
 
-### struct `type RunnerOptions struct` (L310-317)
+### struct `type RunnerOptions struct` (L352-359)
 - @brief Configure monitoring runner registry, initial settings, output channel, history store, and optional test hooks.
 - @details Optional Now callback and Logger enable deterministic testing without global state.
 - @satisfies DES-120 DES-121 DES-125 DES-137 REQ-110
 
-### struct `type Runner struct` (L323-336)
+### struct `type Runner struct` (L365-378)
 - @brief Orchestrate periodic monitoring probes inside THR:main#monitoring.
 - @details Maintains mutex-protected snapshots, schedules modules independently via one timer without extra threads, supports live SIGHUP config updates, and emits non-telemetry samples non-blockingly over a bounded channel.
 - @satisfies PRJ-014 PRJ-017 CTN-018 CTN-019 DES-120 DES-121 DES-125 DES-138 REQ-074 REQ-087 REQ-107 REQ-110 REQ-111
 
-### fn `func NewRunner(opts RunnerOptions) *Runner` (L344-375)
+### fn `func NewRunner(opts RunnerOptions) *Runner` (L386-420)
 - @brief Construct a new monitoring Runner.
 - @details Initializes status entries for all currently registered modules.
 - @param opts RunnerOptions specifying registry, config, channel, history store, and optional clock/logger.
 - @return Initialized Runner pointer.
 - @satisfies DES-120 DES-121 DES-138
 
-### method `func (r *Runner) History(series string, from, to time.Time) []MetricPoint` (L385-394)
+### method `func (r *Runner) History(series string, from, to time.Time) []MetricPoint` (L430-439)
 - @brief Provide thread-safe historical range-query access through the monitoring runner.
 - @details Returns an empty non-nil slice when no HistoryStore is configured. Complexity: O(log N + K) delegated to HistoryStore.Query.
 - @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent, swap.used_percent).
@@ -1776,81 +1933,81 @@ import (
 - @return Cloned slice of matching MetricPoint entries.
 - @satisfies PRJ-017 DES-137 REQ-110
 
-### method `func (r *Runner) SetLogger(logger LogSink)` (L401-405)
+### method `func (r *Runner) SetLogger(logger LogSink)` (L446-450)
 - @brief Replace the monitoring runner log sink under mutex.
 - @details Complexity: O(1). Side effects: updates logger reference.
 - @param logger New LogSink implementation (may be nil).
 - @satisfies DES-120 REQ-087
 
-### method `func (r *Runner) UpdateConfig(cfg Config)` (L412-437)
+### method `func (r *Runner) UpdateConfig(cfg Config)` (L457-485)
 - @brief Update polling intervals, module enablement, and declarative checks live without restarting the process.
 - @details Thread-safe; propagates ChecksSpec to ConfigurableModule instances and wakes Run to reschedule per-module timers immediately.
 - @param cfg Updated monitoring Config.
 - @satisfies DES-121 DES-138 DES-149 REQ-074 REQ-087 REQ-107 REQ-111 REQ-140
 
-### method `func (r *Runner) Run(ctx context.Context)` (L444-548)
+### method `func (r *Runner) Run(ctx context.Context)` (L492-596)
 - @brief Run the supervised per-module monitoring polling loop inside THR:main#monitoring until context cancellation.
 - @details Uses a single monotonic time.Timer across all enabled modules so independent ScheduledModule intervals tick accurately without spawning extra worker threads, and reschedules live on reloadCh notifications.
 - @param ctx Cancellation context owned by the supervisor.
 - @satisfies PRJ-014 PRJ-017 DES-121 DES-125 DES-138 REQ-074 REQ-087 REQ-107 REQ-111
 
-- const `var timerCh <-chan time.Time` `priv` (L481)
-### method `func (r *Runner) RunOnce(ctx context.Context)` (L555-570)
+- const `var timerCh <-chan time.Time` `priv` (L529)
+### method `func (r *Runner) RunOnce(ctx context.Context)` (L603-618)
 - @brief Probe every enabled module once with bounded timeout, panic isolation, and non-blocking delivery.
 - @details Updates mutex-protected snapshots even when alerting channel is full or nil, and suppresses alerting handoff for telemetry-only samples.
 - @param ctx Parent context bounded further by each module's probe timeout.
 - @satisfies DES-120 DES-121 DES-125 DES-139 REQ-078 REQ-079 REQ-080 REQ-110
 
-### method `func (r *Runner) runModule(ctx context.Context, mod Module, cfg Config, logger LogSink)` `priv` (L574-614)
+### method `func (r *Runner) runModule(ctx context.Context, mod Module, cfg Config, logger LogSink)` `priv` (L622-662)
 - @brief Execute one module probe, update its mutex-protected status snapshot, and publish alertable samples non-blockingly.
 - @satisfies DES-120 DES-121 DES-125 DES-138 DES-139 DES-149 REQ-110 REQ-135
 
-### method `func (r *Runner) runMultiModule(ctx context.Context, mod Module, multi MultiProbeModule, cfg Config, intervalSec int, logger LogSink)` `priv` (L618-665)
+### method `func (r *Runner) runMultiModule(ctx context.Context, mod Module, multi MultiProbeModule, cfg Config, intervalSec int, logger LogSink)` `priv` (L666-713)
 - @brief Execute one MultiProbeModule under bounded timeout/panic isolation, store per-check samples, and forward each alertable sample independently.
 - @satisfies DES-149 REQ-135
 
-### method `func (r *Runner) publishSample(sampleCopy Sample, logger LogSink)` `priv` (L669-683)
+### method `func (r *Runner) publishSample(sampleCopy Sample, logger LogSink)` `priv` (L717-731)
 - @brief Forward one non-SkipAlerting sample onto the bounded alerting channel without blocking.
 - @satisfies DES-121 DES-125 DES-149 REQ-135
 
-### method `func (r *Runner) probeMultiIsolated(ctx context.Context, modName string, multi MultiProbeModule, timeout time.Duration) (samples []Sample, panicked bool)` `priv` (L687-731)
+### method `func (r *Runner) probeMultiIsolated(ctx context.Context, modName string, multi MultiProbeModule, timeout time.Duration) (samples []Sample, panicked bool)` `priv` (L735-779)
 - @brief Execute MultiProbeModule.ProbeAll with bounded timeout, panic recovery, and sample normalization.
 - @satisfies DES-149 REQ-135
 
-### fn `func aggregateSamples(modName string, samples []Sample, now time.Time) Sample` `priv` (L735-787)
+### fn `func aggregateSamples(modName string, samples []Sample, now time.Time) Sample` `priv` (L783-835)
 - @brief Synthesize a module-level aggregate Sample from per-target check samples.
 - @satisfies DES-149 REQ-135
 
-- const `var failedKeys []string` `priv` (L748)
-- const `var firstErr string` `priv` (L749)
-- const `var totalMs int64` `priv` (L750)
-### method `func (r *Runner) probeModuleIsolated(ctx context.Context, mod Module, timeout time.Duration) (sample Sample)` `priv` (L791-833)
+- const `var failedKeys []string` `priv` (L796)
+- const `var firstErr string` `priv` (L797)
+- const `var totalMs int64` `priv` (L798)
+### method `func (r *Runner) probeModuleIsolated(ctx context.Context, mod Module, timeout time.Duration) (sample Sample)` `priv` (L839-881)
 - @brief Execute one module Probe with bounded timeout and panic recovery.
 - @satisfies DES-121 REQ-079
 
-### method `func (r *Runner) Snapshot() Snapshot` (L840-900)
+### method `func (r *Runner) Snapshot() Snapshot` (L888-948)
 - @brief Return point-in-time monitoring status for REST API and Web UI consumers.
 - @details Complexity: O(M) over M registered modules. Side effects: none.
 - @return Copy of Snapshot with cloned module status entries.
 - @satisfies DES-121 DES-126 DES-138 REQ-088 REQ-110
 
-- const `var updated string` `priv` (L887)
-### fn `func moduleInterval(mod Module, cfg Config) time.Duration` `priv` (L904-911)
+- const `var updated string` `priv` (L935)
+### fn `func moduleInterval(mod Module, cfg Config) time.Duration` `priv` (L952-959)
 - @brief Resolve the active polling interval for mod using ScheduledModule when implemented.
 - @satisfies DES-138 REQ-107
 
-### fn `func probeTimeoutForModule(mod Module, cfg Config) time.Duration` `priv` (L915-922)
+### fn `func probeTimeoutForModule(mod Module, cfg Config) time.Duration` `priv` (L963-970)
 - @brief Compute the bounded per-probe timeout for one module without exceeding its schedule interval.
 - @satisfies DES-121 DES-138
 
-### fn `func durationToSeconds(d time.Duration) int` `priv` (L926-932)
+### fn `func durationToSeconds(d time.Duration) int` `priv` (L974-980)
 - @brief Convert a positive duration to whole seconds with a minimum of 1 for sub-second test intervals.
 - @satisfies DES-138 REQ-110
 
-### method `func (r *Runner) ensureStatusLocked(name string) *ModuleStatus` `priv` (L935-942)
+### method `func (r *Runner) ensureStatusLocked(name string) *ModuleStatus` `priv` (L983-990)
 - @brief Ensure a ModuleStatus entry exists in statuses map while holding write lock.
 
-### fn `func maxInt64(a, b int64) int64` `priv` (L945-950)
+### fn `func maxInt64(a, b int64) int64` `priv` (L993-998)
 - @brief Clamp int64 values to a non-negative lower bound.
 
 ## Symbol Index
@@ -1858,46 +2015,48 @@ import (
 |---|---|---|---|---|
 |`monitoring`|mod|priv|2-42||
 |`LogSink`|iface|pub|38-42|type LogSink interface|
-|`Config`|struct|pub|48-74|type Config struct|
-|`DefaultConfig`|fn|pub|81-107|func DefaultConfig() Config|
-|`normalized`|method|priv|111-153|func (c Config) normalized() Config|
-|`Sample`|struct|pub|159-171|type Sample struct|
-|`cloneSample`|fn|priv|175-189|func cloneSample(s Sample) Sample|
-|`ModuleStatus`|struct|pub|195-204|type ModuleStatus struct|
-|`Snapshot`|struct|pub|210-217|type Snapshot struct|
-|`Module`|iface|pub|223-227|type Module interface|
-|`ScheduledModule`|iface|pub|233-235|type ScheduledModule interface|
-|`MultiProbeModule`|iface|pub|241-243|type MultiProbeModule interface|
-|`ConfigurableModule`|iface|pub|248-250|type ConfigurableModule interface|
-|`Registry`|struct|pub|256-260|type Registry struct|
-|`NewRegistry`|fn|pub|267-271|func NewRegistry() *Registry|
-|`Register`|method|pub|278-289|func (r *Registry) Register(m Module)|
-|`Modules`|method|pub|296-304|func (r *Registry) Modules() []Module|
-|`RunnerOptions`|struct|pub|310-317|type RunnerOptions struct|
-|`Runner`|struct|pub|323-336|type Runner struct|
-|`NewRunner`|fn|pub|344-375|func NewRunner(opts RunnerOptions) *Runner|
-|`History`|method|pub|385-394|func (r *Runner) History(series string, from, to time.Tim...|
-|`SetLogger`|method|pub|401-405|func (r *Runner) SetLogger(logger LogSink)|
-|`UpdateConfig`|method|pub|412-437|func (r *Runner) UpdateConfig(cfg Config)|
-|`Run`|method|pub|444-548|func (r *Runner) Run(ctx context.Context)|
-|`timerCh`|const|priv|481||
-|`RunOnce`|method|pub|555-570|func (r *Runner) RunOnce(ctx context.Context)|
-|`runModule`|method|priv|574-614|func (r *Runner) runModule(ctx context.Context, mod Modul...|
-|`runMultiModule`|method|priv|618-665|func (r *Runner) runMultiModule(ctx context.Context, mod ...|
-|`publishSample`|method|priv|669-683|func (r *Runner) publishSample(sampleCopy Sample, logger ...|
-|`probeMultiIsolated`|method|priv|687-731|func (r *Runner) probeMultiIsolated(ctx context.Context, ...|
-|`aggregateSamples`|fn|priv|735-787|func aggregateSamples(modName string, samples []Sample, n...|
-|`failedKeys`|const|priv|748||
-|`firstErr`|const|priv|749||
-|`totalMs`|const|priv|750||
-|`probeModuleIsolated`|method|priv|791-833|func (r *Runner) probeModuleIsolated(ctx context.Context,...|
-|`Snapshot`|method|pub|840-900|func (r *Runner) Snapshot() Snapshot|
-|`updated`|const|priv|887||
-|`moduleInterval`|fn|priv|904-911|func moduleInterval(mod Module, cfg Config) time.Duration|
-|`probeTimeoutForModule`|fn|priv|915-922|func probeTimeoutForModule(mod Module, cfg Config) time.D...|
-|`durationToSeconds`|fn|priv|926-932|func durationToSeconds(d time.Duration) int|
-|`ensureStatusLocked`|method|priv|935-942|func (r *Runner) ensureStatusLocked(name string) *ModuleS...|
-|`maxInt64`|fn|priv|945-950|func maxInt64(a, b int64) int64|
+|`Config`|struct|pub|48-77|type Config struct|
+|`DefaultConfig`|fn|pub|84-113|func DefaultConfig() Config|
+|`normalized`|method|priv|117-165|func (c Config) normalized() Config|
+|`CertificateInfo`|struct|pub|171-183|type CertificateInfo struct|
+|`Sample`|struct|pub|189-202|type Sample struct|
+|`cloneSample`|fn|priv|206-224|func cloneSample(s Sample) Sample|
+|`ModuleStatus`|struct|pub|230-239|type ModuleStatus struct|
+|`Snapshot`|struct|pub|245-252|type Snapshot struct|
+|`Module`|iface|pub|258-262|type Module interface|
+|`ScheduledModule`|iface|pub|268-270|type ScheduledModule interface|
+|`MultiProbeModule`|iface|pub|276-278|type MultiProbeModule interface|
+|`ConfigurableModule`|iface|pub|283-285|type ConfigurableModule interface|
+|`ConfigAwareModule`|iface|pub|290-292|type ConfigAwareModule interface|
+|`Registry`|struct|pub|298-302|type Registry struct|
+|`NewRegistry`|fn|pub|309-313|func NewRegistry() *Registry|
+|`Register`|method|pub|320-331|func (r *Registry) Register(m Module)|
+|`Modules`|method|pub|338-346|func (r *Registry) Modules() []Module|
+|`RunnerOptions`|struct|pub|352-359|type RunnerOptions struct|
+|`Runner`|struct|pub|365-378|type Runner struct|
+|`NewRunner`|fn|pub|386-420|func NewRunner(opts RunnerOptions) *Runner|
+|`History`|method|pub|430-439|func (r *Runner) History(series string, from, to time.Tim...|
+|`SetLogger`|method|pub|446-450|func (r *Runner) SetLogger(logger LogSink)|
+|`UpdateConfig`|method|pub|457-485|func (r *Runner) UpdateConfig(cfg Config)|
+|`Run`|method|pub|492-596|func (r *Runner) Run(ctx context.Context)|
+|`timerCh`|const|priv|529||
+|`RunOnce`|method|pub|603-618|func (r *Runner) RunOnce(ctx context.Context)|
+|`runModule`|method|priv|622-662|func (r *Runner) runModule(ctx context.Context, mod Modul...|
+|`runMultiModule`|method|priv|666-713|func (r *Runner) runMultiModule(ctx context.Context, mod ...|
+|`publishSample`|method|priv|717-731|func (r *Runner) publishSample(sampleCopy Sample, logger ...|
+|`probeMultiIsolated`|method|priv|735-779|func (r *Runner) probeMultiIsolated(ctx context.Context, ...|
+|`aggregateSamples`|fn|priv|783-835|func aggregateSamples(modName string, samples []Sample, n...|
+|`failedKeys`|const|priv|796||
+|`firstErr`|const|priv|797||
+|`totalMs`|const|priv|798||
+|`probeModuleIsolated`|method|priv|839-881|func (r *Runner) probeModuleIsolated(ctx context.Context,...|
+|`Snapshot`|method|pub|888-948|func (r *Runner) Snapshot() Snapshot|
+|`updated`|const|priv|935||
+|`moduleInterval`|fn|priv|952-959|func moduleInterval(mod Module, cfg Config) time.Duration|
+|`probeTimeoutForModule`|fn|priv|963-970|func probeTimeoutForModule(mod Module, cfg Config) time.D...|
+|`durationToSeconds`|fn|priv|974-980|func durationToSeconds(d time.Duration) int|
+|`ensureStatusLocked`|method|priv|983-990|func (r *Runner) ensureStatusLocked(name string) *ModuleS...|
+|`maxInt64`|fn|priv|993-998|func maxInt64(a, b int64) int64|
 
 
 ---
@@ -2670,7 +2829,7 @@ import (
 
 ---
 
-# config.go | Go | 238L | 10 symbols | 1 imports | 59 comments
+# config.go | Go | 244L | 10 symbols | 1 imports | 59 comments
 > Path: `src/service/config.go`
 
 ## Imports
@@ -2743,11 +2902,11 @@ import (
 - @return Formatted host:port address string.
 - @satisfies DES-119 REQ-056
 
-### method `func (c Config) Validate() error` (L156-238)
+### method `func (c Config) Validate() error` (L156-244)
 - @brief Validate runtime service, monitoring, alerting, and database configuration invariants.
 - @details Checks PID file, listen host presence, port range (0..65535), shutdown timeout bounds, syslog facility, and monitoring/alerting/database bounds.
 - @return Nil if valid, or a descriptive validation error.
-- @satisfies DES-119 DES-124 DES-133 DES-145 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107 REQ-123
+- @satisfies DES-119 DES-124 DES-133 DES-145 DES-166 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-099 REQ-107 REQ-123 REQ-152
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -2761,7 +2920,7 @@ import (
 |`ResolvePIDFile`|fn|pub|117-125|func ResolvePIDFile(configured, home, xdgRuntimeDir strin...|
 |`ResolveCORSOrigin`|fn|pub|135-140|func ResolveCORSOrigin(configured, listenHost string, lis...|
 |`ListenAddr`|method|pub|147-149|func (c Config) ListenAddr() string|
-|`Validate`|method|pub|156-238|func (c Config) Validate() error|
+|`Validate`|method|pub|156-244|func (c Config) Validate() error|
 
 
 ---
@@ -2824,7 +2983,7 @@ import (
 
 ---
 
-# supervisor.go | Go | 1833L | 36 symbols | 1 imports | 133 comments
+# supervisor.go | Go | 1842L | 36 symbols | 1 imports | 133 comments
 > Path: `src/service/supervisor.go`
 
 ## Imports
@@ -2834,149 +2993,149 @@ import (
 
 ## Definitions
 
-### mod `package service` `priv` (L1-109)
+### mod `package service` `priv` (L1-111)
 - type `type ConfigLoader func() (Config, error)` (L71)
   - @brief Supply live configuration reloading to the supervisor.
   - @details Injected by the CLI package to avoid circular imports.
   - @satisfies REQ-064 REQ-065
 
-### struct `type Options struct` (L77-109)
+### struct `type Options struct` (L77-111)
 - @brief Configure supervisor version, initial config, hooks, monitoring/alerting/auto-update test injectors, and signal injection.
 - @details Optional Signals, OnReady, WorkerHooks, CommandRunner, ResourceSampler, PushoverEndpoint, PushoverHTTPClient, Now, ProbeTimeout, MonitoringModules, and AutoUpdate* hooks enable deterministic testing without external network access.
-- @satisfies DES-105 DES-112 DES-124 DES-139 DES-145 DES-146 CTN-021 REQ-060
+- @satisfies DES-105 DES-112 DES-124 DES-139 DES-145 DES-146 DES-166 CTN-021 REQ-060
 
-### struct `type storageHistoryAdapter struct` `priv` (L111-113)
+### struct `type storageHistoryAdapter struct` `priv` (L113-115)
 
-### method `func (a storageHistoryAdapter) RecordBatch(ts time.Time, metrics map[string]float64)` (L117-122)
+### method `func (a storageHistoryAdapter) RecordBatch(ts time.Time, metrics map[string]float64)` (L119-124)
 - @brief Record a batch of timestamped monitoring metrics into storage.Store.
 - @satisfies DES-139 REQ-109
 
-### method `func (a storageHistoryAdapter) Query(series string, from, to time.Time) []monitoring.MetricPoint` (L126-139)
+### method `func (a storageHistoryAdapter) Query(series string, from, to time.Time) []monitoring.MetricPoint` (L128-141)
 - @brief Query historical points from storage.Store and map them to monitoring.MetricPoint values.
 - @satisfies DES-139 REQ-110
 
-### fn `func newProcResourceSampler(procRoot string) monitoring.ResourceSampler` `priv` (L143-166)
+### fn `func newProcResourceSampler(procRoot string) monitoring.ResourceSampler` `priv` (L145-168)
 - @brief Build a default ResourceSampler backed by a dedicated sysinfo.Collector isolated from REST polling.
 - @satisfies DES-139 REQ-108
 
-### struct `type responseTracker struct` `priv` (L168-171)
+### struct `type responseTracker struct` `priv` (L170-173)
 
-### method `func (rt *responseTracker) WriteHeader(code int)` (L174-177)
+### method `func (rt *responseTracker) WriteHeader(code int)` (L176-179)
 - @brief Record that HTTP response headers have been committed.
 
-### method `func (rt *responseTracker) Write(p []byte) (int, error)` (L180-183)
+### method `func (rt *responseTracker) Write(p []byte) (int, error)` (L182-185)
 - @brief Record implicit header commit on first body write.
 
-### struct `type dispatchJob struct` `priv` (L185-190)
+### struct `type dispatchJob struct` `priv` (L187-192)
 
-### struct `type workerSlot struct` `priv` (L192-197)
+### struct `type workerSlot struct` `priv` (L194-199)
 
-### struct `type Supervisor struct` (L203-233)
+### struct `type Supervisor struct` (L205-235)
 - @brief Coordinate one shared TCP/IP listener, four supervised goroutines, background database persistence, periodic auto-update, and signal-driven lifecycle transitions.
 - @details Thread-safe implementation of web.StatusProvider with mutex-protected worker registry, channel dispatch, active monitoring and alerting workers, background storage sync, background auto-updater, and WaitGroup tracking.
 - @satisfies PRJ-010 PRJ-014 PRJ-015 PRJ-016 PRJ-020 CTN-005 CTN-014 CTN-018 CTN-022 CTN-023 DES-105 DES-112 DES-119 DES-124 DES-125 DES-136 DES-146 REQ-060 REQ-061 REQ-064 REQ-065 REQ-066 REQ-067 REQ-087 REQ-102 REQ-104 REQ-105 REQ-106 REQ-129 REQ-131
 
-### fn `func NewSupervisor(opts Options) *Supervisor` (L241-401)
+### fn `func NewSupervisor(opts Options) *Supervisor` (L243-410)
 - @brief Construct a new service Supervisor with active HTTP, REST, monitoring, and alerting workers.
 - @details Wires SystemctlModule and ResourcesModule (backed by a dedicated sysinfo.Collector and storage.Store history adapter) into monitoring.Runner. Complexity: O(1). Side effects: none until Run is called.
 - @param opts Supervisor configuration and optional test hooks.
 - @return Initialized Supervisor pointer.
-- @satisfies PRJ-017 PRJ-021 PRJ-022 PRJ-023 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 DES-163 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142 REQ-148
+- @satisfies PRJ-017 PRJ-021 PRJ-022 PRJ-023 PRJ-024 DES-105 DES-112 DES-124 DES-125 DES-139 DES-154 DES-160 DES-163 DES-166 REQ-060 REQ-061 REQ-108 REQ-109 REQ-140 REQ-142 REQ-148 REQ-152
 
-### method `func (s *Supervisor) Run() int` (L408-505)
+### method `func (s *Supervisor) Run() int` (L417-514)
 - @brief Execute the supervised service lifecycle until terminated.
 - @details Acquires the PID lock, reloads the persisted database, binds one shared TCP listener, launches all four workers plus background database sync, emits lifecycle notifications, handles SIGHUP/SIGUSR1/SIGTERM/SIGINT/SIGUSR2, and cleans up resources.
 - @return ExitOK (0) on graceful shutdown, ExitHardRestart (75) on SIGUSR2, or ExitError (1) on startup failure or forced abort.
 - @satisfies PRJ-010 PRJ-016 PRJ-019 PRJ-020 DES-110 DES-111 DES-112 DES-119 DES-136 DES-144 DES-146 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-066 REQ-067 REQ-102 REQ-104 REQ-105 REQ-106 REQ-118 REQ-129 REQ-130 REQ-131
 
-### method `func (s *Supervisor) AppStatus() web.AppStatusSnapshot` (L512-540)
+### method `func (s *Supervisor) AppStatus() web.AppStatusSnapshot` (L521-549)
 - @brief Return a thread-safe snapshot of application status.
 - @details Complexity: O(1). Side effects: none. Reports the single shared TCP/IP listening address consistently across ListenAddress, HTTPAddress, and RESTAddress.
 - @return web.AppStatusSnapshot reflecting live counters and bound listening endpoint.
 - @satisfies PRJ-012 DES-119 REQ-069 REQ-071
 
-- const `var lastReload string` `priv` (L521)
-### method `func (s *Supervisor) Threads() []web.ThreadSnapshot` (L547-555)
+- const `var lastReload string` `priv` (L530)
+### method `func (s *Supervisor) Threads() []web.ThreadSnapshot` (L556-564)
 - @brief Return ordered status snapshots for all four supervised workers.
 - @details Complexity: O(1) over four workers. Side effects: none.
 - @return Slice of four web.ThreadSnapshot entries.
 - @satisfies PRJ-012 DES-112 REQ-061 REQ-069
 
-### method `func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetrics, error)` (L562-564)
+### method `func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetrics, error)` (L571-573)
 - @brief Collect host CPU, load, memory, and uptime metrics.
 - @details Delegates to sysinfo.Collector.
 - @return sysinfo.SystemMetrics snapshot or error.
 - @satisfies PRJ-012 DES-106 REQ-070
 
-### method `func (s *Supervisor) MonitoringStatus() monitoring.Snapshot` (L571-573)
+### method `func (s *Supervisor) MonitoringStatus() monitoring.Snapshot` (L580-582)
 - @brief Return a thread-safe snapshot of modular monitoring state and module probe results.
 - @details Delegates to monitoring.Runner.Snapshot.
 - @return monitoring.Snapshot copy.
 - @satisfies PRJ-014 DES-121 DES-126 REQ-088
 
-### method `func (s *Supervisor) AlertingStatus() alerting.Snapshot` (L580-582)
+### method `func (s *Supervisor) AlertingStatus() alerting.Snapshot` (L589-591)
 - @brief Return a thread-safe snapshot of alerting hysteresis states and recent delivery events.
 - @details Delegates to alerting.Engine.Snapshot; never exposes Pushover or Web Push secrets.
 - @return alerting.Snapshot copy.
 - @satisfies PRJ-015 CTN-020 DES-122 DES-126 REQ-088
 
-### method `func (s *Supervisor) WebPushConfig() alerting.WebPushConfigSnapshot` (L589-591)
+### method `func (s *Supervisor) WebPushConfig() alerting.WebPushConfigSnapshot` (L598-600)
 - @brief Return secret-free Web Push configuration and subscriber count.
 - @details Delegates to alerting.Engine.WebPushConfig.
 - @return alerting.WebPushConfigSnapshot copy.
 - @satisfies CTN-020 REQ-092
 
-### method `func (s *Supervisor) SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error)` (L599-601)
+### method `func (s *Supervisor) SubscribeWebPush(sub alerting.WebPushSubscription) (alerting.WebPushConfigSnapshot, error)` (L608-610)
 - @brief Register or update a browser Web Push subscription via the alerting engine.
 - @details Delegates to alerting.Engine.SubscribeWebPush.
 - @param sub Candidate browser WebPushSubscription.
 - @return Updated alerting.WebPushConfigSnapshot and any error.
 - @satisfies CTN-020 DES-127 REQ-093
 
-### method `func (s *Supervisor) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPushConfigSnapshot, error)` (L609-611)
+### method `func (s *Supervisor) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPushConfigSnapshot, error)` (L618-620)
 - @brief Remove a browser Web Push subscription via the alerting engine.
 - @details Delegates to alerting.Engine.UnsubscribeWebPush.
 - @param endpoint Exact subscription endpoint URL to remove.
 - @return Removed flag, updated alerting.WebPushConfigSnapshot, and any error.
 - @satisfies DES-127 REQ-093
 
-### method `func (s *Supervisor) CORSOrigin() string` (L618-628)
+### method `func (s *Supervisor) CORSOrigin() string` (L627-637)
 - @brief Resolve the active CORS origin from current config and the single bound listening address.
 - @details Automatically derives http://<bound-addr> when rest_server:cors-origin is empty.
 - @return Configured or auto-derived CORS origin string.
 - @satisfies REQ-059 REQ-069
 
-### method `func (s *Supervisor) Now() time.Time` (L635-640)
+### method `func (s *Supervisor) Now() time.Time` (L644-649)
 - @brief Return the current UTC timestamp (using injected clock when configured).
 - @details Complexity: O(1).
 - @return Current time.Time in UTC.
 - @satisfies REQ-069 DES-124
 
-### method `func (s *Supervisor) ListenAddress() string` (L647-651)
+### method `func (s *Supervisor) ListenAddress() string` (L656-660)
 - @brief Return the live bound shared TCP/IP entry-point address.
 - @details Useful when binding port 0 in tests or inspecting the single runtime endpoint.
 - @return Bound host:port string.
 - @satisfies DES-119 REQ-056 REQ-068 REQ-069
 
-### method `func (s *Supervisor) HTTPAddress() string` (L658-660)
+### method `func (s *Supervisor) HTTPAddress() string` (L667-669)
 - @brief Return the live bound HTTP address on the shared listener.
 - @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
 - @return Bound host:port string.
 - @satisfies DES-119 REQ-068
 
-### method `func (s *Supervisor) Storage() *storage.Store` (L667-669)
+### method `func (s *Supervisor) Storage() *storage.Store` (L676-678)
 - @brief Expose the supervised in-memory monitoring database Store.
 - @details Complexity: O(1). Side effects: none.
 - @return Pointer to the active storage.Store instance.
 - @satisfies PRJ-016 DES-133 DES-136
 
-### method `func (s *Supervisor) AutoUpdater() *updater.Updater` (L676-678)
+### method `func (s *Supervisor) AutoUpdater() *updater.Updater` (L685-687)
 - @brief Expose the supervised background Updater for diagnostics and testing.
 - @details Complexity: O(1). Side effects: none.
 - @return Pointer to the active updater.Updater instance.
 - @satisfies PRJ-020 DES-145 DES-146 REQ-129
 
-### method `func (s *Supervisor) MonitoringHistory(series string, from, to time.Time) []monitoring.MetricPoint` (L688-693)
+### method `func (s *Supervisor) MonitoringHistory(series string, from, to time.Time) []monitoring.MetricPoint` (L697-702)
 - @brief Provide thread-safe range-query access to historical monitoring metrics.
 - @details Delegates to monitoring.Runner.History backed by storage.Store; returns an empty non-nil slice when unavailable.
 - @param series Canonical metric series name (e.g., cpu.usage_percent, memory.used_percent, swap.used_percent).
@@ -2985,64 +3144,64 @@ import (
 - @return Cloned slice of monitoring.MetricPoint values.
 - @satisfies PRJ-017 PRJ-018 DES-139 DES-140 REQ-110 REQ-112 REQ-113
 
-### method `func (s *Supervisor) RESTAddress() string` (L700-702)
+### method `func (s *Supervisor) RESTAddress() string` (L709-711)
 - @brief Return the live bound REST address on the shared listener.
 - @details Equivalent to ListenAddress because HTTP and REST share one TCP/IP entry point.
 - @return Bound host:port string.
 - @satisfies DES-119 REQ-069
 
-### method `func (s *Supervisor) currentConfig() Config` `priv` (L705-709)
+### method `func (s *Supervisor) currentConfig() Config` `priv` (L714-718)
 - @brief Return a copy of the active Config under read lock.
 
-### method `func (s *Supervisor) getLogger() *Logger` `priv` (L712-716)
+### method `func (s *Supervisor) getLogger() *Logger` `priv` (L721-725)
 - @brief Return the active Logger under read lock.
 
-### method `func (s *Supervisor) setLogger(l *Logger)` `priv` (L719-739)
+### method `func (s *Supervisor) setLogger(l *Logger)` `priv` (L728-748)
 - @brief Swap the active Logger safely under write lock and propagate to monitoring, alerting, and storage subsystems.
 
-### method `func (s *Supervisor) setWorkerState(id, state, detail, errMsg string)` `priv` (L743-764)
+### method `func (s *Supervisor) setWorkerState(id, state, detail, errMsg string)` `priv` (L752-773)
 - @brief Update a worker's observable state and log the transition.
 - @satisfies DES-112 REQ-061 REQ-063
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`service`|mod|priv|1-109||
+|`service`|mod|priv|1-111||
 |`service.ConfigLoader`|type|pub|71||
-|`Options`|struct|pub|77-109|type Options struct|
-|`storageHistoryAdapter`|struct|priv|111-113|type storageHistoryAdapter struct|
-|`RecordBatch`|method|pub|117-122|func (a storageHistoryAdapter) RecordBatch(ts time.Time, ...|
-|`Query`|method|pub|126-139|func (a storageHistoryAdapter) Query(series string, from,...|
-|`newProcResourceSampler`|fn|priv|143-166|func newProcResourceSampler(procRoot string) monitoring.R...|
-|`responseTracker`|struct|priv|168-171|type responseTracker struct|
-|`WriteHeader`|method|pub|174-177|func (rt *responseTracker) WriteHeader(code int)|
-|`Write`|method|pub|180-183|func (rt *responseTracker) Write(p []byte) (int, error)|
-|`dispatchJob`|struct|priv|185-190|type dispatchJob struct|
-|`workerSlot`|struct|priv|192-197|type workerSlot struct|
-|`Supervisor`|struct|pub|203-233|type Supervisor struct|
-|`NewSupervisor`|fn|pub|241-401|func NewSupervisor(opts Options) *Supervisor|
-|`Run`|method|pub|408-505|func (s *Supervisor) Run() int|
-|`AppStatus`|method|pub|512-540|func (s *Supervisor) AppStatus() web.AppStatusSnapshot|
-|`lastReload`|const|priv|521||
-|`Threads`|method|pub|547-555|func (s *Supervisor) Threads() []web.ThreadSnapshot|
-|`SystemMetrics`|method|pub|562-564|func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetri...|
-|`MonitoringStatus`|method|pub|571-573|func (s *Supervisor) MonitoringStatus() monitoring.Snapshot|
-|`AlertingStatus`|method|pub|580-582|func (s *Supervisor) AlertingStatus() alerting.Snapshot|
-|`WebPushConfig`|method|pub|589-591|func (s *Supervisor) WebPushConfig() alerting.WebPushConf...|
-|`SubscribeWebPush`|method|pub|599-601|func (s *Supervisor) SubscribeWebPush(sub alerting.WebPus...|
-|`UnsubscribeWebPush`|method|pub|609-611|func (s *Supervisor) UnsubscribeWebPush(endpoint string) ...|
-|`CORSOrigin`|method|pub|618-628|func (s *Supervisor) CORSOrigin() string|
-|`Now`|method|pub|635-640|func (s *Supervisor) Now() time.Time|
-|`ListenAddress`|method|pub|647-651|func (s *Supervisor) ListenAddress() string|
-|`HTTPAddress`|method|pub|658-660|func (s *Supervisor) HTTPAddress() string|
-|`Storage`|method|pub|667-669|func (s *Supervisor) Storage() *storage.Store|
-|`AutoUpdater`|method|pub|676-678|func (s *Supervisor) AutoUpdater() *updater.Updater|
-|`MonitoringHistory`|method|pub|688-693|func (s *Supervisor) MonitoringHistory(series string, fro...|
-|`RESTAddress`|method|pub|700-702|func (s *Supervisor) RESTAddress() string|
-|`currentConfig`|method|priv|705-709|func (s *Supervisor) currentConfig() Config|
-|`getLogger`|method|priv|712-716|func (s *Supervisor) getLogger() *Logger|
-|`setLogger`|method|priv|719-739|func (s *Supervisor) setLogger(l *Logger)|
-|`setWorkerState`|method|priv|743-764|func (s *Supervisor) setWorkerState(id, state, detail, er...|
+|`Options`|struct|pub|77-111|type Options struct|
+|`storageHistoryAdapter`|struct|priv|113-115|type storageHistoryAdapter struct|
+|`RecordBatch`|method|pub|119-124|func (a storageHistoryAdapter) RecordBatch(ts time.Time, ...|
+|`Query`|method|pub|128-141|func (a storageHistoryAdapter) Query(series string, from,...|
+|`newProcResourceSampler`|fn|priv|145-168|func newProcResourceSampler(procRoot string) monitoring.R...|
+|`responseTracker`|struct|priv|170-173|type responseTracker struct|
+|`WriteHeader`|method|pub|176-179|func (rt *responseTracker) WriteHeader(code int)|
+|`Write`|method|pub|182-185|func (rt *responseTracker) Write(p []byte) (int, error)|
+|`dispatchJob`|struct|priv|187-192|type dispatchJob struct|
+|`workerSlot`|struct|priv|194-199|type workerSlot struct|
+|`Supervisor`|struct|pub|205-235|type Supervisor struct|
+|`NewSupervisor`|fn|pub|243-410|func NewSupervisor(opts Options) *Supervisor|
+|`Run`|method|pub|417-514|func (s *Supervisor) Run() int|
+|`AppStatus`|method|pub|521-549|func (s *Supervisor) AppStatus() web.AppStatusSnapshot|
+|`lastReload`|const|priv|530||
+|`Threads`|method|pub|556-564|func (s *Supervisor) Threads() []web.ThreadSnapshot|
+|`SystemMetrics`|method|pub|571-573|func (s *Supervisor) SystemMetrics() (sysinfo.SystemMetri...|
+|`MonitoringStatus`|method|pub|580-582|func (s *Supervisor) MonitoringStatus() monitoring.Snapshot|
+|`AlertingStatus`|method|pub|589-591|func (s *Supervisor) AlertingStatus() alerting.Snapshot|
+|`WebPushConfig`|method|pub|598-600|func (s *Supervisor) WebPushConfig() alerting.WebPushConf...|
+|`SubscribeWebPush`|method|pub|608-610|func (s *Supervisor) SubscribeWebPush(sub alerting.WebPus...|
+|`UnsubscribeWebPush`|method|pub|618-620|func (s *Supervisor) UnsubscribeWebPush(endpoint string) ...|
+|`CORSOrigin`|method|pub|627-637|func (s *Supervisor) CORSOrigin() string|
+|`Now`|method|pub|644-649|func (s *Supervisor) Now() time.Time|
+|`ListenAddress`|method|pub|656-660|func (s *Supervisor) ListenAddress() string|
+|`HTTPAddress`|method|pub|667-669|func (s *Supervisor) HTTPAddress() string|
+|`Storage`|method|pub|676-678|func (s *Supervisor) Storage() *storage.Store|
+|`AutoUpdater`|method|pub|685-687|func (s *Supervisor) AutoUpdater() *updater.Updater|
+|`MonitoringHistory`|method|pub|697-702|func (s *Supervisor) MonitoringHistory(series string, fro...|
+|`RESTAddress`|method|pub|709-711|func (s *Supervisor) RESTAddress() string|
+|`currentConfig`|method|priv|714-718|func (s *Supervisor) currentConfig() Config|
+|`getLogger`|method|priv|721-725|func (s *Supervisor) getLogger() *Logger|
+|`setLogger`|method|priv|728-748|func (s *Supervisor) setLogger(l *Logger)|
+|`setWorkerState`|method|priv|752-773|func (s *Supervisor) setWorkerState(id, state, detail, er...|
 
 
 ---
@@ -3712,7 +3871,7 @@ import (
 
 ---
 
-# app.js | JavaScript | 2032L | 88 symbols | 0 imports | 28 comments
+# app.js | JavaScript | 2137L | 89 symbols | 0 imports | 29 comments
 > Path: `src/web/assets/app.js`
 
 ## Definitions
@@ -3720,7 +3879,7 @@ import (
 - const `const THEME_STORAGE_KEY = "systemmonitor-theme-mode";` (L9)
 - @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
 - @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live CPU, memory, and swap hero telemetry cards and a rounded three-series inline SVG CPU/memory/swap histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
-- @satisfies PRJ-013 PRJ-018 PRJ-021 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141
+- @satisfies PRJ-013 PRJ-018 PRJ-021 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141 REQ-157
 - const `const THEME_COOKIE_NAME = "systemmonitor_theme_mode";` (L10)
 - const `const TAB_STORAGE_KEY = "systemmonitor-active-tab";` (L11)
 - const `const TAB_COOKIE_NAME = "systemmonitor_active_tab";` (L12)
@@ -3790,131 +3949,135 @@ import (
 
 ### fn `function updateClock()` (L338-342)
 
-### fn `function stateClass(state)` (L344-364)
+### fn `function stateClass(state)` (L344-368)
 
-### fn `function setText(id, value)` (L366-371)
+### fn `function setText(id, value)` (L370-375)
 
-### fn `function appendCell(tr, text)` (L373-377)
+### fn `function appendCell(tr, text)` (L377-381)
 
-### fn `function appendPillCell(tr, label, state)` (L379-386)
+### fn `function appendPillCell(tr, label, state)` (L383-390)
 
-### fn `function urlBase64ToUint8Array(base64String)` (L388-397)
+### fn `function urlBase64ToUint8Array(base64String)` (L392-401)
 
-### fn `function isIOSDevice()` (L399-408)
+### fn `function isIOSDevice()` (L403-412)
 
-### fn `function isStandaloneMode()` (L410-421)
+### fn `function isStandaloneMode()` (L414-425)
 
-### fn `function isSecureOrigin()` (L423-431)
+### fn `function isSecureOrigin()` (L427-435)
 
-### fn `function showPushGuide(message)` (L433-449)
+### fn `function showPushGuide(message)` (L437-453)
 
-### fn `function updatePushControlsUI(statusText)` (L451-460)
+### fn `function updatePushControlsUI(statusText)` (L455-464)
 
-### fn `function hasPushRuntime()` (L462-472)
+### fn `function hasPushRuntime()` (L466-476)
 
-### fn `async function initWebPush()` (L474-544)
+### fn `async function initWebPush()` (L478-548)
 
-### fn `async function handlePushToggleClick()` (L546-602)
+### fn `async function handlePushToggleClick()` (L550-606)
 
-### fn `function maybeEmitForegroundFallback(events)` (L608-661)
+### fn `function maybeEmitForegroundFallback(events)` (L612-665)
 - @brief Emit deduplicated browser foreground fallback notifications for alert and service lifecycle events.
 - @satisfies REQ-098 REQ-122
 
-### fn `function renderMonitoring(mon)` (L663-747)
+### fn `function renderCertificates(modules)` (L671-764)
+- @brief Render the conditional TLS/X.509 certificates dashboard card only when certificates monitoring is enabled with configured checks.
+- @satisfies PRJ-024 CTN-016 CTN-020 DES-168 REQ-157
 
-### fn `function renderAlerting(alerting)` (L749-833)
+### fn `function renderMonitoring(mon)` (L766-852)
 
-### fn `function setBar(id, pct)` (L839-858)
+### fn `function renderAlerting(alerting)` (L854-938)
+
+### fn `function setBar(id, pct)` (L944-963)
 - @brief Update a meter bar fill width and threshold severity class (ok/warn/err).
 - @satisfies DES-132 REQ-071
 
-### fn `function createSvgEl(svg, tag)` (L864-869)
+### fn `function createSvgEl(svg, tag)` (L969-974)
 - @brief Create an SVG child element using the parent SVG namespace without literal external URLs.
 - @satisfies CTN-016 DES-141
 
-### fn `function clampNumber(value, minVal, maxVal)` (L871-873)
+### fn `function clampNumber(value, minVal, maxVal)` (L976-978)
 
-### fn `function pad2(num)` (L875-877)
+### fn `function pad2(num)` (L980-982)
 
-### fn `function formatUtcAxisTime(unixSec, spanSec)` (L879-889)
+### fn `function formatUtcAxisTime(unixSec, spanSec)` (L984-994)
 
-### fn `function formatUtcTimestamp(unixSec)` (L891-907)
+### fn `function formatUtcTimestamp(unixSec)` (L996-1012)
 
-### fn `function formatUtcShortTime(unixSec)` (L909-912)
+### fn `function formatUtcShortTime(unixSec)` (L1014-1017)
 
-### fn `function formatBucketTimeRange(bucket)` (L914-933)
+### fn `function formatBucketTimeRange(bucket)` (L1019-1038)
 
-### fn `function formatKpiPair(summary)` (L935-940)
+### fn `function formatKpiPair(summary)` (L1040-1045)
 
-### fn `function formatBucketMetricLine(label, stats)` (L942-958)
+### fn `function formatBucketMetricLine(label, stats)` (L1047-1063)
 
-### fn `function isHistoryZoomed()` (L960-962)
+### fn `function isHistoryZoomed()` (L1065-1067)
 
-### fn `function buildHistoryUrl()` (L964-979)
+### fn `function buildHistoryUrl()` (L1069-1084)
 
-### fn `function updateHistoryControlsUI()` (L985-1048)
+### fn `function updateHistoryControlsUI()` (L1090-1153)
 - @brief Synchronize window buttons, pan/zoom controls, touch select toggle, and range badge.
 - @satisfies REQ-115 REQ-117
 
-### fn `function hideBucketTooltip()` (L1050-1068)
+### fn `function hideBucketTooltip()` (L1155-1173)
 
-### fn `function showBucketTooltip(bucketIdx)` (L1074-1153)
+### fn `function showBucketTooltip(bucketIdx)` (L1179-1258)
 - @brief Highlight an inspected bucket, position the crosshair, and populate the bounded hover tooltip.
 - @satisfies REQ-116
 
-### fn `function renderHistoryChart(data)` (L1159-1344)
+### fn `function renderHistoryChart(data)` (L1264-1449)
 - @brief Render rounded grouped CPU, memory, and swap histogram bars, 0%-100% grid, axes, KPIs, and empty state.
 - @satisfies PRJ-018 DES-141 REQ-114
 
-### fn `async function fetchHistory()` (L1350-1372)
+### fn `async function fetchHistory()` (L1455-1477)
 - @brief Fetch aggregated CPU, memory, and swap history from /api/v1/monitoring/history with stale-response protection.
 - @satisfies PRJ-018 REQ-115 REQ-117
 
-### fn `function eventToSvgX(evt, svg)` (L1374-1392)
+### fn `function eventToSvgX(evt, svg)` (L1479-1497)
 
-### fn `function svgXToBucketIndex(svgX)` (L1394-1401)
+### fn `function svgXToBucketIndex(svgX)` (L1499-1506)
 
-### fn `function updateBrushPreview(x1, x2)` (L1403-1426)
+### fn `function updateBrushPreview(x1, x2)` (L1508-1531)
 
-### fn `function hideBrushPreview()` (L1428-1433)
+### fn `function hideBrushPreview()` (L1533-1538)
 
-### fn `function updateBrushRect()` (L1435-1447)
+### fn `function updateBrushRect()` (L1540-1552)
 
-### fn `function hideBrushRect()` (L1449-1454)
+### fn `function hideBrushRect()` (L1554-1559)
 
-### fn `function getZoomAnchorRatio()` (L1460-1471)
+### fn `function getZoomAnchorRatio()` (L1565-1576)
 - @brief Compute the zoom anchor ratio using the currently inspected bucket when active, else center (0.5).
 - @satisfies REQ-117
 
-### fn `async function applyZoomRange(rawFromUnix, rawToUnix)` (L1477-1504)
+### fn `async function applyZoomRange(rawFromUnix, rawToUnix)` (L1582-1609)
 - @brief Apply a zoomed [fromUnix, toUnix] range and re-query the backend for finer bucket resolution.
 - @satisfies REQ-117
 
-### fn `async function zoomByFactor(factor, anchorRatio)` (L1510-1528)
+### fn `async function zoomByFactor(factor, anchorRatio)` (L1615-1633)
 - @brief Zoom in or out around an anchor ratio in [0, 1] of the active time range.
 - @satisfies REQ-117
 
-### fn `async function panHistoryByRatio(deltaRatio)` (L1534-1546)
+### fn `async function panHistoryByRatio(deltaRatio)` (L1639-1651)
 - @brief Pan the active zoomed time range horizontally by a signed fraction of its span.
 - @satisfies REQ-117
 
-### fn `async function resetHistoryZoom()` (L1548-1556)
+### fn `async function resetHistoryZoom()` (L1653-1661)
 
-### fn `async function selectHistoryWindow(win)` (L1558-1567)
+### fn `async function selectHistoryWindow(win)` (L1663-1672)
 
-### fn `function touchDistance(t0, t1)` (L1569-1573)
+### fn `function touchDistance(t0, t1)` (L1674-1678)
 
-### fn `function initHistoryControls()` (L1579-1822)
+### fn `function initHistoryControls()` (L1684-1927)
 - @brief Wire time-window selectors, pan/zoom toolbar, drag-brush with preview, wheel zoom, 2-finger pinch, swipe-pan, and hover/tap inspection.
 - @satisfies DES-141 DES-142 REQ-115 REQ-116 REQ-117
 
-### fn `const finishDrag = async (evt) =>` (L1622-1647)
+### fn `const finishDrag = async (evt) =>` (L1727-1752)
 
-### fn `function renderStatus(data)` (L1824-1948)
+### fn `function renderStatus(data)` (L1929-2053)
 
-### fn `async function start()` (L1950-2029)
+### fn `async function start()` (L2055-2134)
 
-### fn `async function poll()` (L1988-2024)
+### fn `async function poll()` (L2093-2129)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -3956,57 +4119,58 @@ import (
 |`formatBytes`|fn||307-319|function formatBytes(bytes)|
 |`formatDuration`|fn||321-336|function formatDuration(seconds)|
 |`updateClock`|fn||338-342|function updateClock()|
-|`stateClass`|fn||344-364|function stateClass(state)|
-|`setText`|fn||366-371|function setText(id, value)|
-|`appendCell`|fn||373-377|function appendCell(tr, text)|
-|`appendPillCell`|fn||379-386|function appendPillCell(tr, label, state)|
-|`urlBase64ToUint8Array`|fn||388-397|function urlBase64ToUint8Array(base64String)|
-|`isIOSDevice`|fn||399-408|function isIOSDevice()|
-|`isStandaloneMode`|fn||410-421|function isStandaloneMode()|
-|`isSecureOrigin`|fn||423-431|function isSecureOrigin()|
-|`showPushGuide`|fn||433-449|function showPushGuide(message)|
-|`updatePushControlsUI`|fn||451-460|function updatePushControlsUI(statusText)|
-|`hasPushRuntime`|fn||462-472|function hasPushRuntime()|
-|`initWebPush`|fn||474-544|async function initWebPush()|
-|`handlePushToggleClick`|fn||546-602|async function handlePushToggleClick()|
-|`maybeEmitForegroundFallback`|fn||608-661|function maybeEmitForegroundFallback(events)|
-|`renderMonitoring`|fn||663-747|function renderMonitoring(mon)|
-|`renderAlerting`|fn||749-833|function renderAlerting(alerting)|
-|`setBar`|fn||839-858|function setBar(id, pct)|
-|`createSvgEl`|fn||864-869|function createSvgEl(svg, tag)|
-|`clampNumber`|fn||871-873|function clampNumber(value, minVal, maxVal)|
-|`pad2`|fn||875-877|function pad2(num)|
-|`formatUtcAxisTime`|fn||879-889|function formatUtcAxisTime(unixSec, spanSec)|
-|`formatUtcTimestamp`|fn||891-907|function formatUtcTimestamp(unixSec)|
-|`formatUtcShortTime`|fn||909-912|function formatUtcShortTime(unixSec)|
-|`formatBucketTimeRange`|fn||914-933|function formatBucketTimeRange(bucket)|
-|`formatKpiPair`|fn||935-940|function formatKpiPair(summary)|
-|`formatBucketMetricLine`|fn||942-958|function formatBucketMetricLine(label, stats)|
-|`isHistoryZoomed`|fn||960-962|function isHistoryZoomed()|
-|`buildHistoryUrl`|fn||964-979|function buildHistoryUrl()|
-|`updateHistoryControlsUI`|fn||985-1048|function updateHistoryControlsUI()|
-|`hideBucketTooltip`|fn||1050-1068|function hideBucketTooltip()|
-|`showBucketTooltip`|fn||1074-1153|function showBucketTooltip(bucketIdx)|
-|`renderHistoryChart`|fn||1159-1344|function renderHistoryChart(data)|
-|`fetchHistory`|fn||1350-1372|async function fetchHistory()|
-|`eventToSvgX`|fn||1374-1392|function eventToSvgX(evt, svg)|
-|`svgXToBucketIndex`|fn||1394-1401|function svgXToBucketIndex(svgX)|
-|`updateBrushPreview`|fn||1403-1426|function updateBrushPreview(x1, x2)|
-|`hideBrushPreview`|fn||1428-1433|function hideBrushPreview()|
-|`updateBrushRect`|fn||1435-1447|function updateBrushRect()|
-|`hideBrushRect`|fn||1449-1454|function hideBrushRect()|
-|`getZoomAnchorRatio`|fn||1460-1471|function getZoomAnchorRatio()|
-|`applyZoomRange`|fn||1477-1504|async function applyZoomRange(rawFromUnix, rawToUnix)|
-|`zoomByFactor`|fn||1510-1528|async function zoomByFactor(factor, anchorRatio)|
-|`panHistoryByRatio`|fn||1534-1546|async function panHistoryByRatio(deltaRatio)|
-|`resetHistoryZoom`|fn||1548-1556|async function resetHistoryZoom()|
-|`selectHistoryWindow`|fn||1558-1567|async function selectHistoryWindow(win)|
-|`touchDistance`|fn||1569-1573|function touchDistance(t0, t1)|
-|`initHistoryControls`|fn||1579-1822|function initHistoryControls()|
-|`finishDrag`|fn||1622-1647|const finishDrag = async (evt) =>|
-|`renderStatus`|fn||1824-1948|function renderStatus(data)|
-|`start`|fn||1950-2029|async function start()|
-|`poll`|fn||1988-2024|async function poll()|
+|`stateClass`|fn||344-368|function stateClass(state)|
+|`setText`|fn||370-375|function setText(id, value)|
+|`appendCell`|fn||377-381|function appendCell(tr, text)|
+|`appendPillCell`|fn||383-390|function appendPillCell(tr, label, state)|
+|`urlBase64ToUint8Array`|fn||392-401|function urlBase64ToUint8Array(base64String)|
+|`isIOSDevice`|fn||403-412|function isIOSDevice()|
+|`isStandaloneMode`|fn||414-425|function isStandaloneMode()|
+|`isSecureOrigin`|fn||427-435|function isSecureOrigin()|
+|`showPushGuide`|fn||437-453|function showPushGuide(message)|
+|`updatePushControlsUI`|fn||455-464|function updatePushControlsUI(statusText)|
+|`hasPushRuntime`|fn||466-476|function hasPushRuntime()|
+|`initWebPush`|fn||478-548|async function initWebPush()|
+|`handlePushToggleClick`|fn||550-606|async function handlePushToggleClick()|
+|`maybeEmitForegroundFallback`|fn||612-665|function maybeEmitForegroundFallback(events)|
+|`renderCertificates`|fn||671-764|function renderCertificates(modules)|
+|`renderMonitoring`|fn||766-852|function renderMonitoring(mon)|
+|`renderAlerting`|fn||854-938|function renderAlerting(alerting)|
+|`setBar`|fn||944-963|function setBar(id, pct)|
+|`createSvgEl`|fn||969-974|function createSvgEl(svg, tag)|
+|`clampNumber`|fn||976-978|function clampNumber(value, minVal, maxVal)|
+|`pad2`|fn||980-982|function pad2(num)|
+|`formatUtcAxisTime`|fn||984-994|function formatUtcAxisTime(unixSec, spanSec)|
+|`formatUtcTimestamp`|fn||996-1012|function formatUtcTimestamp(unixSec)|
+|`formatUtcShortTime`|fn||1014-1017|function formatUtcShortTime(unixSec)|
+|`formatBucketTimeRange`|fn||1019-1038|function formatBucketTimeRange(bucket)|
+|`formatKpiPair`|fn||1040-1045|function formatKpiPair(summary)|
+|`formatBucketMetricLine`|fn||1047-1063|function formatBucketMetricLine(label, stats)|
+|`isHistoryZoomed`|fn||1065-1067|function isHistoryZoomed()|
+|`buildHistoryUrl`|fn||1069-1084|function buildHistoryUrl()|
+|`updateHistoryControlsUI`|fn||1090-1153|function updateHistoryControlsUI()|
+|`hideBucketTooltip`|fn||1155-1173|function hideBucketTooltip()|
+|`showBucketTooltip`|fn||1179-1258|function showBucketTooltip(bucketIdx)|
+|`renderHistoryChart`|fn||1264-1449|function renderHistoryChart(data)|
+|`fetchHistory`|fn||1455-1477|async function fetchHistory()|
+|`eventToSvgX`|fn||1479-1497|function eventToSvgX(evt, svg)|
+|`svgXToBucketIndex`|fn||1499-1506|function svgXToBucketIndex(svgX)|
+|`updateBrushPreview`|fn||1508-1531|function updateBrushPreview(x1, x2)|
+|`hideBrushPreview`|fn||1533-1538|function hideBrushPreview()|
+|`updateBrushRect`|fn||1540-1552|function updateBrushRect()|
+|`hideBrushRect`|fn||1554-1559|function hideBrushRect()|
+|`getZoomAnchorRatio`|fn||1565-1576|function getZoomAnchorRatio()|
+|`applyZoomRange`|fn||1582-1609|async function applyZoomRange(rawFromUnix, rawToUnix)|
+|`zoomByFactor`|fn||1615-1633|async function zoomByFactor(factor, anchorRatio)|
+|`panHistoryByRatio`|fn||1639-1651|async function panHistoryByRatio(deltaRatio)|
+|`resetHistoryZoom`|fn||1653-1661|async function resetHistoryZoom()|
+|`selectHistoryWindow`|fn||1663-1672|async function selectHistoryWindow(win)|
+|`touchDistance`|fn||1674-1678|function touchDistance(t0, t1)|
+|`initHistoryControls`|fn||1684-1927|function initHistoryControls()|
+|`finishDrag`|fn||1727-1752|const finishDrag = async (evt) =>|
+|`renderStatus`|fn||1929-2053|function renderStatus(data)|
+|`start`|fn||2055-2134|async function start()|
+|`poll`|fn||2093-2129|async function poll()|
 
 
 ---
@@ -4279,113 +4443,120 @@ import (
 
 | Requirement ID | Symbols |
 |---|---|
-| **CTN-005** | `src/cli/core.go:Run (L48)`, `src/service/supervisor.go:Supervisor (L203)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **CTN-005** | `src/cli/core.go:Run (L48)`, `src/service/supervisor.go:Supervisor (L205)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
 | **CTN-006** | `src/cli/core.go:Run (L48)`, `src/cli/version_check.go:fetch (L62)` |
 | **CTN-007** | `src/cli/version_check.go:saveCache (L141)` |
 | **CTN-008** | `src/cli/version_check.go:checkVersions (L156)` |
 | **CTN-009** | `src/cli/management.go:upgrade (L56)`, `src/cli/management.go:uninstall (L99)`, `src/updater/updater.go:CheckAndUpdate (L481)` |
-| **CTN-014** | `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/syslog.go:Logger (L17)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **CTN-016** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:createSvgEl (L864)`, `src/web/assets/sw.js:CACHE_NAME (L8)` |
+| **CTN-014** | `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/syslog.go:Logger (L17)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **CTN-016** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderCertificates (L671)`, `src/web/assets/app.js:createSvgEl (L969)`, `src/web/assets/sw.js:CACHE_NAME (L8)` |
 | **CTN-017** | `src/cli/config.go:schema (L51)`, `src/service/config.go:DefaultConfig (L44)` |
-| **CTN-018** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:keyPair (L255)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:deriveAES128GCMKeys (L631)`, `src/alerting/webpush.go:hkdfExtractSHA256 (L647)`, `src/alerting/webpush.go:hkdfExpandSHA256 (L658)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L203)` |
-| **CTN-019** | `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:readHTTP1Response (L355)`, `src/monitoring/monitoring.go:LogSink (L38)`, `src/monitoring/monitoring.go:Module (L223)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)` |
-| **CTN-020** | `src/alerting/engine.go:LogSink (L72)`, `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:PushoverConfigured (L124)`, `src/alerting/engine.go:AlertKeySnapshot (L165)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:WebPushConfig (L390)`, `src/alerting/engine.go:SubscribeWebPush (L424)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/engine.go:planNotificationLocked (L763)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/engine.go:Snapshot (L1008)`, `src/alerting/engine.go:formatMessage (L1081)`, `src/alerting/engine.go:formatLifecycleMessage (L1108)`, `src/alerting/engine.go:collectAlertingSecrets (L1144)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushConfigSnapshot (L105)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:Secrets (L234)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:AlertingStatus (L580)`, `src/service/supervisor.go:WebPushConfig (L589)`, `src/service/supervisor.go:SubscribeWebPush (L599)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **CTN-021** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:Send (L129)`, `src/cli/config.go:schema (L51)`, `src/service/supervisor.go:Options (L77)` |
-| **CTN-022** | `src/service/supervisor.go:Supervisor (L203)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Load (L421)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:writeEnvelopeAtomic (L562)` |
-| **CTN-023** | `src/service/supervisor.go:Supervisor (L203)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:EscapeModulePath (L253)`, `src/updater/updater.go:FetchLatestVersion (L397)`, `src/updater/updater.go:CheckAndUpdate (L481)` |
-| **CTN-024** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:LoadChecksFile (L169)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:ProbeAll (L126)` |
+| **CTN-018** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:keyPair (L255)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:deriveAES128GCMKeys (L631)`, `src/alerting/webpush.go:hkdfExtractSHA256 (L647)`, `src/alerting/webpush.go:hkdfExpandSHA256 (L658)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L205)` |
+| **CTN-019** | `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:readHTTP1Response (L355)`, `src/monitoring/monitoring.go:LogSink (L38)`, `src/monitoring/monitoring.go:Module (L258)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)` |
+| **CTN-020** | `src/alerting/engine.go:LogSink (L72)`, `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:PushoverConfigured (L124)`, `src/alerting/engine.go:AlertKeySnapshot (L165)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:WebPushConfig (L391)`, `src/alerting/engine.go:SubscribeWebPush (L425)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:planNotificationLocked (L771)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/engine.go:Snapshot (L1025)`, `src/alerting/engine.go:formatMessage (L1098)`, `src/alerting/engine.go:formatLifecycleMessage (L1125)`, `src/alerting/engine.go:collectAlertingSecrets (L1161)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushConfigSnapshot (L105)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:Secrets (L234)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:AlertingStatus (L589)`, `src/service/supervisor.go:WebPushConfig (L598)`, `src/service/supervisor.go:SubscribeWebPush (L608)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderCertificates (L671)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **CTN-021** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:Send (L129)`, `src/cli/config.go:schema (L51)`, `src/service/supervisor.go:Options (L77)` |
+| **CTN-022** | `src/service/supervisor.go:Supervisor (L205)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Load (L421)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:writeEnvelopeAtomic (L562)` |
+| **CTN-023** | `src/service/supervisor.go:Supervisor (L205)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:EscapeModulePath (L253)`, `src/updater/updater.go:FetchLatestVersion (L397)`, `src/updater/updater.go:CheckAndUpdate (L481)` |
+| **CTN-024** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:LoadChecksFile (L174)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:ProbeAll (L126)` |
 | **CTN-025** | `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:DefaultDiskStat (L94)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:DefaultInterfaceProvider (L118)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:ProbeAll (L135)` |
 | **CTN-026** | `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:DefaultNTPStatus (L99)`, `src/monitoring/ntp.go:ProbeAll (L185)` |
+| **CTN-027** | `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/certificates.go:probeTLS (L229)`, `src/monitoring/certificates.go:probePEMFile (L309)`, `src/monitoring/certificates.go:certErrorSample (L457)`, `src/monitoring/certificates.go:buildCertInfo (L504)`, `src/monitoring/monitoring.go:CertificateInfo (L171)` |
 | **DES-003** | `src/cli/core.go:Run (L48)` |
 | **DES-004** | `src/cli/core.go:Run (L48)` |
 | **DES-005** | `src/cli/management.go:upgrade (L56)`, `src/cli/management.go:uninstall (L99)` |
 | **DES-006** | `src/cli/version_check.go:checkVersions (L156)` |
 | **DES-007** | `src/cli/version_check.go:checkVersions (L156)` |
 | **DES-008** | `src/cli/version_check.go:notify (L33)` |
-| **DES-010** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:sectionNames (L571)`, `src/cli/config.go:names (L581)` |
+| **DES-010** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:sectionNames (L594)`, `src/cli/config.go:names (L604)` |
 | **DES-012** | `src/cli/render.go:write (L53)`, `src/cli/render.go:render (L171)` |
 | **DES-013** | `src/cli/management_test.go:TestDisplayWidthAndVersionTuples (L97)`, `src/cli/render.go:table (L13)` |
-| **DES-014** | `src/cli/config.go:persist (L906)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
+| **DES-014** | `src/cli/config.go:persist (L932)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
 | **DES-053** | `src/cli/render.go:table (L13)` |
 | **DES-054** | `src/cli/render.go:table (L13)` |
 | **DES-055** | `src/cli/render.go:table (L13)` |
 | **DES-056** | `src/cli/render.go:table (L13)` |
-| **DES-058** | `src/cli/config.go:resolve (L700)`, `src/cli/config.go:LoadServiceConfig (L797)` |
+| **DES-058** | `src/cli/config.go:resolve (L723)`, `src/cli/config.go:LoadServiceConfig (L820)` |
 | **DES-072** | `src/cli/core.go:Version (L23)` |
-| **DES-101** | `src/cli/config.go:isDefault (L480)`, `src/cli/config.go:prune (L636)`, `src/cli/config.go:update (L970)` |
+| **DES-101** | `src/cli/config.go:isDefault (L503)`, `src/cli/config.go:prune (L659)`, `src/cli/config.go:update (L996)` |
 | **DES-102** | `src/cli/render.go:table (L13)` |
-| **DES-105** | `src/service/config.go:Config (L22)`, `src/service/pidfile.go:PIDFile (L16)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/syslog.go:Logger (L17)` |
-| **DES-106** | `src/service/supervisor.go:SystemMetrics (L562)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)` |
+| **DES-105** | `src/service/config.go:Config (L22)`, `src/service/pidfile.go:PIDFile (L16)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/syslog.go:Logger (L17)` |
+| **DES-106** | `src/service/supervisor.go:SystemMetrics (L571)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)` |
 | **DES-107** | `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **DES-108** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:asInt (L461)`, `src/cli/config.go:isDefault (L480)`, `src/cli/config.go:validateValue (L493)`, `src/cli/config.go:parseCLIValue (L519)`, `src/cli/config.go:validate (L607)`, `src/cli/config.go:prune (L636)`, `src/cli/config.go:effective (L663)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/cli/config.go:update (L970)` |
+| **DES-108** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:asInt (L484)`, `src/cli/config.go:isDefault (L503)`, `src/cli/config.go:validateValue (L516)`, `src/cli/config.go:parseCLIValue (L542)`, `src/cli/config.go:validate (L630)`, `src/cli/config.go:prune (L659)`, `src/cli/config.go:effective (L686)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/cli/config.go:update (L996)` |
 | **DES-109** | `src/cli/render.go:printNode (L69)`, `src/cli/render.go:infoNode (L107)`, `src/cli/render.go:render (L171)` |
-| **DES-110** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/pidfile.go:Path (L75)`, `src/service/pidfile.go:PID (L87)`, `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Run (L408)` |
-| **DES-111** | `src/service/supervisor.go:Run (L408)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:UsingSyslog (L101)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:Close (L145)`, `src/service/syslog.go:log (L161)`, `src/service/syslog.go:writeFallback (L187)`, `src/service/syslog.go:writeFallbackLocked (L195)` |
-| **DES-112** | `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:Threads (L547)`, `src/service/supervisor.go:setWorkerState (L743)`, `src/web/rest_server.go:ThreadSnapshot (L22)` |
+| **DES-110** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/pidfile.go:Path (L75)`, `src/service/pidfile.go:PID (L87)`, `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Run (L417)` |
+| **DES-111** | `src/service/supervisor.go:Run (L417)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:UsingSyslog (L101)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:Close (L145)`, `src/service/syslog.go:log (L161)`, `src/service/syslog.go:writeFallback (L187)`, `src/service/syslog.go:writeFallbackLocked (L195)` |
+| **DES-112** | `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:Threads (L556)`, `src/service/supervisor.go:setWorkerState (L752)`, `src/web/rest_server.go:ThreadSnapshot (L22)` |
 | **DES-113** | `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)`, `src/web/rest_server.go:corsMiddleware (L220)` |
 | **DES-114** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/sw.js:CACHE_NAME (L8)`, `src/web/http_server.go:HTTPConfig (L27)` |
 | **DES-117** | `src/updater/updater.go:checkDirWritable (L675)` |
-| **DES-119** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:ListenAddr (L147)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:AppStatus (L512)`, `src/service/supervisor.go:ListenAddress (L647)`, `src/service/supervisor.go:HTTPAddress (L658)`, `src/service/supervisor.go:RESTAddress (L700)` |
-| **DES-120** | `src/monitoring/monitoring.go:LogSink (L38)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:Module (L223)`, `src/monitoring/monitoring.go:Registry (L256)`, `src/monitoring/monitoring.go:NewRegistry (L267)`, `src/monitoring/monitoring.go:Register (L278)`, `src/monitoring/monitoring.go:Modules (L296)`, `src/monitoring/monitoring.go:RunnerOptions (L310)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:NewRunner (L344)`, `src/monitoring/monitoring.go:SetLogger (L401)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:NewSystemctlModule (L66)`, `src/monitoring/systemctl.go:Name (L78)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/monitoring/systemctl.go:Probe (L98)` |
-| **DES-121** | `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:cloneSample (L175)`, `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/monitoring/monitoring.go:Snapshot (L210)`, `src/monitoring/monitoring.go:RunnerOptions (L310)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:NewRunner (L344)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/monitoring.go:publishSample (L669)`, `src/monitoring/monitoring.go:probeModuleIsolated (L791)`, `src/monitoring/monitoring.go:Snapshot (L840)`, `src/monitoring/monitoring.go:probeTimeoutForModule (L915)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)`, `src/service/supervisor.go:MonitoringStatus (L571)` |
-| **DES-122** | `src/alerting/engine.go:LogSink (L72)`, `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:AlertKeySnapshot (L165)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:NewEngine (L285)`, `src/alerting/engine.go:SetLogger (L345)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/engine.go:Snapshot (L1008)`, `src/alerting/engine.go:recordEventLocked (L1172)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/service/supervisor.go:AlertingStatus (L580)` |
-| **DES-123** | `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:NewEngine (L285)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)` |
-| **DES-124** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/supervisor.go:Now (L635)` |
-| **DES-125** | `src/alerting/engine.go:Run (L478)`, `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:RunnerOptions (L310)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/monitoring.go:publishSample (L669)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **DES-126** | `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:Snapshot (L1008)`, `src/monitoring/monitoring.go:Snapshot (L210)`, `src/monitoring/monitoring.go:Snapshot (L840)`, `src/service/supervisor.go:MonitoringStatus (L571)`, `src/service/supervisor.go:AlertingStatus (L580)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **DES-127** | `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:NewEngine (L285)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/alerting/engine.go:SubscribeWebPush (L424)`, `src/alerting/engine.go:UnsubscribeWebPush (L457)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:StatePath (L188)`, `src/alerting/webpush.go:PublicKey (L199)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/alerting/webpush.go:Subscriptions (L221)`, `src/alerting/webpush.go:Secrets (L234)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:Unsubscribe (L377)`, `src/alerting/webpush.go:RemoveEndpoints (L414)`, `src/alerting/webpush.go:persistLocked (L456)`, `src/service/supervisor.go:SubscribeWebPush (L599)`, `src/service/supervisor.go:UnsubscribeWebPush (L609)` |
-| **DES-128** | `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:NewEngine (L285)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/webpush.go:ErrSubscriptionGone (L59)`, `src/alerting/webpush.go:WebPushPayload (L90)`, `src/alerting/webpush.go:keyPair (L255)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:deriveAES128GCMKeys (L631)`, `src/alerting/webpush.go:hkdfExtractSHA256 (L647)`, `src/alerting/webpush.go:hkdfExpandSHA256 (L658)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)` |
-| **DES-129** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/pushover.go:RedactSecretList (L99)` |
+| **DES-119** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:ListenAddr (L147)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:AppStatus (L521)`, `src/service/supervisor.go:ListenAddress (L656)`, `src/service/supervisor.go:HTTPAddress (L667)`, `src/service/supervisor.go:RESTAddress (L709)` |
+| **DES-120** | `src/monitoring/monitoring.go:LogSink (L38)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:Module (L258)`, `src/monitoring/monitoring.go:Registry (L298)`, `src/monitoring/monitoring.go:NewRegistry (L309)`, `src/monitoring/monitoring.go:Register (L320)`, `src/monitoring/monitoring.go:Modules (L338)`, `src/monitoring/monitoring.go:RunnerOptions (L352)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:NewRunner (L386)`, `src/monitoring/monitoring.go:SetLogger (L446)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:NewSystemctlModule (L66)`, `src/monitoring/systemctl.go:Name (L78)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/monitoring/systemctl.go:Probe (L98)` |
+| **DES-121** | `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:cloneSample (L206)`, `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/monitoring/monitoring.go:Snapshot (L245)`, `src/monitoring/monitoring.go:RunnerOptions (L352)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:NewRunner (L386)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/monitoring.go:publishSample (L717)`, `src/monitoring/monitoring.go:probeModuleIsolated (L839)`, `src/monitoring/monitoring.go:Snapshot (L888)`, `src/monitoring/monitoring.go:probeTimeoutForModule (L963)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)`, `src/service/supervisor.go:MonitoringStatus (L580)` |
+| **DES-122** | `src/alerting/engine.go:LogSink (L72)`, `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:AlertKeySnapshot (L165)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:NewEngine (L286)`, `src/alerting/engine.go:SetLogger (L346)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:Snapshot (L1025)`, `src/alerting/engine.go:recordEventLocked (L1189)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/service/supervisor.go:AlertingStatus (L589)` |
+| **DES-123** | `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:NewEngine (L286)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Endpoint (L76)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)` |
+| **DES-124** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/supervisor.go:Now (L644)` |
+| **DES-125** | `src/alerting/engine.go:Run (L479)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:RunnerOptions (L352)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/monitoring.go:publishSample (L717)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **DES-126** | `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:Snapshot (L1025)`, `src/monitoring/monitoring.go:Snapshot (L245)`, `src/monitoring/monitoring.go:Snapshot (L888)`, `src/service/supervisor.go:MonitoringStatus (L580)`, `src/service/supervisor.go:AlertingStatus (L589)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **DES-127** | `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:NewEngine (L286)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/alerting/engine.go:SubscribeWebPush (L425)`, `src/alerting/engine.go:UnsubscribeWebPush (L458)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:StatePath (L188)`, `src/alerting/webpush.go:PublicKey (L199)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/alerting/webpush.go:Subscriptions (L221)`, `src/alerting/webpush.go:Secrets (L234)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:Unsubscribe (L377)`, `src/alerting/webpush.go:RemoveEndpoints (L414)`, `src/alerting/webpush.go:persistLocked (L456)`, `src/service/supervisor.go:SubscribeWebPush (L608)`, `src/service/supervisor.go:UnsubscribeWebPush (L618)` |
+| **DES-128** | `src/alerting/engine.go:EngineOptions (L222)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:NewEngine (L286)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/webpush.go:ErrSubscriptionGone (L59)`, `src/alerting/webpush.go:WebPushPayload (L90)`, `src/alerting/webpush.go:keyPair (L255)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:deriveAES128GCMKeys (L631)`, `src/alerting/webpush.go:hkdfExtractSHA256 (L647)`, `src/alerting/webpush.go:hkdfExpandSHA256 (L658)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)` |
+| **DES-129** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/pushover.go:RedactSecretList (L99)` |
 | **DES-130** | `src/web/assets/sw.js:CACHE_NAME (L8)`, `src/web/assets/sw.js:isBypassPath (L27)`, `src/web/assets/sw.js:isImmutableIconPath (L41)`, `src/web/assets/sw.js:isShellAssetPath (L55)` |
-| **DES-132** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:setBar (L839)` |
-| **DES-133** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Storage (L667)`, `src/storage/database.go:LogSink (L42)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:normalized (L73)`, `src/storage/database.go:Stats (L101)`, `src/storage/database.go:StoreOptions (L125)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:NewStore (L159)`, `src/storage/database.go:SetLogger (L178)`, `src/storage/database.go:getLogger (L186)`, `src/storage/database.go:Path (L197)`, `src/storage/database.go:saveInterval (L205)`, `src/storage/database.go:UpdateConfig (L614)`, `src/storage/database.go:Run (L635)`, `src/storage/database.go:Stats (L670)` |
+| **DES-132** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:setBar (L944)` |
+| **DES-133** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Storage (L676)`, `src/storage/database.go:LogSink (L42)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:normalized (L73)`, `src/storage/database.go:Stats (L101)`, `src/storage/database.go:StoreOptions (L125)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:NewStore (L159)`, `src/storage/database.go:SetLogger (L178)`, `src/storage/database.go:getLogger (L186)`, `src/storage/database.go:Path (L197)`, `src/storage/database.go:saveInterval (L205)`, `src/storage/database.go:UpdateConfig (L614)`, `src/storage/database.go:Run (L635)`, `src/storage/database.go:Stats (L670)` |
 | **DES-134** | `src/storage/database.go:Point (L92)`, `src/storage/database.go:StoreOptions (L125)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:NewStore (L159)`, `src/storage/database.go:Record (L218)`, `src/storage/database.go:RecordBatch (L239)`, `src/storage/database.go:recordLocked (L265)`, `src/storage/database.go:Query (L296)`, `src/storage/database.go:SeriesNames (L330)`, `src/storage/database.go:Purge (L348)`, `src/storage/database.go:purgeLocked (L360)`, `src/storage/database.go:normalizePoints (L388)` |
 | **DES-135** | `src/storage/database.go:Stats (L101)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Load (L421)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:SaveIfDirty (L504)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:writeEnvelopeAtomic (L562)` |
-| **DES-136** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:Storage (L667)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Run (L635)` |
-| **DES-137** | `src/monitoring/monitoring.go:RunnerOptions (L310)`, `src/monitoring/monitoring.go:History (L385)`, `src/monitoring/resources.go:MetricPoint (L26)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourceReading (L44)`, `src/monitoring/resources.go:ResourceSampler (L61)`, `src/monitoring/resources.go:ResourcesModuleOptions (L67)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Name (L106)`, `src/monitoring/resources.go:Enabled (L116)`, `src/monitoring/resources.go:Probe (L139)` |
-| **DES-138** | `src/monitoring/disk.go:Interval (L131)`, `src/monitoring/dns.go:Interval (L106)`, `src/monitoring/files.go:Interval (L109)`, `src/monitoring/http_tls.go:Interval (L106)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/monitoring/monitoring.go:Snapshot (L210)`, `src/monitoring/monitoring.go:ScheduledModule (L233)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:NewRunner (L344)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/monitoring.go:Snapshot (L840)`, `src/monitoring/monitoring.go:moduleInterval (L904)`, `src/monitoring/monitoring.go:probeTimeoutForModule (L915)`, `src/monitoring/monitoring.go:durationToSeconds (L926)`, `src/monitoring/network.go:Interval (L174)`, `src/monitoring/ntp.go:Interval (L146)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Interval (L126)`, `src/monitoring/sockets.go:Interval (L112)`, `src/monitoring/sysctl.go:Interval (L100)`, `src/monitoring/systemd_units.go:Interval (L89)` |
-| **DES-139** | `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourceSampler (L61)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:RecordBatch (L117)`, `src/service/supervisor.go:Query (L126)`, `src/service/supervisor.go:newProcResourceSampler (L143)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/supervisor.go:MonitoringHistory (L688)` |
-| **DES-140** | `src/service/supervisor.go:MonitoringHistory (L688)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryMetricStats (L38)`, `src/web/history.go:HistorySeriesSummary (L49)`, `src/web/history.go:HistoryBucket (L61)`, `src/web/history.go:HistorySummary (L75)`, `src/web/history.go:HistoryRawCounts (L85)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:parseHistoryQuery (L207)`, `src/web/history.go:parseHistoryTimestamp (L282)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **DES-141** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:createSvgEl (L864)`, `src/web/assets/app.js:renderHistoryChart (L1159)`, `src/web/assets/app.js:initHistoryControls (L1579)` |
-| **DES-142** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:initHistoryControls (L1579)` |
-| **DES-143** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:EnqueueLifecycle (L501)`, `src/alerting/engine.go:EnqueueLifecycleWait (L529)`, `src/alerting/engine.go:handleLifecycleRequest (L558)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/engine.go:formatLifecycleMessage (L1108)`, `src/alerting/engine.go:isLifecycleEvent (L1126)`, `src/alerting/engine.go:collectAlertingSecrets (L1144)`, `src/alerting/webpush.go:Send (L721)` |
-| **DES-144** | `src/service/supervisor.go:Run (L408)` |
-| **DES-145** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:AutoUpdater (L676)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:LogSink (L54)`, `src/updater/updater.go:CommandRunner (L69)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:normalized (L94)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:EscapeModulePath (L253)`, `src/updater/updater.go:VersionTuple (L272)`, `src/updater/updater.go:CompareVersions (L292)`, `src/updater/updater.go:SetLogger (L328)`, `src/updater/updater.go:Config (L346)`, `src/updater/updater.go:UpdateConfig (L357)`, `src/updater/updater.go:effectiveInterval (L371)`, `src/updater/updater.go:LatestURL (L387)`, `src/updater/updater.go:FetchLatestVersion (L397)`, `src/updater/updater.go:ResolveGoBinary (L462)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:verifyStagedBinary (L655)` |
-| **DES-146** | `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:AutoUpdater (L676)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:UpdateConfig (L357)`, `src/updater/updater.go:Run (L611)` |
+| **DES-136** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:Storage (L676)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Run (L635)` |
+| **DES-137** | `src/monitoring/monitoring.go:RunnerOptions (L352)`, `src/monitoring/monitoring.go:History (L430)`, `src/monitoring/resources.go:MetricPoint (L26)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourceReading (L44)`, `src/monitoring/resources.go:ResourceSampler (L61)`, `src/monitoring/resources.go:ResourcesModuleOptions (L67)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Name (L106)`, `src/monitoring/resources.go:Enabled (L116)`, `src/monitoring/resources.go:Probe (L139)` |
+| **DES-138** | `src/monitoring/certificates.go:Interval (L140)`, `src/monitoring/disk.go:Interval (L131)`, `src/monitoring/dns.go:Interval (L106)`, `src/monitoring/files.go:Interval (L109)`, `src/monitoring/http_tls.go:Interval (L106)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/monitoring/monitoring.go:Snapshot (L245)`, `src/monitoring/monitoring.go:ScheduledModule (L268)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:NewRunner (L386)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/monitoring.go:Snapshot (L888)`, `src/monitoring/monitoring.go:moduleInterval (L952)`, `src/monitoring/monitoring.go:probeTimeoutForModule (L963)`, `src/monitoring/monitoring.go:durationToSeconds (L974)`, `src/monitoring/network.go:Interval (L174)`, `src/monitoring/ntp.go:Interval (L146)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Interval (L126)`, `src/monitoring/sockets.go:Interval (L112)`, `src/monitoring/sysctl.go:Interval (L100)`, `src/monitoring/systemd_units.go:Interval (L89)` |
+| **DES-139** | `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourceSampler (L61)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:RecordBatch (L119)`, `src/service/supervisor.go:Query (L128)`, `src/service/supervisor.go:newProcResourceSampler (L145)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/supervisor.go:MonitoringHistory (L697)` |
+| **DES-140** | `src/service/supervisor.go:MonitoringHistory (L697)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryMetricStats (L38)`, `src/web/history.go:HistorySeriesSummary (L49)`, `src/web/history.go:HistoryBucket (L61)`, `src/web/history.go:HistorySummary (L75)`, `src/web/history.go:HistoryRawCounts (L85)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:parseHistoryQuery (L207)`, `src/web/history.go:parseHistoryTimestamp (L282)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **DES-141** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:createSvgEl (L969)`, `src/web/assets/app.js:renderHistoryChart (L1264)`, `src/web/assets/app.js:initHistoryControls (L1684)` |
+| **DES-142** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:initHistoryControls (L1684)` |
+| **DES-143** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:EnqueueLifecycle (L502)`, `src/alerting/engine.go:EnqueueLifecycleWait (L530)`, `src/alerting/engine.go:handleLifecycleRequest (L559)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/engine.go:formatLifecycleMessage (L1125)`, `src/alerting/engine.go:isLifecycleEvent (L1143)`, `src/alerting/engine.go:collectAlertingSecrets (L1161)`, `src/alerting/webpush.go:Send (L721)` |
+| **DES-144** | `src/service/supervisor.go:Run (L417)` |
+| **DES-145** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:AutoUpdater (L685)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:LogSink (L54)`, `src/updater/updater.go:CommandRunner (L69)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:normalized (L94)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:EscapeModulePath (L253)`, `src/updater/updater.go:VersionTuple (L272)`, `src/updater/updater.go:CompareVersions (L292)`, `src/updater/updater.go:SetLogger (L328)`, `src/updater/updater.go:Config (L346)`, `src/updater/updater.go:UpdateConfig (L357)`, `src/updater/updater.go:effectiveInterval (L371)`, `src/updater/updater.go:LatestURL (L387)`, `src/updater/updater.go:FetchLatestVersion (L397)`, `src/updater/updater.go:ResolveGoBinary (L462)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:verifyStagedBinary (L655)` |
+| **DES-146** | `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:AutoUpdater (L685)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:UpdateConfig (L357)`, `src/updater/updater.go:Run (L611)` |
 | **DES-147** | `src/updater/updater.go:CommandRunner (L69)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:buildInstallEnv (L691)`, `src/updater/updater.go:defaultCommandRunner (L705)`, `src/updater/updater.go:replaceBinariesAtomic (L724)`, `src/updater/updater.go:stageTempBinary (L764)` |
-| **DES-148** | `src/alerting/engine.go:EnqueueLifecycleWait (L529)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:isLifecycleEvent (L1126)`, `src/alerting/webpush.go:Send (L721)` |
-| **DES-149** | `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/monitoring/monitoring.go:MultiProbeModule (L241)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/monitoring.go:runMultiModule (L618)`, `src/monitoring/monitoring.go:publishSample (L669)`, `src/monitoring/monitoring.go:probeMultiIsolated (L687)`, `src/monitoring/monitoring.go:aggregateSamples (L735)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)` |
-| **DES-150** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:Clone (L90)`, `src/monitoring/checks_config.go:LoadChecksFile (L169)`, `src/monitoring/checks_config.go:ParseChecksJSON (L203)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L233)`, `src/monitoring/checks_config.go:validateSystemdUnits (L266)`, `src/monitoring/checks_config.go:validateHTTPTLS (L296)`, `src/monitoring/checks_config.go:validateDNS (L370)`, `src/monitoring/checks_config.go:validateSockets (L424)`, `src/monitoring/checks_config.go:validateNetwork (L464)`, `src/monitoring/checks_config.go:validateSysctl (L512)`, `src/monitoring/checks_config.go:validateDisk (L558)`, `src/monitoring/checks_config.go:validateNTP (L588)`, `src/monitoring/checks_config.go:validateFiles (L603)`, `src/monitoring/checks_config.go:validatePortString (L649)`, `src/monitoring/checks_config.go:normalizeHostPort (L659)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:ConfigurableModule (L248)` |
+| **DES-148** | `src/alerting/engine.go:EnqueueLifecycleWait (L530)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:isLifecycleEvent (L1143)`, `src/alerting/webpush.go:Send (L721)` |
+| **DES-149** | `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:Probe (L179)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/monitoring/monitoring.go:MultiProbeModule (L276)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/monitoring.go:runMultiModule (L666)`, `src/monitoring/monitoring.go:publishSample (L717)`, `src/monitoring/monitoring.go:probeMultiIsolated (L735)`, `src/monitoring/monitoring.go:aggregateSamples (L783)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)` |
+| **DES-150** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:Clone (L91)`, `src/monitoring/checks_config.go:LoadChecksFile (L174)`, `src/monitoring/checks_config.go:ParseChecksJSON (L208)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L238)`, `src/monitoring/checks_config.go:validateSystemdUnits (L274)`, `src/monitoring/checks_config.go:validateHTTPTLS (L304)`, `src/monitoring/checks_config.go:validateDNS (L378)`, `src/monitoring/checks_config.go:validateSockets (L432)`, `src/monitoring/checks_config.go:validateNetwork (L472)`, `src/monitoring/checks_config.go:validateSysctl (L520)`, `src/monitoring/checks_config.go:validateDisk (L566)`, `src/monitoring/checks_config.go:validateNTP (L596)`, `src/monitoring/checks_config.go:validateFiles (L611)`, `src/monitoring/checks_config.go:validateCertificates (L657)`, `src/monitoring/checks_config.go:validatePortString (L718)`, `src/monitoring/checks_config.go:normalizeHostPort (L728)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:ConfigurableModule (L283)` |
 | **DES-151** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:SystemdUnitsModuleOptions (L34)`, `src/monitoring/systemd_units.go:NewSystemdUnitsModule (L46)`, `src/monitoring/systemd_units.go:Name (L69)`, `src/monitoring/systemd_units.go:Enabled (L79)`, `src/monitoring/systemd_units.go:UpdateChecks (L101)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)`, `src/monitoring/systemd_units.go:probeOne (L145)` |
 | **DES-152** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/http_tls.go:HTTPDialFunc (L31)`, `src/monitoring/http_tls.go:HTTPTLSModuleOptions (L36)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:Name (L86)`, `src/monitoring/http_tls.go:Enabled (L96)`, `src/monitoring/http_tls.go:UpdateChecks (L118)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:probeOne (L158)`, `src/monitoring/http_tls.go:readHTTP1Response (L355)`, `src/monitoring/http_tls.go:readChunkedBounded (L415)` |
 | **DES-153** | `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/dns.go:DNSLookupFunc (L22)`, `src/monitoring/dns.go:DNSDialFunc (L27)`, `src/monitoring/dns.go:DNSModuleOptions (L32)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:NewDNSModule (L58)`, `src/monitoring/dns.go:Name (L86)`, `src/monitoring/dns.go:Enabled (L96)`, `src/monitoring/dns.go:UpdateChecks (L118)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/dns.go:probeOne (L158)` |
-| **DES-154** | `src/service/supervisor.go:NewSupervisor (L241)` |
+| **DES-154** | `src/service/supervisor.go:NewSupervisor (L243)` |
 | **DES-155** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
-| **DES-156** | `src/monitoring/checks_config.go:validateSockets (L424)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModuleOptions (L40)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:NewSocketsModule (L70)`, `src/monitoring/sockets.go:Name (L92)`, `src/monitoring/sockets.go:Enabled (L102)`, `src/monitoring/sockets.go:UpdateChecks (L124)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sockets.go:evaluateSocketCheck (L202)`, `src/monitoring/sockets.go:readProcListeners (L321)`, `src/monitoring/sockets.go:parseProcNetTable (L365)`, `src/monitoring/sockets.go:parseProcHexAddr (L401)` |
-| **DES-157** | `src/monitoring/checks_config.go:validateNetwork (L464)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:InterfaceInfo (L43)`, `src/monitoring/network.go:InterfaceProvider (L52)`, `src/monitoring/network.go:NetworkModuleOptions (L57)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:NewNetworkModule (L91)`, `src/monitoring/network.go:DefaultInterfaceProvider (L118)`, `src/monitoring/network.go:Name (L154)`, `src/monitoring/network.go:Enabled (L164)`, `src/monitoring/network.go:UpdateChecks (L186)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/network.go:evaluateInterfaceCheck (L315)`, `src/monitoring/network.go:evaluateRouteCheck (L372)`, `src/monitoring/network.go:readProcRoutes (L442)`, `src/monitoring/network.go:parseProcRouteIPv4 (L487)` |
-| **DES-158** | `src/monitoring/checks_config.go:validateSysctl (L512)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModuleOptions (L34)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:NewSysctlModule (L58)`, `src/monitoring/sysctl.go:Name (L80)`, `src/monitoring/sysctl.go:Enabled (L90)`, `src/monitoring/sysctl.go:UpdateChecks (L112)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/sysctl.go:probeOne (L153)`, `src/monitoring/sysctl.go:resolveSysctlPaths (L265)` |
-| **DES-159** | `src/monitoring/checks_config.go:validateDisk (L558)`, `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskUsage (L34)`, `src/monitoring/disk.go:DiskStatFunc (L42)`, `src/monitoring/disk.go:DiskModuleOptions (L47)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:NewDiskModule (L71)`, `src/monitoring/disk.go:DefaultDiskStat (L94)`, `src/monitoring/disk.go:Name (L111)`, `src/monitoring/disk.go:Enabled (L121)`, `src/monitoring/disk.go:UpdateChecks (L143)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/disk.go:probeOne (L183)` |
-| **DES-160** | `src/monitoring/disk.go:UpdateChecks (L143)`, `src/monitoring/network.go:UpdateChecks (L186)`, `src/monitoring/sockets.go:UpdateChecks (L124)`, `src/monitoring/sysctl.go:UpdateChecks (L112)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **DES-161** | `src/monitoring/checks_config.go:validateNTP (L588)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPClockStatus (L35)`, `src/monitoring/ntp.go:NTPStatusFunc (L44)`, `src/monitoring/ntp.go:NTPModuleOptions (L49)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:NewNTPModule (L73)`, `src/monitoring/ntp.go:DefaultNTPStatus (L99)`, `src/monitoring/ntp.go:Name (L126)`, `src/monitoring/ntp.go:Enabled (L136)`, `src/monitoring/ntp.go:UpdateChecks (L158)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)` |
-| **DES-162** | `src/monitoring/checks_config.go:validateFiles (L603)`, `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModuleOptions (L50)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:NewFilesModule (L72)`, `src/monitoring/files.go:Name (L89)`, `src/monitoring/files.go:Enabled (L99)`, `src/monitoring/files.go:UpdateChecks (L121)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/files.go:probeOne (L161)`, `src/monitoring/files.go:probeJSONStatus (L300)`, `src/monitoring/files.go:lookupDotField (L427)`, `src/monitoring/files.go:parseJSONTimestamp (L446)`, `src/monitoring/files.go:jsonScalarEqual (L469)` |
-| **DES-163** | `src/monitoring/files.go:UpdateChecks (L121)`, `src/monitoring/ntp.go:UpdateChecks (L158)`, `src/service/supervisor.go:NewSupervisor (L241)` |
+| **DES-156** | `src/monitoring/checks_config.go:validateSockets (L432)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModuleOptions (L40)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:NewSocketsModule (L70)`, `src/monitoring/sockets.go:Name (L92)`, `src/monitoring/sockets.go:Enabled (L102)`, `src/monitoring/sockets.go:UpdateChecks (L124)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sockets.go:evaluateSocketCheck (L202)`, `src/monitoring/sockets.go:readProcListeners (L321)`, `src/monitoring/sockets.go:parseProcNetTable (L365)`, `src/monitoring/sockets.go:parseProcHexAddr (L401)` |
+| **DES-157** | `src/monitoring/checks_config.go:validateNetwork (L472)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:InterfaceInfo (L43)`, `src/monitoring/network.go:InterfaceProvider (L52)`, `src/monitoring/network.go:NetworkModuleOptions (L57)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:NewNetworkModule (L91)`, `src/monitoring/network.go:DefaultInterfaceProvider (L118)`, `src/monitoring/network.go:Name (L154)`, `src/monitoring/network.go:Enabled (L164)`, `src/monitoring/network.go:UpdateChecks (L186)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/network.go:evaluateInterfaceCheck (L315)`, `src/monitoring/network.go:evaluateRouteCheck (L372)`, `src/monitoring/network.go:readProcRoutes (L442)`, `src/monitoring/network.go:parseProcRouteIPv4 (L487)` |
+| **DES-158** | `src/monitoring/checks_config.go:validateSysctl (L520)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModuleOptions (L34)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:NewSysctlModule (L58)`, `src/monitoring/sysctl.go:Name (L80)`, `src/monitoring/sysctl.go:Enabled (L90)`, `src/monitoring/sysctl.go:UpdateChecks (L112)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/sysctl.go:probeOne (L153)`, `src/monitoring/sysctl.go:resolveSysctlPaths (L265)` |
+| **DES-159** | `src/monitoring/checks_config.go:validateDisk (L566)`, `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskUsage (L34)`, `src/monitoring/disk.go:DiskStatFunc (L42)`, `src/monitoring/disk.go:DiskModuleOptions (L47)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:NewDiskModule (L71)`, `src/monitoring/disk.go:DefaultDiskStat (L94)`, `src/monitoring/disk.go:Name (L111)`, `src/monitoring/disk.go:Enabled (L121)`, `src/monitoring/disk.go:UpdateChecks (L143)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/disk.go:probeOne (L183)` |
+| **DES-160** | `src/monitoring/disk.go:UpdateChecks (L143)`, `src/monitoring/network.go:UpdateChecks (L186)`, `src/monitoring/sockets.go:UpdateChecks (L124)`, `src/monitoring/sysctl.go:UpdateChecks (L112)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **DES-161** | `src/monitoring/checks_config.go:validateNTP (L596)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPClockStatus (L35)`, `src/monitoring/ntp.go:NTPStatusFunc (L44)`, `src/monitoring/ntp.go:NTPModuleOptions (L49)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:NewNTPModule (L73)`, `src/monitoring/ntp.go:DefaultNTPStatus (L99)`, `src/monitoring/ntp.go:Name (L126)`, `src/monitoring/ntp.go:Enabled (L136)`, `src/monitoring/ntp.go:UpdateChecks (L158)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)` |
+| **DES-162** | `src/monitoring/checks_config.go:validateFiles (L611)`, `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModuleOptions (L50)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:NewFilesModule (L72)`, `src/monitoring/files.go:Name (L89)`, `src/monitoring/files.go:Enabled (L99)`, `src/monitoring/files.go:UpdateChecks (L121)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/files.go:probeOne (L161)`, `src/monitoring/files.go:probeJSONStatus (L300)`, `src/monitoring/files.go:lookupDotField (L427)`, `src/monitoring/files.go:parseJSONTimestamp (L446)`, `src/monitoring/files.go:jsonScalarEqual (L469)` |
+| **DES-163** | `src/monitoring/files.go:UpdateChecks (L121)`, `src/monitoring/ntp.go:UpdateChecks (L158)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **DES-164** | `src/monitoring/certificates.go:CertDialFunc (L42)`, `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/certificates.go:CertificatesModuleOptions (L63)`, `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:NewCertificatesModule (L91)`, `src/monitoring/certificates.go:Name (L120)`, `src/monitoring/certificates.go:Enabled (L130)`, `src/monitoring/certificates.go:Interval (L140)`, `src/monitoring/certificates.go:UpdateChecks (L152)`, `src/monitoring/certificates.go:UpdateConfig (L164)`, `src/monitoring/certificates.go:Probe (L179)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/certificates.go:probeOne (L211)`, `src/monitoring/certificates.go:probeTLS (L229)`, `src/monitoring/certificates.go:probePEMFile (L309)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:ConfigAwareModule (L290)` |
+| **DES-165** | `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/certificates.go:probeTLS (L229)`, `src/monitoring/certificates.go:probePEMFile (L309)`, `src/monitoring/certificates.go:classifyCertificate (L383)`, `src/monitoring/certificates.go:certErrorSample (L457)`, `src/monitoring/certificates.go:buildCertInfo (L504)`, `src/monitoring/monitoring.go:CertificateInfo (L171)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:cloneSample (L206)` |
+| **DES-166** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/certificates.go:UpdateChecks (L152)`, `src/monitoring/certificates.go:UpdateConfig (L164)`, `src/monitoring/checks_config.go:validateCertificates (L657)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:ConfigAwareModule (L290)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **DES-167** | `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:isExpiredCertificateSample (L1213)` |
+| **DES-168** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderCertificates (L671)` |
 | **PRJ-003** | `src/cli/core.go:Run (L48)` |
 | **PRJ-004** | `src/cli/core.go:Run (L48)` |
 | **PRJ-005** | `src/cli/core.go:Run (L48)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
 | **PRJ-006** | `src/cli/core.go:Run (L48)` |
-| **PRJ-010** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)` |
-| **PRJ-012** | `src/service/supervisor.go:AppStatus (L512)`, `src/service/supervisor.go:Threads (L547)`, `src/service/supervisor.go:SystemMetrics (L562)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/web/rest_server.go:ThreadSnapshot (L22)`, `src/web/rest_server.go:AppStatusSnapshot (L38)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **PRJ-010** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)` |
+| **PRJ-012** | `src/service/supervisor.go:AppStatus (L521)`, `src/service/supervisor.go:Threads (L556)`, `src/service/supervisor.go:SystemMetrics (L571)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/web/rest_server.go:ThreadSnapshot (L22)`, `src/web/rest_server.go:AppStatusSnapshot (L38)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
 | **PRJ-013** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/sw.js:CACHE_NAME (L8)` |
-| **PRJ-014** | `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:Module (L223)`, `src/monitoring/monitoring.go:Registry (L256)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:MonitoringStatus (L571)` |
-| **PRJ-015** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:AlertingStatus (L580)` |
-| **PRJ-016** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:Storage (L667)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:DefaultConfig (L63)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:NewStore (L159)`, `src/storage/database.go:Load (L421)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:SaveIfDirty (L504)`, `src/storage/database.go:Run (L635)` |
-| **PRJ-017** | `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:History (L385)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/supervisor.go:MonitoringHistory (L688)` |
-| **PRJ-018** | `src/service/supervisor.go:MonitoringHistory (L688)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderHistoryChart (L1159)`, `src/web/assets/app.js:fetchHistory (L1350)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **PRJ-019** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:EnqueueLifecycle (L501)`, `src/alerting/engine.go:EnqueueLifecycleWait (L529)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Run (L408)` |
-| **PRJ-020** | `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:AutoUpdater (L676)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:DefaultConfig (L85)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:Run (L611)` |
-| **PRJ-021** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:LoadChecksFile (L169)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:NewDNSModule (L58)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:MultiProbeModule (L241)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:NewSystemdUnitsModule (L46)`, `src/monitoring/systemd_units.go:ProbeAll (L126)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
-| **PRJ-022** | `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:NewDiskModule (L71)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:NewNetworkModule (L91)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:NewSocketsModule (L70)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:NewSysctlModule (L58)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **PRJ-023** | `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:NewFilesModule (L72)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:NewNTPModule (L73)`, `src/monitoring/ntp.go:ProbeAll (L185)`, `src/service/supervisor.go:NewSupervisor (L241)` |
+| **PRJ-014** | `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:Module (L258)`, `src/monitoring/monitoring.go:Registry (L298)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:MonitoringStatus (L580)` |
+| **PRJ-015** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:AlertingStatus (L589)` |
+| **PRJ-016** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:Storage (L676)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:DefaultConfig (L63)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:NewStore (L159)`, `src/storage/database.go:Load (L421)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:SaveIfDirty (L504)`, `src/storage/database.go:Run (L635)` |
+| **PRJ-017** | `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:History (L430)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/supervisor.go:MonitoringHistory (L697)` |
+| **PRJ-018** | `src/service/supervisor.go:MonitoringHistory (L697)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderHistoryChart (L1264)`, `src/web/assets/app.js:fetchHistory (L1455)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **PRJ-019** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:EnqueueLifecycle (L502)`, `src/alerting/engine.go:EnqueueLifecycleWait (L530)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Run (L417)` |
+| **PRJ-020** | `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:AutoUpdater (L685)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:DefaultConfig (L85)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:Run (L611)` |
+| **PRJ-021** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:LoadChecksFile (L174)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:NewDNSModule (L58)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:MultiProbeModule (L276)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:NewSystemdUnitsModule (L46)`, `src/monitoring/systemd_units.go:ProbeAll (L126)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
+| **PRJ-022** | `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:NewDiskModule (L71)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:NewNetworkModule (L91)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:NewSocketsModule (L70)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:NewSysctlModule (L58)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **PRJ-023** | `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:NewFilesModule (L72)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:NewNTPModule (L73)`, `src/monitoring/ntp.go:ProbeAll (L185)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **PRJ-024** | `src/alerting/engine.go:ProcessSample (L679)`, `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:NewCertificatesModule (L91)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:CertificateInfo (L171)`, `src/monitoring/monitoring.go:Sample (L189)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderCertificates (L671)` |
 | **REQ-001** | `src/cli/core.go:dispatch (L65)`, `src/cli/management.go:help (L15)` |
 | **REQ-002** | `src/cli/core.go:Version (L23)`, `src/cli/core.go:dispatch (L65)`, `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-003** | `src/cli/management.go:upgrade (L56)`, `src/cli/management_test.go:TestManagementCommands (L17)` |
@@ -4401,14 +4572,14 @@ import (
 | **REQ-013** | `src/cli/version_check.go:saveCache (L141)` |
 | **REQ-014** | `src/cli/version_check.go:networkError (L94)`, `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-015** | `src/cli/version_check.go:saveCache (L141)` |
-| **REQ-016** | `src/cli/config.go:compact (L541)`, `src/cli/config.go:effective (L663)`, `src/cli/config.go:configure (L1001)` |
-| **REQ-017** | `src/cli/config.go:parseCLIValue (L519)`, `src/cli/config.go:persist (L906)`, `src/cli/config.go:configure (L1001)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
-| **REQ-018** | `src/cli/config.go:persist (L906)`, `src/cli/config.go:configure (L1001)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
-| **REQ-019** | `src/cli/config.go:configure (L1001)`, `src/cli/render.go:printNode (L69)`, `src/cli/render.go:render (L171)` |
-| **REQ-020** | `src/cli/config.go:configure (L1001)`, `src/cli/render.go:infoNode (L107)`, `src/cli/render.go:render (L171)` |
-| **REQ-021** | `src/cli/config.go:configure (L1001)` |
-| **REQ-022** | `src/cli/config.go:resolve (L700)` |
-| **REQ-023** | `src/cli/config.go:jsonType (L552)`, `src/cli/config.go:validSurrogates (L732)`, `src/cli/config.go:load (L756)`, `src/cli/config.go:usage (L952)`, `src/cli/config.go:configure (L1001)`, `src/cli/core.go:fail (L132)` |
+| **REQ-016** | `src/cli/config.go:compact (L564)`, `src/cli/config.go:effective (L686)`, `src/cli/config.go:configure (L1027)` |
+| **REQ-017** | `src/cli/config.go:parseCLIValue (L542)`, `src/cli/config.go:persist (L932)`, `src/cli/config.go:configure (L1027)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
+| **REQ-018** | `src/cli/config.go:persist (L932)`, `src/cli/config.go:configure (L1027)`, `src/cli/management_test.go:TestAtomicFailure (L110)` |
+| **REQ-019** | `src/cli/config.go:configure (L1027)`, `src/cli/render.go:printNode (L69)`, `src/cli/render.go:render (L171)` |
+| **REQ-020** | `src/cli/config.go:configure (L1027)`, `src/cli/render.go:infoNode (L107)`, `src/cli/render.go:render (L171)` |
+| **REQ-021** | `src/cli/config.go:configure (L1027)` |
+| **REQ-022** | `src/cli/config.go:resolve (L723)` |
+| **REQ-023** | `src/cli/config.go:jsonType (L575)`, `src/cli/config.go:validSurrogates (L755)`, `src/cli/config.go:load (L779)`, `src/cli/config.go:usage (L978)`, `src/cli/config.go:configure (L1027)`, `src/cli/core.go:fail (L132)` |
 | **REQ-026** | `src/cli/version_check.go:colors (L23)`, `src/cli/version_check.go:notify (L33)` |
 | **REQ-027** | `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-028** | `src/cli/version_check.go:fetch (L62)` |
@@ -4426,112 +4597,118 @@ import (
 | **REQ-040** | `src/cli/version_check.go:colors (L23)` |
 | **REQ-041** | `src/cli/version_check.go:colors (L23)` |
 | **REQ-042** | `src/cli/config.go:schema (L51)` |
-| **REQ-043** | `src/cli/config.go:checkDisabled (L776)`, `src/cli/core.go:dispatch (L65)` |
-| **REQ-044** | `src/cli/config.go:checkDisabled (L776)` |
+| **REQ-043** | `src/cli/config.go:checkDisabled (L799)`, `src/cli/core.go:dispatch (L65)` |
+| **REQ-044** | `src/cli/config.go:checkDisabled (L799)` |
 | **REQ-045** | `src/cli/core.go:dispatch (L65)`, `src/cli/version_check.go:checkVersions (L156)` |
 | **REQ-046** | `src/cli/version_check.go:saveCache (L141)` |
 | **REQ-047** | `src/cli/management_test.go:TestDisplayWidthAndVersionTuples (L97)`, `src/cli/version_check.go:versionTuple (L113)`, `src/updater/updater.go:VersionTuple (L272)`, `src/updater/updater.go:CompareVersions (L292)` |
 | **REQ-048** | `src/cli/core.go:Run (L48)` |
-| **REQ-049** | `src/cli/config.go:isDefault (L480)`, `src/cli/config.go:prune (L636)` |
-| **REQ-050** | `src/cli/config.go:isDefault (L480)`, `src/cli/config.go:prune (L636)` |
-| **REQ-051** | `src/cli/config.go:prune (L636)` |
-| **REQ-052** | `src/cli/config.go:bootstrap (L940)` |
-| **REQ-053** | `src/cli/config.go:validateValue (L493)`, `src/cli/config.go:unknown (L591)`, `src/cli/config.go:validate (L607)`, `src/cli/config.go:effective (L663)`, `src/cli/config.go:LoadServiceConfig (L797)` |
-| **REQ-054** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L493)`, `src/cli/config.go:parseCLIValue (L519)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
-| **REQ-055** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L493)`, `src/cli/config.go:parseCLIValue (L519)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)` |
-| **REQ-056** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L493)`, `src/cli/config.go:parseCLIValue (L519)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ListenAddr (L147)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:ListenAddress (L647)` |
-| **REQ-057** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L493)`, `src/cli/config.go:parseCLIValue (L519)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
-| **REQ-058** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolvePIDFile (L117)` |
-| **REQ-059** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolveCORSOrigin (L135)`, `src/service/supervisor.go:CORSOrigin (L618)`, `src/web/rest_server.go:corsMiddleware (L220)` |
-| **REQ-060** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:dispatch (L65)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/supervisor.go:Run (L408)` |
-| **REQ-061** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:NewSupervisor (L241)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:Threads (L547)`, `src/service/supervisor.go:setWorkerState (L743)`, `src/web/rest_server.go:ThreadSnapshot (L22)` |
-| **REQ-062** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Run (L408)` |
-| **REQ-063** | `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:setWorkerState (L743)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:log (L161)` |
-| **REQ-064** | `src/cli/config.go:LoadServiceConfig (L797)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:ConfigLoader (L71)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)` |
-| **REQ-065** | `src/service/supervisor.go:ConfigLoader (L71)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)` |
-| **REQ-066** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/syslog.go:Close (L145)` |
-| **REQ-067** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/syslog.go:Close (L145)` |
-| **REQ-068** | `src/service/supervisor.go:ListenAddress (L647)`, `src/service/supervisor.go:HTTPAddress (L658)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:HTTPConfig (L27)` |
-| **REQ-069** | `src/service/supervisor.go:AppStatus (L512)`, `src/service/supervisor.go:Threads (L547)`, `src/service/supervisor.go:CORSOrigin (L618)`, `src/service/supervisor.go:Now (L635)`, `src/service/supervisor.go:ListenAddress (L647)`, `src/service/supervisor.go:RESTAddress (L700)`, `src/web/rest_server.go:ThreadSnapshot (L22)`, `src/web/rest_server.go:AppStatusSnapshot (L38)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)`, `src/web/rest_server.go:corsMiddleware (L220)` |
-| **REQ-070** | `src/service/supervisor.go:SystemMetrics (L562)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/sysinfo/metrics.go:computeCPU (L139)`, `src/sysinfo/metrics.go:readLoadAvg (L180)`, `src/sysinfo/metrics.go:readCPUSample (L206)`, `src/sysinfo/metrics.go:readMemInfo (L248)`, `src/sysinfo/metrics.go:readUptime (L322)` |
-| **REQ-071** | `src/service/supervisor.go:AppStatus (L512)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:setBar (L839)`, `src/web/rest_server.go:AppStatusSnapshot (L38)` |
-| **REQ-074** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
-| **REQ-075** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
-| **REQ-076** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
-| **REQ-077** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
-| **REQ-078** | `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:NewSystemctlModule (L66)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:normalizeSystemctlState (L200)` |
-| **REQ-079** | `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/monitoring.go:probeModuleIsolated (L791)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:formatProbeError (L215)` |
-| **REQ-080** | `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)` |
-| **REQ-081** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:ProcessSample (L677)` |
-| **REQ-082** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:ProcessSample (L677)` |
-| **REQ-083** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/engine.go:planNotificationLocked (L763)` |
-| **REQ-084** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/engine.go:planNotificationLocked (L763)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/engine.go:pruneSentLocked (L1183)` |
-| **REQ-085** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/engine.go:formatMessage (L1081)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)` |
-| **REQ-086** | `src/alerting/engine.go:PushoverConfigured (L124)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:ProcessSample (L677)`, `src/alerting/engine.go:planNotificationLocked (L763)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)` |
-| **REQ-087** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:SetLogger (L345)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/alerting/engine.go:Run (L478)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:SetLogger (L401)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:Run (L444)`, `src/service/supervisor.go:Supervisor (L203)` |
-| **REQ-088** | `src/alerting/engine.go:PushoverConfigured (L124)`, `src/alerting/engine.go:AlertKeySnapshot (L165)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:Snapshot (L1008)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/monitoring/monitoring.go:Snapshot (L210)`, `src/monitoring/monitoring.go:Snapshot (L840)`, `src/service/supervisor.go:MonitoringStatus (L571)`, `src/service/supervisor.go:AlertingStatus (L580)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **REQ-089** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/alerting/webpush.go:ErrWebPushDisabled (L64)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:DefaultConfig (L44)` |
-| **REQ-090** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:StatePath (L188)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:persistLocked (L456)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolveWebPushStateFile (L102)` |
-| **REQ-091** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:NewEngine (L285)`, `src/alerting/engine.go:UpdateConfig (L356)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)` |
-| **REQ-092** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:WebPushConfig (L390)`, `src/alerting/webpush.go:WebPushConfigSnapshot (L105)`, `src/alerting/webpush.go:PublicKey (L199)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/service/supervisor.go:WebPushConfig (L589)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **REQ-093** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:SubscribeWebPush (L424)`, `src/alerting/engine.go:UnsubscribeWebPush (L457)`, `src/alerting/webpush.go:ErrWebPushDisabled (L64)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:Unsubscribe (L377)`, `src/service/supervisor.go:SubscribeWebPush (L599)`, `src/service/supervisor.go:UnsubscribeWebPush (L609)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **REQ-094** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/webpush.go:ErrSubscriptionGone (L59)`, `src/alerting/webpush.go:WebPushPayload (L90)`, `src/alerting/webpush.go:Subscriptions (L221)`, `src/alerting/webpush.go:RemoveEndpoints (L414)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)` |
+| **REQ-049** | `src/cli/config.go:isDefault (L503)`, `src/cli/config.go:prune (L659)` |
+| **REQ-050** | `src/cli/config.go:isDefault (L503)`, `src/cli/config.go:prune (L659)` |
+| **REQ-051** | `src/cli/config.go:prune (L659)` |
+| **REQ-052** | `src/cli/config.go:bootstrap (L966)` |
+| **REQ-053** | `src/cli/config.go:validateValue (L516)`, `src/cli/config.go:unknown (L614)`, `src/cli/config.go:validate (L630)`, `src/cli/config.go:effective (L686)`, `src/cli/config.go:LoadServiceConfig (L820)` |
+| **REQ-054** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L516)`, `src/cli/config.go:parseCLIValue (L542)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
+| **REQ-055** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L516)`, `src/cli/config.go:parseCLIValue (L542)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)`, `src/service/syslog.go:ParseFacility (L31)`, `src/service/syslog.go:NewLogger (L67)` |
+| **REQ-056** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L516)`, `src/cli/config.go:parseCLIValue (L542)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ListenAddr (L147)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:ListenAddress (L656)` |
+| **REQ-057** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:validateValue (L516)`, `src/cli/config.go:parseCLIValue (L542)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
+| **REQ-058** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolvePIDFile (L117)` |
+| **REQ-059** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolveCORSOrigin (L135)`, `src/service/supervisor.go:CORSOrigin (L627)`, `src/web/rest_server.go:corsMiddleware (L220)` |
+| **REQ-060** | `src/cli/core.go:Run (L48)`, `src/cli/core.go:dispatch (L65)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:Options (L77)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/supervisor.go:Run (L417)` |
+| **REQ-061** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:NewSupervisor (L243)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:Threads (L556)`, `src/service/supervisor.go:setWorkerState (L752)`, `src/web/rest_server.go:ThreadSnapshot (L22)` |
+| **REQ-062** | `src/service/pidfile.go:PIDFile (L16)`, `src/service/pidfile.go:AcquirePIDFile (L29)`, `src/service/supervisor.go:Run (L417)` |
+| **REQ-063** | `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:setWorkerState (L752)`, `src/service/syslog.go:Logger (L17)`, `src/service/syslog.go:NewLogger (L67)`, `src/service/syslog.go:Info (L116)`, `src/service/syslog.go:Warning (L126)`, `src/service/syslog.go:Error (L136)`, `src/service/syslog.go:log (L161)` |
+| **REQ-064** | `src/cli/config.go:LoadServiceConfig (L820)`, `src/cli/core.go:serve (L108)`, `src/service/supervisor.go:ConfigLoader (L71)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)` |
+| **REQ-065** | `src/service/supervisor.go:ConfigLoader (L71)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)` |
+| **REQ-066** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/syslog.go:Close (L145)` |
+| **REQ-067** | `src/service/pidfile.go:Release (L99)`, `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/syslog.go:Close (L145)` |
+| **REQ-068** | `src/service/supervisor.go:ListenAddress (L656)`, `src/service/supervisor.go:HTTPAddress (L667)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/http_server.go:HTTPConfig (L27)` |
+| **REQ-069** | `src/service/supervisor.go:AppStatus (L521)`, `src/service/supervisor.go:Threads (L556)`, `src/service/supervisor.go:CORSOrigin (L627)`, `src/service/supervisor.go:Now (L644)`, `src/service/supervisor.go:ListenAddress (L656)`, `src/service/supervisor.go:RESTAddress (L709)`, `src/web/rest_server.go:ThreadSnapshot (L22)`, `src/web/rest_server.go:AppStatusSnapshot (L38)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)`, `src/web/rest_server.go:corsMiddleware (L220)` |
+| **REQ-070** | `src/service/supervisor.go:SystemMetrics (L571)`, `src/sysinfo/metrics.go:LoadAvg (L21)`, `src/sysinfo/metrics.go:CPUStats (L31)`, `src/sysinfo/metrics.go:MemoryStats (L43)`, `src/sysinfo/metrics.go:SystemMetrics (L59)`, `src/sysinfo/metrics.go:Collector (L79)`, `src/sysinfo/metrics.go:NewCollector (L92)`, `src/sysinfo/metrics.go:Collect (L104)`, `src/sysinfo/metrics.go:computeCPU (L139)`, `src/sysinfo/metrics.go:readLoadAvg (L180)`, `src/sysinfo/metrics.go:readCPUSample (L206)`, `src/sysinfo/metrics.go:readMemInfo (L248)`, `src/sysinfo/metrics.go:readUptime (L322)` |
+| **REQ-071** | `src/service/supervisor.go:AppStatus (L521)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:setBar (L944)`, `src/web/rest_server.go:AppStatusSnapshot (L38)` |
+| **REQ-074** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/systemctl.go:Enabled (L88)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
+| **REQ-075** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
+| **REQ-076** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
+| **REQ-077** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)` |
+| **REQ-078** | `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:NewSystemctlModule (L66)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:normalizeSystemctlState (L200)` |
+| **REQ-079** | `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/monitoring.go:probeModuleIsolated (L839)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:DefaultCommandRunner (L36)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:formatProbeError (L215)` |
+| **REQ-080** | `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/systemctl.go:CommandRunner (L26)`, `src/monitoring/systemctl.go:SystemctlModule (L56)`, `src/monitoring/systemctl.go:Probe (L98)`, `src/monitoring/systemctl.go:collectFailedUnits (L167)` |
+| **REQ-081** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:ProcessSample (L679)` |
+| **REQ-082** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:ProcessSample (L679)` |
+| **REQ-083** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:planNotificationLocked (L771)` |
+| **REQ-084** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:planNotificationLocked (L771)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/engine.go:pruneSentLocked (L1200)` |
+| **REQ-085** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/engine.go:formatMessage (L1098)`, `src/alerting/pushover.go:PushoverMessage (L33)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:NewPushoverClient (L56)`, `src/alerting/pushover.go:Send (L129)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:Send (L721)` |
+| **REQ-086** | `src/alerting/engine.go:PushoverConfigured (L124)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:planNotificationLocked (L771)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/pushover.go:PushoverClient (L44)`, `src/alerting/pushover.go:RedactSecrets (L88)`, `src/alerting/pushover.go:RedactSecretList (L99)`, `src/alerting/pushover.go:Send (L129)` |
+| **REQ-087** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:SetLogger (L346)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/alerting/engine.go:Run (L479)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:SetLogger (L446)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:Run (L492)`, `src/service/supervisor.go:Supervisor (L205)` |
+| **REQ-088** | `src/alerting/engine.go:PushoverConfigured (L124)`, `src/alerting/engine.go:AlertKeySnapshot (L165)`, `src/alerting/engine.go:Event (L182)`, `src/alerting/engine.go:Snapshot (L198)`, `src/alerting/engine.go:Snapshot (L1025)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/monitoring/monitoring.go:Snapshot (L245)`, `src/monitoring/monitoring.go:Snapshot (L888)`, `src/service/supervisor.go:MonitoringStatus (L580)`, `src/service/supervisor.go:AlertingStatus (L589)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **REQ-089** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:DefaultConfig (L102)`, `src/alerting/engine.go:normalized (L130)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/alerting/webpush.go:ErrWebPushDisabled (L64)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:DefaultConfig (L44)` |
+| **REQ-090** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)`, `src/alerting/webpush.go:StatePath (L188)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:persistLocked (L456)`, `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolveWebPushStateFile (L102)` |
+| **REQ-091** | `src/alerting/engine.go:Config (L82)`, `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:NewEngine (L286)`, `src/alerting/engine.go:UpdateConfig (L357)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:NewWebPushStore (L136)` |
+| **REQ-092** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:WebPushConfig (L391)`, `src/alerting/webpush.go:WebPushConfigSnapshot (L105)`, `src/alerting/webpush.go:PublicKey (L199)`, `src/alerting/webpush.go:SubscriberCount (L210)`, `src/service/supervisor.go:WebPushConfig (L598)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **REQ-093** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:SubscribeWebPush (L425)`, `src/alerting/engine.go:UnsubscribeWebPush (L458)`, `src/alerting/webpush.go:ErrWebPushDisabled (L64)`, `src/alerting/webpush.go:WebPushKeys (L70)`, `src/alerting/webpush.go:WebPushSubscription (L79)`, `src/alerting/webpush.go:WebPushStore (L122)`, `src/alerting/webpush.go:ValidateWebPushSubscription (L290)`, `src/alerting/webpush.go:Subscribe (L338)`, `src/alerting/webpush.go:Unsubscribe (L377)`, `src/service/supervisor.go:SubscribeWebPush (L608)`, `src/service/supervisor.go:UnsubscribeWebPush (L618)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **REQ-094** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/webpush.go:ErrSubscriptionGone (L59)`, `src/alerting/webpush.go:WebPushPayload (L90)`, `src/alerting/webpush.go:Subscriptions (L221)`, `src/alerting/webpush.go:RemoveEndpoints (L414)`, `src/alerting/webpush.go:BuildVAPIDAuthHeader (L516)`, `src/alerting/webpush.go:EncryptWebPushPayload (L568)`, `src/alerting/webpush.go:WebPushClient (L689)`, `src/alerting/webpush.go:NewWebPushClient (L700)`, `src/alerting/webpush.go:Send (L721)` |
 | **REQ-095** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:safeReadCookie (L105)`, `src/web/assets/app.js:safeWriteCookie (L128)`, `src/web/assets/app.js:readPersistentPref (L142)`, `src/web/assets/app.js:writePersistentPref (L158)`, `src/web/assets/app.js:applyTheme (L177)`, `src/web/assets/app.js:initTheme (L217)` |
 | **REQ-096** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:safeReadCookie (L105)`, `src/web/assets/app.js:safeWriteCookie (L128)`, `src/web/assets/app.js:readPersistentPref (L142)`, `src/web/assets/app.js:writePersistentPref (L158)`, `src/web/assets/app.js:applyActiveTab (L259)`, `src/web/assets/app.js:initMobileTabs (L292)` |
 | **REQ-097** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/sw.js:CACHE_NAME (L8)`, `src/web/assets/sw.js:isImmutableIconPath (L41)`, `src/web/assets/sw.js:resolveScopeUrl (L71)` |
-| **REQ-098** | `src/alerting/webpush.go:WebPushPayload (L90)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:maybeEmitForegroundFallback (L608)`, `src/web/assets/sw.js:CACHE_NAME (L8)`, `src/web/assets/sw.js:isBypassPath (L27)`, `src/web/assets/sw.js:isImmutableIconPath (L41)`, `src/web/assets/sw.js:isShellAssetPath (L55)`, `src/web/assets/sw.js:resolveScopeUrl (L71)` |
-| **REQ-099** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:DefaultConfig (L63)`, `src/storage/database.go:normalized (L73)` |
-| **REQ-100** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolveDatabaseFile (L88)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Path (L197)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:writeEnvelopeAtomic (L562)` |
+| **REQ-098** | `src/alerting/webpush.go:WebPushPayload (L90)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:maybeEmitForegroundFallback (L612)`, `src/web/assets/sw.js:CACHE_NAME (L8)`, `src/web/assets/sw.js:isBypassPath (L27)`, `src/web/assets/sw.js:isImmutableIconPath (L41)`, `src/web/assets/sw.js:isShellAssetPath (L55)`, `src/web/assets/sw.js:resolveScopeUrl (L71)` |
+| **REQ-099** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:DefaultConfig (L63)`, `src/storage/database.go:normalized (L73)` |
+| **REQ-100** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:ResolveDatabaseFile (L88)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Path (L197)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:writeEnvelopeAtomic (L562)` |
 | **REQ-101** | `src/storage/database.go:Point (L92)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Record (L218)`, `src/storage/database.go:RecordBatch (L239)`, `src/storage/database.go:recordLocked (L265)`, `src/storage/database.go:Query (L296)` |
-| **REQ-102** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:normalizePoints (L388)`, `src/storage/database.go:Load (L421)` |
+| **REQ-102** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:normalizePoints (L388)`, `src/storage/database.go:Load (L421)` |
 | **REQ-103** | `src/storage/database.go:normalized (L73)`, `src/storage/database.go:Stats (L101)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Purge (L348)`, `src/storage/database.go:purgeLocked (L360)`, `src/storage/database.go:Load (L421)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:SaveIfDirty (L504)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:UpdateConfig (L614)`, `src/storage/database.go:Run (L635)`, `src/storage/database.go:Stats (L670)` |
-| **REQ-104** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/storage/database.go:LogSink (L42)`, `src/storage/database.go:normalized (L73)`, `src/storage/database.go:Stats (L101)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:SetLogger (L178)`, `src/storage/database.go:saveInterval (L205)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:SaveIfDirty (L504)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:Run (L635)`, `src/storage/database.go:Stats (L670)` |
-| **REQ-105** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Path (L197)`, `src/storage/database.go:UpdateConfig (L614)`, `src/storage/database.go:Run (L635)` |
-| **REQ-106** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Save (L494)` |
-| **REQ-107** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/monitoring.go:ScheduledModule (L233)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/monitoring.go:moduleInterval (L904)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Enabled (L116)`, `src/monitoring/resources.go:Interval (L126)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)` |
-| **REQ-108** | `src/monitoring/resources.go:ResourceReading (L44)`, `src/monitoring/resources.go:ResourceSampler (L61)`, `src/monitoring/resources.go:ResourcesModuleOptions (L67)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Probe (L139)`, `src/monitoring/resources.go:clampPercent2 (L233)`, `src/service/supervisor.go:newProcResourceSampler (L143)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **REQ-109** | `src/monitoring/resources.go:MetricPoint (L26)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourcesModuleOptions (L67)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:RecordBatch (L117)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **REQ-110** | `src/monitoring/monitoring.go:Sample (L159)`, `src/monitoring/monitoring.go:cloneSample (L175)`, `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/monitoring/monitoring.go:Snapshot (L210)`, `src/monitoring/monitoring.go:RunnerOptions (L310)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:History (L385)`, `src/monitoring/monitoring.go:RunOnce (L555)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/monitoring.go:Snapshot (L840)`, `src/monitoring/monitoring.go:durationToSeconds (L926)`, `src/monitoring/resources.go:MetricPoint (L26)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:Query (L126)`, `src/service/supervisor.go:MonitoringHistory (L688)` |
-| **REQ-111** | `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Runner (L323)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/monitoring.go:Run (L444)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Enabled (L116)`, `src/monitoring/resources.go:Interval (L126)`, `src/monitoring/resources.go:Probe (L139)` |
-| **REQ-112** | `src/service/supervisor.go:MonitoringHistory (L688)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:parseHistoryQuery (L207)`, `src/web/history.go:parseHistoryTimestamp (L282)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **REQ-113** | `src/service/supervisor.go:MonitoringHistory (L688)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryMetricStats (L38)`, `src/web/history.go:HistorySeriesSummary (L49)`, `src/web/history.go:HistoryBucket (L61)`, `src/web/history.go:HistorySummary (L75)`, `src/web/history.go:HistoryRawCounts (L85)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/history.go:roundHistory2 (L432)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
-| **REQ-114** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderHistoryChart (L1159)` |
-| **REQ-115** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:updateHistoryControlsUI (L985)`, `src/web/assets/app.js:fetchHistory (L1350)`, `src/web/assets/app.js:initHistoryControls (L1579)` |
-| **REQ-116** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:showBucketTooltip (L1074)`, `src/web/assets/app.js:initHistoryControls (L1579)` |
-| **REQ-117** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:updateHistoryControlsUI (L985)`, `src/web/assets/app.js:fetchHistory (L1350)`, `src/web/assets/app.js:getZoomAnchorRatio (L1460)`, `src/web/assets/app.js:applyZoomRange (L1477)`, `src/web/assets/app.js:zoomByFactor (L1510)`, `src/web/assets/app.js:panHistoryByRatio (L1534)`, `src/web/assets/app.js:initHistoryControls (L1579)` |
-| **REQ-118** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:EnqueueLifecycle (L501)`, `src/alerting/engine.go:handleLifecycleRequest (L558)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:formatLifecycleMessage (L1108)`, `src/service/supervisor.go:Run (L408)` |
-| **REQ-119** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:EnqueueLifecycle (L501)`, `src/alerting/engine.go:handleLifecycleRequest (L558)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:formatLifecycleMessage (L1108)` |
-| **REQ-120** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:EnqueueLifecycleWait (L529)`, `src/alerting/engine.go:handleLifecycleRequest (L558)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:formatLifecycleMessage (L1108)` |
-| **REQ-121** | `src/alerting/engine.go:Engine (L258)`, `src/alerting/engine.go:Run (L478)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:deliverNotification (L851)`, `src/alerting/engine.go:formatLifecycleMessage (L1108)`, `src/alerting/engine.go:isLifecycleEvent (L1126)`, `src/alerting/engine.go:clampLifecyclePriority (L1132)`, `src/alerting/engine.go:collectAlertingSecrets (L1144)`, `src/alerting/webpush.go:Send (L721)` |
-| **REQ-122** | `src/web/assets/app.js:maybeEmitForegroundFallback (L608)` |
-| **REQ-123** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L797)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:DefaultConfig (L85)`, `src/updater/updater.go:normalized (L94)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:UpdateConfig (L357)` |
+| **REQ-104** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/storage/database.go:LogSink (L42)`, `src/storage/database.go:normalized (L73)`, `src/storage/database.go:Stats (L101)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:SetLogger (L178)`, `src/storage/database.go:saveInterval (L205)`, `src/storage/database.go:Save (L494)`, `src/storage/database.go:SaveIfDirty (L504)`, `src/storage/database.go:save (L510)`, `src/storage/database.go:Run (L635)`, `src/storage/database.go:Stats (L670)` |
+| **REQ-105** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/storage/database.go:Config (L52)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Path (L197)`, `src/storage/database.go:UpdateConfig (L614)`, `src/storage/database.go:Run (L635)` |
+| **REQ-106** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/storage/database.go:Store (L135)`, `src/storage/database.go:Save (L494)` |
+| **REQ-107** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:ScheduledModule (L268)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/monitoring.go:moduleInterval (L952)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Enabled (L116)`, `src/monitoring/resources.go:Interval (L126)`, `src/service/config.go:Config (L22)`, `src/service/config.go:Validate (L156)` |
+| **REQ-108** | `src/monitoring/resources.go:ResourceReading (L44)`, `src/monitoring/resources.go:ResourceSampler (L61)`, `src/monitoring/resources.go:ResourcesModuleOptions (L67)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Probe (L139)`, `src/monitoring/resources.go:clampPercent2 (L233)`, `src/service/supervisor.go:newProcResourceSampler (L145)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **REQ-109** | `src/monitoring/resources.go:MetricPoint (L26)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourcesModuleOptions (L67)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:NewResourcesModule (L89)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:RecordBatch (L119)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **REQ-110** | `src/monitoring/monitoring.go:Sample (L189)`, `src/monitoring/monitoring.go:cloneSample (L206)`, `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/monitoring/monitoring.go:Snapshot (L245)`, `src/monitoring/monitoring.go:RunnerOptions (L352)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:History (L430)`, `src/monitoring/monitoring.go:RunOnce (L603)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/monitoring.go:Snapshot (L888)`, `src/monitoring/monitoring.go:durationToSeconds (L974)`, `src/monitoring/resources.go:MetricPoint (L26)`, `src/monitoring/resources.go:HistoryStore (L35)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Probe (L139)`, `src/service/supervisor.go:Query (L128)`, `src/service/supervisor.go:MonitoringHistory (L697)` |
+| **REQ-111** | `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:Runner (L365)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/monitoring.go:Run (L492)`, `src/monitoring/resources.go:ResourcesModule (L77)`, `src/monitoring/resources.go:Enabled (L116)`, `src/monitoring/resources.go:Interval (L126)`, `src/monitoring/resources.go:Probe (L139)` |
+| **REQ-112** | `src/service/supervisor.go:MonitoringHistory (L697)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:parseHistoryQuery (L207)`, `src/web/history.go:parseHistoryTimestamp (L282)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **REQ-113** | `src/service/supervisor.go:MonitoringHistory (L697)`, `src/web/history.go:historyWindowDurations (L25)`, `src/web/history.go:HistoryMetricStats (L38)`, `src/web/history.go:HistorySeriesSummary (L49)`, `src/web/history.go:HistoryBucket (L61)`, `src/web/history.go:HistorySummary (L75)`, `src/web/history.go:HistoryRawCounts (L85)`, `src/web/history.go:HistoryResponse (L95)`, `src/web/history.go:handleMonitoringHistory (L185)`, `src/web/history.go:BuildHistoryResponse (L315)`, `src/web/history.go:roundHistory2 (L432)`, `src/web/rest_server.go:StatusProvider (L58)`, `src/web/rest_server.go:NewRESTHandler (L82)` |
+| **REQ-114** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderHistoryChart (L1264)` |
+| **REQ-115** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:updateHistoryControlsUI (L1090)`, `src/web/assets/app.js:fetchHistory (L1455)`, `src/web/assets/app.js:initHistoryControls (L1684)` |
+| **REQ-116** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:showBucketTooltip (L1179)`, `src/web/assets/app.js:initHistoryControls (L1684)` |
+| **REQ-117** | `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:updateHistoryControlsUI (L1090)`, `src/web/assets/app.js:fetchHistory (L1455)`, `src/web/assets/app.js:getZoomAnchorRatio (L1565)`, `src/web/assets/app.js:applyZoomRange (L1582)`, `src/web/assets/app.js:zoomByFactor (L1615)`, `src/web/assets/app.js:panHistoryByRatio (L1639)`, `src/web/assets/app.js:initHistoryControls (L1684)` |
+| **REQ-118** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:EnqueueLifecycle (L502)`, `src/alerting/engine.go:handleLifecycleRequest (L559)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:formatLifecycleMessage (L1125)`, `src/service/supervisor.go:Run (L417)` |
+| **REQ-119** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:EnqueueLifecycle (L502)`, `src/alerting/engine.go:handleLifecycleRequest (L559)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:formatLifecycleMessage (L1125)` |
+| **REQ-120** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:EnqueueLifecycleWait (L530)`, `src/alerting/engine.go:handleLifecycleRequest (L559)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:formatLifecycleMessage (L1125)` |
+| **REQ-121** | `src/alerting/engine.go:Engine (L259)`, `src/alerting/engine.go:Run (L479)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:deliverNotification (L865)`, `src/alerting/engine.go:formatLifecycleMessage (L1125)`, `src/alerting/engine.go:isLifecycleEvent (L1143)`, `src/alerting/engine.go:clampLifecyclePriority (L1149)`, `src/alerting/engine.go:collectAlertingSecrets (L1161)`, `src/alerting/webpush.go:Send (L721)` |
+| **REQ-122** | `src/web/assets/app.js:maybeEmitForegroundFallback (L612)` |
+| **REQ-123** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/service/config.go:Config (L22)`, `src/service/config.go:DefaultConfig (L44)`, `src/service/config.go:Validate (L156)`, `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:DefaultConfig (L85)`, `src/updater/updater.go:normalized (L94)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:UpdateConfig (L357)` |
 | **REQ-124** | `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:EscapeModulePath (L253)`, `src/updater/updater.go:VersionTuple (L272)`, `src/updater/updater.go:CompareVersions (L292)`, `src/updater/updater.go:trimVersion (L316)`, `src/updater/updater.go:effectiveInterval (L371)`, `src/updater/updater.go:LatestURL (L387)`, `src/updater/updater.go:FetchLatestVersion (L397)`, `src/updater/updater.go:classifyNetworkError (L443)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:Run (L611)` |
 | **REQ-125** | `src/updater/updater.go:LogSink (L54)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:checkDirWritable (L675)` |
 | **REQ-126** | `src/updater/updater.go:defaultGoFallbacks (L44)`, `src/updater/updater.go:CommandRunner (L69)`, `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:New (L176)`, `src/updater/updater.go:ResolveGoBinary (L462)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:buildInstallEnv (L691)`, `src/updater/updater.go:defaultCommandRunner (L705)` |
 | **REQ-127** | `src/updater/updater.go:Options (L109)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:verifyStagedBinary (L655)`, `src/updater/updater.go:replaceBinariesAtomic (L724)`, `src/updater/updater.go:stageTempBinary (L764)` |
 | **REQ-128** | `src/updater/updater.go:LogSink (L54)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:Run (L611)`, `src/updater/updater.go:replaceBinariesAtomic (L724)` |
-| **REQ-129** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/service/supervisor.go:AutoUpdater (L676)`, `src/updater/updater.go:CommandRunner (L69)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:SetLogger (L328)`, `src/updater/updater.go:Config (L346)`, `src/updater/updater.go:UpdateConfig (L357)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:Run (L611)`, `src/updater/updater.go:defaultCommandRunner (L705)` |
-| **REQ-130** | `src/alerting/engine.go:EnqueueLifecycleWait (L529)`, `src/alerting/engine.go:NotifyLifecycle (L585)`, `src/alerting/engine.go:isLifecycleEvent (L1126)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Run (L408)` |
-| **REQ-131** | `src/service/supervisor.go:Supervisor (L203)`, `src/service/supervisor.go:Run (L408)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Run (L611)` |
-| **REQ-133** | `src/cli/config.go:schema (L51)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:Enabled (L96)`, `src/monitoring/dns.go:Interval (L106)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:Enabled (L96)`, `src/monitoring/http_tls.go:Interval (L106)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:Enabled (L79)`, `src/monitoring/systemd_units.go:Interval (L89)` |
-| **REQ-134** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:LoadChecksFile (L169)`, `src/monitoring/checks_config.go:ParseChecksJSON (L203)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L233)`, `src/monitoring/monitoring.go:Config (L48)`, `src/service/config.go:ResolveChecksFile (L74)` |
-| **REQ-135** | `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/monitoring/monitoring.go:MultiProbeModule (L241)`, `src/monitoring/monitoring.go:runModule (L574)`, `src/monitoring/monitoring.go:runMultiModule (L618)`, `src/monitoring/monitoring.go:publishSample (L669)`, `src/monitoring/monitoring.go:probeMultiIsolated (L687)`, `src/monitoring/monitoring.go:aggregateSamples (L735)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)` |
-| **REQ-136** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L233)`, `src/monitoring/checks_config.go:validateSystemdUnits (L266)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:SystemdUnitsModuleOptions (L34)`, `src/monitoring/systemd_units.go:NewSystemdUnitsModule (L46)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)`, `src/monitoring/systemd_units.go:probeOne (L145)` |
-| **REQ-137** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L233)`, `src/monitoring/checks_config.go:validateHTTPTLS (L296)`, `src/monitoring/http_tls.go:HTTPDialFunc (L31)`, `src/monitoring/http_tls.go:HTTPTLSModuleOptions (L36)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:probeOne (L158)`, `src/monitoring/http_tls.go:readHTTP1Response (L355)`, `src/monitoring/http_tls.go:readChunkedBounded (L415)` |
-| **REQ-138** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L233)`, `src/monitoring/checks_config.go:validateHTTPTLS (L296)`, `src/monitoring/http_tls.go:HTTPDialFunc (L31)`, `src/monitoring/http_tls.go:HTTPTLSModuleOptions (L36)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:probeOne (L158)` |
-| **REQ-139** | `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L233)`, `src/monitoring/checks_config.go:validateDNS (L370)`, `src/monitoring/checks_config.go:normalizeHostPort (L659)`, `src/monitoring/dns.go:DNSLookupFunc (L22)`, `src/monitoring/dns.go:DNSDialFunc (L27)`, `src/monitoring/dns.go:DNSModuleOptions (L32)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:NewDNSModule (L58)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/dns.go:probeOne (L158)` |
-| **REQ-140** | `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:Clone (L90)`, `src/monitoring/checks_config.go:LoadChecksFile (L169)`, `src/monitoring/disk.go:UpdateChecks (L143)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:UpdateChecks (L118)`, `src/monitoring/files.go:UpdateChecks (L121)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:UpdateChecks (L118)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:ConfigurableModule (L248)`, `src/monitoring/monitoring.go:UpdateConfig (L412)`, `src/monitoring/network.go:UpdateChecks (L186)`, `src/monitoring/ntp.go:UpdateChecks (L158)`, `src/monitoring/sockets.go:UpdateChecks (L124)`, `src/monitoring/sysctl.go:UpdateChecks (L112)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:UpdateChecks (L101)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **REQ-141** | `src/monitoring/monitoring.go:ModuleStatus (L195)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
-| **REQ-142** | `src/cli/config.go:schema (L51)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:Enabled (L121)`, `src/monitoring/disk.go:Interval (L131)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:Enabled (L164)`, `src/monitoring/network.go:Interval (L174)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:Enabled (L102)`, `src/monitoring/sockets.go:Interval (L112)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:Enabled (L90)`, `src/monitoring/sysctl.go:Interval (L100)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **REQ-143** | `src/monitoring/checks_config.go:validateSockets (L424)`, `src/monitoring/checks_config.go:validateNetwork (L464)`, `src/monitoring/checks_config.go:validateSysctl (L512)`, `src/monitoring/checks_config.go:validateDisk (L558)`, `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sysctl.go:SysctlCheck (L24)` |
-| **REQ-144** | `src/monitoring/checks_config.go:validateSockets (L424)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModuleOptions (L40)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:NewSocketsModule (L70)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sockets.go:evaluateSocketCheck (L202)`, `src/monitoring/sockets.go:readProcListeners (L321)`, `src/monitoring/sockets.go:parseProcNetTable (L365)` |
-| **REQ-145** | `src/monitoring/checks_config.go:validateNetwork (L464)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:InterfaceInfo (L43)`, `src/monitoring/network.go:InterfaceProvider (L52)`, `src/monitoring/network.go:NetworkModuleOptions (L57)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:NewNetworkModule (L91)`, `src/monitoring/network.go:DefaultInterfaceProvider (L118)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/network.go:evaluateInterfaceCheck (L315)`, `src/monitoring/network.go:evaluateRouteCheck (L372)`, `src/monitoring/network.go:readProcRoutes (L442)` |
-| **REQ-146** | `src/monitoring/checks_config.go:validateSysctl (L512)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModuleOptions (L34)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:NewSysctlModule (L58)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/sysctl.go:probeOne (L153)`, `src/monitoring/sysctl.go:resolveSysctlPaths (L265)` |
-| **REQ-147** | `src/monitoring/checks_config.go:validateDisk (L558)`, `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskUsage (L34)`, `src/monitoring/disk.go:DiskStatFunc (L42)`, `src/monitoring/disk.go:DiskModuleOptions (L47)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:NewDiskModule (L71)`, `src/monitoring/disk.go:DefaultDiskStat (L94)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/disk.go:probeOne (L183)` |
-| **REQ-148** | `src/cli/config.go:schema (L51)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:Enabled (L99)`, `src/monitoring/files.go:Interval (L109)`, `src/monitoring/monitoring.go:DefaultConfig (L81)`, `src/monitoring/monitoring.go:normalized (L111)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:Enabled (L136)`, `src/monitoring/ntp.go:Interval (L146)`, `src/service/supervisor.go:NewSupervisor (L241)` |
-| **REQ-149** | `src/monitoring/checks_config.go:validateNTP (L588)`, `src/monitoring/checks_config.go:validateFiles (L603)`, `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/ntp.go:NTPCheck (L27)` |
-| **REQ-150** | `src/monitoring/checks_config.go:validateNTP (L588)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPClockStatus (L35)`, `src/monitoring/ntp.go:NTPStatusFunc (L44)`, `src/monitoring/ntp.go:NTPModuleOptions (L49)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:NewNTPModule (L73)`, `src/monitoring/ntp.go:DefaultNTPStatus (L99)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)` |
-| **REQ-151** | `src/monitoring/checks_config.go:validateFiles (L603)`, `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModuleOptions (L50)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:NewFilesModule (L72)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/files.go:probeOne (L161)`, `src/monitoring/files.go:probeJSONStatus (L300)`, `src/monitoring/files.go:lookupDotField (L427)`, `src/monitoring/files.go:parseJSONTimestamp (L446)`, `src/monitoring/files.go:jsonScalarEqual (L469)` |
+| **REQ-129** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/service/supervisor.go:AutoUpdater (L685)`, `src/updater/updater.go:CommandRunner (L69)`, `src/updater/updater.go:Config (L75)`, `src/updater/updater.go:Updater (L147)`, `src/updater/updater.go:SetLogger (L328)`, `src/updater/updater.go:Config (L346)`, `src/updater/updater.go:UpdateConfig (L357)`, `src/updater/updater.go:CheckAndUpdate (L481)`, `src/updater/updater.go:Run (L611)`, `src/updater/updater.go:defaultCommandRunner (L705)` |
+| **REQ-130** | `src/alerting/engine.go:EnqueueLifecycleWait (L530)`, `src/alerting/engine.go:NotifyLifecycle (L586)`, `src/alerting/engine.go:isLifecycleEvent (L1143)`, `src/alerting/webpush.go:Send (L721)`, `src/service/supervisor.go:Run (L417)` |
+| **REQ-131** | `src/service/supervisor.go:Supervisor (L205)`, `src/service/supervisor.go:Run (L417)`, `src/updater/updater.go:Result (L132)`, `src/updater/updater.go:Run (L611)` |
+| **REQ-133** | `src/cli/config.go:schema (L51)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:Enabled (L96)`, `src/monitoring/dns.go:Interval (L106)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:Enabled (L96)`, `src/monitoring/http_tls.go:Interval (L106)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:Enabled (L79)`, `src/monitoring/systemd_units.go:Interval (L89)` |
+| **REQ-134** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:LoadChecksFile (L174)`, `src/monitoring/checks_config.go:ParseChecksJSON (L208)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L238)`, `src/monitoring/monitoring.go:Config (L48)`, `src/service/config.go:ResolveChecksFile (L74)` |
+| **REQ-135** | `src/monitoring/certificates.go:Probe (L179)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/monitoring/monitoring.go:MultiProbeModule (L276)`, `src/monitoring/monitoring.go:runModule (L622)`, `src/monitoring/monitoring.go:runMultiModule (L666)`, `src/monitoring/monitoring.go:publishSample (L717)`, `src/monitoring/monitoring.go:probeMultiIsolated (L735)`, `src/monitoring/monitoring.go:aggregateSamples (L783)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)` |
+| **REQ-136** | `src/monitoring/checks_config.go:SystemdUnitCheck (L31)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L238)`, `src/monitoring/checks_config.go:validateSystemdUnits (L274)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:SystemdUnitsModuleOptions (L34)`, `src/monitoring/systemd_units.go:NewSystemdUnitsModule (L46)`, `src/monitoring/systemd_units.go:Probe (L115)`, `src/monitoring/systemd_units.go:ProbeAll (L126)`, `src/monitoring/systemd_units.go:probeOne (L145)` |
+| **REQ-137** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L238)`, `src/monitoring/checks_config.go:validateHTTPTLS (L304)`, `src/monitoring/http_tls.go:HTTPDialFunc (L31)`, `src/monitoring/http_tls.go:HTTPTLSModuleOptions (L36)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:Probe (L130)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:probeOne (L158)`, `src/monitoring/http_tls.go:readHTTP1Response (L355)`, `src/monitoring/http_tls.go:readChunkedBounded (L415)` |
+| **REQ-138** | `src/monitoring/checks_config.go:HTTPTLSCheck (L42)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L238)`, `src/monitoring/checks_config.go:validateHTTPTLS (L304)`, `src/monitoring/http_tls.go:HTTPDialFunc (L31)`, `src/monitoring/http_tls.go:HTTPTLSModuleOptions (L36)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:NewHTTPTLSModule (L62)`, `src/monitoring/http_tls.go:ProbeAll (L141)`, `src/monitoring/http_tls.go:probeOne (L158)` |
+| **REQ-139** | `src/monitoring/checks_config.go:DNSCheck (L59)`, `src/monitoring/checks_config.go:ValidateAndNormalize (L238)`, `src/monitoring/checks_config.go:validateDNS (L378)`, `src/monitoring/checks_config.go:normalizeHostPort (L728)`, `src/monitoring/dns.go:DNSLookupFunc (L22)`, `src/monitoring/dns.go:DNSDialFunc (L27)`, `src/monitoring/dns.go:DNSModuleOptions (L32)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:NewDNSModule (L58)`, `src/monitoring/dns.go:Probe (L130)`, `src/monitoring/dns.go:ProbeAll (L141)`, `src/monitoring/dns.go:probeOne (L158)` |
+| **REQ-140** | `src/monitoring/certificates.go:UpdateChecks (L152)`, `src/monitoring/checks_config.go:ChecksSpec (L73)`, `src/monitoring/checks_config.go:Clone (L91)`, `src/monitoring/checks_config.go:LoadChecksFile (L174)`, `src/monitoring/disk.go:UpdateChecks (L143)`, `src/monitoring/dns.go:DNSModule (L43)`, `src/monitoring/dns.go:UpdateChecks (L118)`, `src/monitoring/files.go:UpdateChecks (L121)`, `src/monitoring/http_tls.go:HTTPTLSModule (L47)`, `src/monitoring/http_tls.go:UpdateChecks (L118)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:ConfigurableModule (L283)`, `src/monitoring/monitoring.go:UpdateConfig (L457)`, `src/monitoring/network.go:UpdateChecks (L186)`, `src/monitoring/ntp.go:UpdateChecks (L158)`, `src/monitoring/sockets.go:UpdateChecks (L124)`, `src/monitoring/sysctl.go:UpdateChecks (L112)`, `src/monitoring/systemd_units.go:SystemdUnitsModule (L23)`, `src/monitoring/systemd_units.go:UpdateChecks (L101)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **REQ-141** | `src/monitoring/monitoring.go:ModuleStatus (L230)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)` |
+| **REQ-142** | `src/cli/config.go:schema (L51)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:Enabled (L121)`, `src/monitoring/disk.go:Interval (L131)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:Enabled (L164)`, `src/monitoring/network.go:Interval (L174)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:Enabled (L102)`, `src/monitoring/sockets.go:Interval (L112)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:Enabled (L90)`, `src/monitoring/sysctl.go:Interval (L100)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **REQ-143** | `src/monitoring/checks_config.go:validateSockets (L432)`, `src/monitoring/checks_config.go:validateNetwork (L472)`, `src/monitoring/checks_config.go:validateSysctl (L520)`, `src/monitoring/checks_config.go:validateDisk (L566)`, `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sysctl.go:SysctlCheck (L24)` |
+| **REQ-144** | `src/monitoring/checks_config.go:validateSockets (L432)`, `src/monitoring/sockets.go:SocketCheck (L27)`, `src/monitoring/sockets.go:SocketsModuleOptions (L40)`, `src/monitoring/sockets.go:SocketsModule (L56)`, `src/monitoring/sockets.go:NewSocketsModule (L70)`, `src/monitoring/sockets.go:Probe (L136)`, `src/monitoring/sockets.go:ProbeAll (L147)`, `src/monitoring/sockets.go:evaluateSocketCheck (L202)`, `src/monitoring/sockets.go:readProcListeners (L321)`, `src/monitoring/sockets.go:parseProcNetTable (L365)` |
+| **REQ-145** | `src/monitoring/checks_config.go:validateNetwork (L472)`, `src/monitoring/network.go:NetworkCheck (L30)`, `src/monitoring/network.go:InterfaceInfo (L43)`, `src/monitoring/network.go:InterfaceProvider (L52)`, `src/monitoring/network.go:NetworkModuleOptions (L57)`, `src/monitoring/network.go:NetworkModule (L76)`, `src/monitoring/network.go:NewNetworkModule (L91)`, `src/monitoring/network.go:DefaultInterfaceProvider (L118)`, `src/monitoring/network.go:Probe (L198)`, `src/monitoring/network.go:ProbeAll (L209)`, `src/monitoring/network.go:evaluateInterfaceCheck (L315)`, `src/monitoring/network.go:evaluateRouteCheck (L372)`, `src/monitoring/network.go:readProcRoutes (L442)` |
+| **REQ-146** | `src/monitoring/checks_config.go:validateSysctl (L520)`, `src/monitoring/sysctl.go:SysctlCheck (L24)`, `src/monitoring/sysctl.go:SysctlModuleOptions (L34)`, `src/monitoring/sysctl.go:SysctlModule (L44)`, `src/monitoring/sysctl.go:NewSysctlModule (L58)`, `src/monitoring/sysctl.go:Probe (L124)`, `src/monitoring/sysctl.go:ProbeAll (L135)`, `src/monitoring/sysctl.go:probeOne (L153)`, `src/monitoring/sysctl.go:resolveSysctlPaths (L265)` |
+| **REQ-147** | `src/monitoring/checks_config.go:validateDisk (L566)`, `src/monitoring/disk.go:DiskCheck (L23)`, `src/monitoring/disk.go:DiskUsage (L34)`, `src/monitoring/disk.go:DiskStatFunc (L42)`, `src/monitoring/disk.go:DiskModuleOptions (L47)`, `src/monitoring/disk.go:DiskModule (L57)`, `src/monitoring/disk.go:NewDiskModule (L71)`, `src/monitoring/disk.go:DefaultDiskStat (L94)`, `src/monitoring/disk.go:Probe (L155)`, `src/monitoring/disk.go:ProbeAll (L166)`, `src/monitoring/disk.go:probeOne (L183)` |
+| **REQ-148** | `src/cli/config.go:schema (L51)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:Enabled (L99)`, `src/monitoring/files.go:Interval (L109)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:Enabled (L136)`, `src/monitoring/ntp.go:Interval (L146)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **REQ-149** | `src/monitoring/checks_config.go:validateNTP (L596)`, `src/monitoring/checks_config.go:validateFiles (L611)`, `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/ntp.go:NTPCheck (L27)` |
+| **REQ-150** | `src/monitoring/checks_config.go:validateNTP (L596)`, `src/monitoring/ntp.go:NTPCheck (L27)`, `src/monitoring/ntp.go:NTPClockStatus (L35)`, `src/monitoring/ntp.go:NTPStatusFunc (L44)`, `src/monitoring/ntp.go:NTPModuleOptions (L49)`, `src/monitoring/ntp.go:NTPModule (L59)`, `src/monitoring/ntp.go:NewNTPModule (L73)`, `src/monitoring/ntp.go:DefaultNTPStatus (L99)`, `src/monitoring/ntp.go:Probe (L174)`, `src/monitoring/ntp.go:ProbeAll (L185)` |
+| **REQ-151** | `src/monitoring/checks_config.go:validateFiles (L611)`, `src/monitoring/files.go:JSONFieldAssertion (L26)`, `src/monitoring/files.go:FileCheck (L37)`, `src/monitoring/files.go:FilesModuleOptions (L50)`, `src/monitoring/files.go:FilesModule (L59)`, `src/monitoring/files.go:NewFilesModule (L72)`, `src/monitoring/files.go:Probe (L133)`, `src/monitoring/files.go:ProbeAll (L144)`, `src/monitoring/files.go:probeOne (L161)`, `src/monitoring/files.go:probeJSONStatus (L300)`, `src/monitoring/files.go:lookupDotField (L427)`, `src/monitoring/files.go:parseJSONTimestamp (L446)`, `src/monitoring/files.go:jsonScalarEqual (L469)` |
+| **REQ-152** | `src/cli/config.go:schema (L51)`, `src/cli/config.go:LoadServiceConfig (L820)`, `src/monitoring/certificates.go:CertificatesModuleOptions (L63)`, `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:NewCertificatesModule (L91)`, `src/monitoring/certificates.go:Enabled (L130)`, `src/monitoring/certificates.go:Interval (L140)`, `src/monitoring/certificates.go:UpdateConfig (L164)`, `src/monitoring/monitoring.go:Config (L48)`, `src/monitoring/monitoring.go:DefaultConfig (L84)`, `src/monitoring/monitoring.go:normalized (L117)`, `src/monitoring/monitoring.go:ConfigAwareModule (L290)`, `src/service/config.go:Validate (L156)`, `src/service/supervisor.go:NewSupervisor (L243)` |
+| **REQ-153** | `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/checks_config.go:validateCertificates (L657)` |
+| **REQ-154** | `src/monitoring/certificates.go:CertDialFunc (L42)`, `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/certificates.go:CertificatesModuleOptions (L63)`, `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:NewCertificatesModule (L91)`, `src/monitoring/certificates.go:Probe (L179)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/certificates.go:probeOne (L211)`, `src/monitoring/certificates.go:probeTLS (L229)`, `src/monitoring/certificates.go:classifyCertificate (L383)`, `src/monitoring/certificates.go:certErrorSample (L457)`, `src/monitoring/certificates.go:buildCertInfo (L504)`, `src/monitoring/monitoring.go:CertificateInfo (L171)`, `src/monitoring/monitoring.go:Sample (L189)` |
+| **REQ-155** | `src/monitoring/certificates.go:CertificateCheck (L48)`, `src/monitoring/certificates.go:CertificatesModuleOptions (L63)`, `src/monitoring/certificates.go:CertificatesModule (L75)`, `src/monitoring/certificates.go:NewCertificatesModule (L91)`, `src/monitoring/certificates.go:Probe (L179)`, `src/monitoring/certificates.go:ProbeAll (L190)`, `src/monitoring/certificates.go:probeOne (L211)`, `src/monitoring/certificates.go:probePEMFile (L309)`, `src/monitoring/certificates.go:classifyCertificate (L383)`, `src/monitoring/certificates.go:certErrorSample (L457)`, `src/monitoring/certificates.go:buildCertInfo (L504)`, `src/monitoring/monitoring.go:CertificateInfo (L171)`, `src/monitoring/monitoring.go:Sample (L189)` |
+| **REQ-156** | `src/alerting/engine.go:ProcessSample (L679)`, `src/alerting/engine.go:isExpiredCertificateSample (L1213)` |
+| **REQ-157** | `src/monitoring/monitoring.go:CertificateInfo (L171)`, `src/web/assets/app.js:THEME_STORAGE_KEY (L9)`, `src/web/assets/app.js:renderCertificates (L671)` |
 | **TST-003** | `src/cli/management_test.go:TestManagementCommands (L17)` |
 | **TST-004** | `src/cli/management_test.go:TestManagementCommands (L17)` |
 | **TST-009** | `src/cli/management_test.go:TestDisplayWidthAndVersionTuples (L97)` |

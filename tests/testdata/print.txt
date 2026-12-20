@@ -326,17 +326,49 @@ Application_Configuration - Current configuration
 │   │   ├─────┼───────┤
 │   │   │ [ ] │ "no"  │
 │   │   ╰─────┴───────╯
-│   └── files-interval-sec = 60 (default)
+│   ├── files-interval-sec = 60 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 60      │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 60      │
+│   │   ╰──────────┴─────────╯
+│   ├── certificates-enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "yes" │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "no"  │
+│   │   ╰─────┴───────╯
+│   ├── certificates-interval-sec = 300 (default)
+│   │   ╭──────────┬─────────╮
+│   │   │ Property │ Value   │
+│   │   ╞══════════╪═════════╡
+│   │   │ Type     │ Integer │
+│   │   ├──────────┼─────────┤
+│   │   │ Range    │ 1..3600 │
+│   │   ├──────────┼─────────┤
+│   │   │ Current  │ 300     │
+│   │   ├──────────┼─────────┤
+│   │   │ Default  │ 300     │
+│   │   ╰──────────┴─────────╯
+│   └── certificates-warn-days = 7 (default)
 │       ╭──────────┬─────────╮
 │       │ Property │ Value   │
 │       ╞══════════╪═════════╡
 │       │ Type     │ Integer │
 │       ├──────────┼─────────┤
-│       │ Range    │ 1..3600 │
+│       │ Range    │ 1..3650 │
 │       ├──────────┼─────────┤
-│       │ Current  │ 60      │
+│       │ Current  │ 7       │
 │       ├──────────┼─────────┤
-│       │ Default  │ 60      │
+│       │ Default  │ 7       │
 │       ╰──────────┴─────────╯
 ├── alerting - [Path: alerting] Alert evaluation hysteresis, anti-flood controls, Pushover, and Web Push notification settings.
 │   ├── enabled = "yes" (default)

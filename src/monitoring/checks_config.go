@@ -80,6 +80,7 @@ type ChecksSpec struct {
 	Disk         []DiskCheck        `json:"disk,omitempty"`
 	NTP          *NTPCheck          `json:"ntp,omitempty"`
 	Files        []FileCheck        `json:"files,omitempty"`
+	Certificates []CertificateCheck `json:"certificates,omitempty"`
 }
 
 // Clone returns an isolated deep copy of ChecksSpec safe for concurrent module updates.
@@ -156,6 +157,10 @@ func (s ChecksSpec) Clone() ChecksSpec {
 			}
 			out.Files[i] = cp
 		}
+	}
+	if len(s.Certificates) > 0 {
+		out.Certificates = make([]CertificateCheck, len(s.Certificates))
+		copy(out.Certificates, s.Certificates)
 	}
 	return out
 }
@@ -256,6 +261,9 @@ func (s *ChecksSpec) ValidateAndNormalize() error {
 		return err
 	}
 	if err := s.validateFiles(); err != nil {
+		return err
+	}
+	if err := s.validateCertificates(); err != nil {
 		return err
 	}
 	return nil
@@ -639,6 +647,67 @@ func (s *ChecksSpec) validateFiles() error {
 			if a.Min != nil && a.Max != nil && *a.Min > *a.Max {
 				return fmt.Errorf("files[%d] (%s): json_assertions[%d] min must not exceed max", i, chk.Name, j)
 			}
+		}
+	}
+	return nil
+}
+
+// @brief Validate and normalize certificates check entries fail-closed.
+// @satisfies DES-150 DES-166 REQ-153
+func (s *ChecksSpec) validateCertificates() error {
+	seen := make(map[string]struct{}, len(s.Certificates))
+	for i := range s.Certificates {
+		chk := &s.Certificates[i]
+		chk.Name = strings.TrimSpace(chk.Name)
+		if chk.Name == "" {
+			return fmt.Errorf("certificates[%d]: name must not be empty", i)
+		}
+		if _, dup := seen[chk.Name]; dup {
+			return fmt.Errorf("certificates[%d]: duplicate check name %q", i, chk.Name)
+		}
+		seen[chk.Name] = struct{}{}
+
+		if chk.WarnDays < 0 || chk.WarnDays > maxTLSExpiryDaysLimit {
+			return fmt.Errorf("certificates[%d] (%s): warn_days must be between 0 and %d", i, chk.Name, maxTLSExpiryDaysLimit)
+		}
+
+		chk.Source = strings.ToLower(strings.TrimSpace(chk.Source))
+		switch chk.Source {
+		case "tls":
+			if strings.TrimSpace(chk.Path) != "" {
+				return fmt.Errorf("certificates[%d] (%s): path is not allowed when source is tls", i, chk.Name)
+			}
+			chk.Target = strings.TrimSpace(chk.Target)
+			host, portStr, err := net.SplitHostPort(chk.Target)
+			if err != nil || strings.TrimSpace(host) == "" {
+				return fmt.Errorf("certificates[%d] (%s): target must be host:port", i, chk.Name)
+			}
+			if err := validatePortString(portStr); err != nil {
+				return fmt.Errorf("certificates[%d] (%s): invalid target port: %w", i, chk.Name, err)
+			}
+			chk.Target = net.JoinHostPort(strings.TrimSpace(host), strings.TrimSpace(portStr))
+
+			chk.ServerName = strings.TrimSpace(chk.ServerName)
+			if strings.ContainsAny(chk.ServerName, " \t\r\n") {
+				return fmt.Errorf("certificates[%d] (%s): invalid server_name %q", i, chk.Name, chk.ServerName)
+			}
+			if chk.TimeoutSec == 0 {
+				chk.TimeoutSec = defaultCertTimeoutSec
+			} else if chk.TimeoutSec < 1 || chk.TimeoutSec > maxCertTimeoutSec {
+				return fmt.Errorf("certificates[%d] (%s): timeout_sec must be between 1 and %d", i, chk.Name, maxCertTimeoutSec)
+			}
+
+		case "pem_file":
+			if strings.TrimSpace(chk.Target) != "" || strings.TrimSpace(chk.ServerName) != "" || chk.TimeoutSec != 0 || chk.InsecureSkipVerify {
+				return fmt.Errorf("certificates[%d] (%s): target, server_name, timeout_sec, and insecure_skip_verify are not allowed when source is pem_file", i, chk.Name)
+			}
+			chk.Path = strings.TrimSpace(chk.Path)
+			if chk.Path == "" || !filepath.IsAbs(chk.Path) || filepath.Clean(chk.Path) != chk.Path {
+				return fmt.Errorf("certificates[%d] (%s): path must be a clean absolute filesystem path", i, chk.Name)
+			}
+
+		default:
+			return fmt.Errorf("certificates[%d] (%s): source must be tls or pem_file", i, chk.Name)
 		}
 	}
 	return nil

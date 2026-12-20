@@ -47,7 +47,7 @@ const (
 	disableCheck = "disable-version-check"
 )
 
-// @satisfies DES-010 DES-108 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 REQ-148 CTN-017 CTN-021
+// @satisfies DES-010 DES-108 DES-166 REQ-042 REQ-054 REQ-055 REQ-056 REQ-057 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-133 REQ-142 REQ-148 REQ-152 CTN-017 CTN-021
 var schema = []section{
 	{
 		name:        checkSection,
@@ -308,6 +308,29 @@ var schema = []section{
 				def:         60,
 				min:         1,
 				max:         3600,
+			},
+			{
+				name:        "certificates-enabled",
+				description: "Enable the certificates module checking TLS endpoints and PEM files for X.509 certificate expiration.",
+				kind:        kindSelection,
+				def:         "yes",
+				choices:     []string{"yes", "no"},
+			},
+			{
+				name:        "certificates-interval-sec",
+				description: "Polling interval in seconds for the certificates monitoring module.",
+				kind:        kindInteger,
+				def:         300,
+				min:         1,
+				max:         3600,
+			},
+			{
+				name:        "certificates-warn-days",
+				description: "Default days before X.509 certificate expiration to trigger expiring alerts.",
+				kind:        kindInteger,
+				def:         7,
+				min:         1,
+				max:         3650,
 			},
 		},
 	},
@@ -793,7 +816,7 @@ func checkDisabled(path string) bool {
 // @param home Resolved user home directory for fallback PID file resolution.
 // @param xdgRuntimeDir Optional XDG_RUNTIME_DIR environment variable value.
 // @return Validated service.Config or a descriptive error.
-// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 DES-145 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123
+// @satisfies DES-058 DES-108 DES-119 DES-124 DES-133 DES-145 DES-166 REQ-053 REQ-054 REQ-055 REQ-056 REQ-057 REQ-058 REQ-059 REQ-064 REQ-074 REQ-075 REQ-076 REQ-077 REQ-089 REQ-090 REQ-099 REQ-100 REQ-107 REQ-123 REQ-152
 func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error) {
 	root := object{}
 	data, err := os.ReadFile(path)
@@ -870,6 +893,9 @@ func LoadServiceConfig(path, home, xdgRuntimeDir string) (service.Config, error)
 			NTPInterval:          time.Duration(monVals["ntp-interval-sec"].(int)) * time.Second,
 			FilesEnabled:         monVals["files-enabled"].(string) == "yes",
 			FilesInterval:        time.Duration(monVals["files-interval-sec"].(int)) * time.Second,
+			CertificatesEnabled:  monVals["certificates-enabled"].(string) == "yes",
+			CertificatesInterval: time.Duration(monVals["certificates-interval-sec"].(int)) * time.Second,
+			CertificatesWarnDays: monVals["certificates-warn-days"].(int),
 		},
 		Alerting: alerting.Config{
 			Enabled:                 alertVals["enabled"].(string) == "yes",

@@ -134,7 +134,8 @@ func TestConfigurationTrees(t *testing.T) {
 				"\n│   ├── resources-interval-sec",
 				"\n│   ├── dns-interval-sec",
 				"\n│   ├── disk-interval-sec",
-				"\n│   └── files-interval-sec",
+				"\n│   ├── files-interval-sec",
+				"\n│   └── certificates-warn-days",
 				"\n│   └── web-push-state-file",
 				"\n│   └── retention-days",
 				"\n    └── check-interval-sec",
@@ -967,6 +968,81 @@ func TestMonitoringNTPAndFilesConfigurationCLI(t *testing.T) {
 		{"--set", "monitoring:ntp-enabled", "maybe"},
 		{"--set", "monitoring:ntp-interval-sec", "0"},
 		{"--set", "monitoring:files-interval-sec", "3601"},
+	} {
+		invoke(t, 1, bad...)
+		equal(t, read(t, config), before)
+	}
+
+	equal(t, invoke(t, 0, "--unset", "monitoring"), "")
+	equal(t, invoke(t, 0, "--print-raw"), "{}\n")
+}
+
+// @satisfies TST-098 REQ-152 REQ-153 DES-166 TST-008
+func TestMonitoringCertificatesConfigurationCLI(t *testing.T) {
+	config := gated(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(config)))
+
+	equal(t, invoke(t, 0, "--get", "monitoring:certificates-enabled"), "\"yes\"\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:certificates-interval-sec"), "300\n")
+	equal(t, invoke(t, 0, "--get", "monitoring:certificates-warn-days"), "7\n")
+
+	checksPath := filepath.Join(t.TempDir(), "cert-checks.json")
+	write(t, checksPath, `{
+		"certificates": [
+			{"name": "api-tls", "source": "tls", "target": "127.0.0.1:8443", "server_name": "api.example.test", "timeout_sec": 8, "warn_days": 14},
+			{"name": "local-pem", "source": "pem_file", "path": "/etc/ssl/certs/server.pem", "skip_alerting": true}
+		]
+	}`)
+	equal(t, invoke(t, 0, "--set", "monitoring:checks-file", checksPath), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:certificates-interval-sec", "120"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:certificates-warn-days", "21"), "")
+	equal(t, invoke(t, 0, "--set", "monitoring:certificates-enabled", "no"), "")
+
+	loaded, err := cli.LoadServiceConfig(config, home, "")
+	if err != nil {
+		t.Fatalf("LoadServiceConfig valid certificates checks failed: %v", err)
+	}
+	if loaded.Monitoring.CertificatesEnabled || loaded.Monitoring.CertificatesInterval != 120*time.Second || loaded.Monitoring.CertificatesWarnDays != 21 {
+		t.Fatalf("unexpected certificates monitoring config: %+v", loaded.Monitoring)
+	}
+	if len(loaded.Monitoring.Checks.Certificates) != 2 {
+		t.Fatalf("expected 2 certificate checks, got %+v", loaded.Monitoring.Checks.Certificates)
+	}
+	if loaded.Monitoring.Checks.Certificates[0].TimeoutSec != 8 || loaded.Monitoring.Checks.Certificates[1].WarnDays != 0 {
+		t.Fatalf("unexpected normalized certificate checks: %+v", loaded.Monitoring.Checks.Certificates)
+	}
+
+	// Reject invalid certificates check specs fail-closed.
+	for _, badJSON := range []string{
+		`{"certificates": [{"name": "", "source": "tls", "target": "127.0.0.1:443"}]}`,
+		`{"certificates": [{"name": "dup", "source": "tls", "target": "127.0.0.1:443"}, {"name": "dup", "source": "pem_file", "path": "/tmp/a.pem"}]}`,
+		`{"certificates": [{"name": "badsrc", "source": "http", "target": "127.0.0.1:443"}]}`,
+		`{"certificates": [{"name": "tlspath", "source": "tls", "target": "127.0.0.1:443", "path": "/tmp/a.pem"}]}`,
+		`{"certificates": [{"name": "badtarget", "source": "tls", "target": "missing-port"}]}`,
+		`{"certificates": [{"name": "badport", "source": "tls", "target": "127.0.0.1:70000"}]}`,
+		`{"certificates": [{"name": "badtimeout", "source": "tls", "target": "127.0.0.1:443", "timeout_sec": 61}]}`,
+		`{"certificates": [{"name": "pemtarget", "source": "pem_file", "path": "/tmp/a.pem", "target": "127.0.0.1:443"}]}`,
+		`{"certificates": [{"name": "pemsni", "source": "pem_file", "path": "/tmp/a.pem", "server_name": "a.test"}]}`,
+		`{"certificates": [{"name": "pemtimeout", "source": "pem_file", "path": "/tmp/a.pem", "timeout_sec": 5}]}`,
+		`{"certificates": [{"name": "peminsecure", "source": "pem_file", "path": "/tmp/a.pem", "insecure_skip_verify": true}]}`,
+		`{"certificates": [{"name": "pemrel", "source": "pem_file", "path": "relative/cert.pem"}]}`,
+		`{"certificates": [{"name": "pemdirty", "source": "pem_file", "path": "/tmp/../etc/cert.pem"}]}`,
+		`{"certificates": [{"name": "negwarn", "source": "pem_file", "path": "/tmp/a.pem", "warn_days": -1}]}`,
+		`{"certificates": [{"name": "bigwarn", "source": "pem_file", "path": "/tmp/a.pem", "warn_days": 3651}]}`,
+	} {
+		write(t, checksPath, badJSON)
+		if _, err := cli.LoadServiceConfig(config, home, ""); err == nil {
+			t.Fatalf("expected LoadServiceConfig rejection for %s", badJSON)
+		}
+	}
+
+	before := read(t, config)
+	for _, bad := range [][]string{
+		{"--set", "monitoring:certificates-enabled", "maybe"},
+		{"--set", "monitoring:certificates-interval-sec", "0"},
+		{"--set", "monitoring:certificates-interval-sec", "3601"},
+		{"--set", "monitoring:certificates-warn-days", "0"},
+		{"--set", "monitoring:certificates-warn-days", "3651"},
 	} {
 		invoke(t, 1, bad...)
 		equal(t, read(t, config), before)

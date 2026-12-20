@@ -9,8 +9,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"math/big"
 	"net"
@@ -819,5 +822,365 @@ func TestNTPAndFilesModules(t *testing.T) {
 	}
 	if fs[5].Healthy || !strings.Contains(fs[5].Detail, "stale") || !strings.Contains(fs[5].Detail, "ok=false") {
 		t.Fatalf("expected backup-fail degraded on age and ok=false, got %+v", fs[5])
+	}
+}
+
+type testCertBundle struct {
+	caCert   *x509.Certificate
+	caKey    *ecdsa.PrivateKey
+	caPool   *x509.CertPool
+	leafCert *x509.Certificate
+	tlsCert  tls.Certificate
+	certPEM  []byte
+	keyPEM   []byte
+}
+
+func makeTestCA(t *testing.T, now time.Time) (*x509.Certificate, *ecdsa.PrivateKey, *x509.CertPool) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Monitoring CA", Organization: []string{"SysMonTest"}},
+		NotBefore:             now.Add(-365 * 24 * time.Hour),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+	return caCert, caKey, pool
+}
+
+func makeTestSignedLeaf(
+	t *testing.T,
+	caCert *x509.Certificate,
+	caKey *ecdsa.PrivateKey,
+	caPool *x509.CertPool,
+	serial int64,
+	cn string,
+	dnsNames []string,
+	ips []net.IP,
+	notBefore, notAfter time.Time,
+) testCertBundle {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      pkix.Name{CommonName: cn},
+		DNSNames:     dnsNames,
+		IPAddresses:  ips,
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	signerCert := caCert
+	signerKey := caKey
+	if signerCert == nil || signerKey == nil {
+		signerCert = tmpl
+		signerKey = leafKey
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, signerCert, &leafKey.PublicKey, signerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafCert, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	keyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testCertBundle{
+		caCert:   caCert,
+		caKey:    caKey,
+		caPool:   caPool,
+		leafCert: leafCert,
+		tlsCert:  tlsCert,
+		certPEM:  certPEM,
+		keyPEM:   keyPEM,
+	}
+}
+
+func startLocalTLSServer(t *testing.T, cert tls.Certificate) (string, func()) {
+	t.Helper()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				if tc, ok := c.(*tls.Conn); ok {
+					_ = tc.Handshake()
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() {
+		_ = ln.Close()
+		<-done
+	}
+}
+
+// @satisfies TST-098 CTN-027 DES-166 REQ-153
+func TestCertificatesChecksValidationAndIsolation(t *testing.T) {
+	// Verify CTN-027: src/monitoring/certificates.go uses Go stdlib only and never imports net/http or src/alerting.
+	fset := token.NewFileSet()
+	fileAST, err := parser.ParseFile(fset, "../src/monitoring/certificates.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatalf("parse certificates.go imports: %v", err)
+	}
+	for _, imp := range fileAST.Imports {
+		path := strings.Trim(imp.Path.Value, `"`)
+		if path == "net/http" || strings.Contains(path, "src/alerting") || strings.Contains(path, ".") {
+			t.Fatalf("CTN-027 violation: forbidden import %q in src/monitoring/certificates.go", path)
+		}
+	}
+
+	// Verify defaults and normalization in ParseChecksJSON.
+	spec, err := monitoring.ParseChecksJSON([]byte(`{
+		"certificates": [
+			{"name": "edge", "source": "tls", "target": "127.0.0.1:443"},
+			{"name": "local", "source": "pem_file", "path": "/etc/ssl/cert.pem"}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("ParseChecksJSON valid certificates failed: %v", err)
+	}
+	if len(spec.Certificates) != 2 || spec.Certificates[0].TimeoutSec != 5 || spec.Certificates[0].WarnDays != 0 {
+		t.Fatalf("unexpected normalized certificates spec: %+v", spec.Certificates)
+	}
+	if spec.Certificates[1].Source != "pem_file" || spec.Certificates[1].Path != "/etc/ssl/cert.pem" {
+		t.Fatalf("unexpected pem_file entry: %+v", spec.Certificates[1])
+	}
+}
+
+// @satisfies TST-099 PRJ-024 CTN-027 DES-164 DES-165 REQ-154 REQ-155
+func TestCertificatesModuleTLSAndPEMFileProbes(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	caCert, caKey, caPool := makeTestCA(t, fixedNow)
+
+	validBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x101, "valid.test", []string{"valid.test"}, []net.IP{net.ParseIP("127.0.0.1")}, fixedNow.Add(-24*time.Hour), fixedNow.Add(30*24*time.Hour))
+	expiringBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x102, "expiring.test", []string{"expiring.test"}, []net.IP{net.ParseIP("127.0.0.1")}, fixedNow.Add(-24*time.Hour), fixedNow.Add(3*24*time.Hour))
+	expiredBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x103, "expired.test", []string{"expired.test"}, []net.IP{net.ParseIP("127.0.0.1")}, fixedNow.Add(-30*24*time.Hour), fixedNow.Add(-48*time.Hour))
+	futureBundle := makeTestSignedLeaf(t, caCert, caKey, caPool, 0x104, "future.test", []string{"future.test"}, []net.IP{net.ParseIP("127.0.0.1")}, fixedNow.Add(48*time.Hour), fixedNow.Add(30*24*time.Hour))
+	untrustedBundle := makeTestSignedLeaf(t, nil, nil, nil, 0x105, "selfsigned.test", []string{"selfsigned.test"}, []net.IP{net.ParseIP("127.0.0.1")}, fixedNow.Add(-24*time.Hour), fixedNow.Add(30*24*time.Hour))
+
+	validAddr, stopValid := startLocalTLSServer(t, validBundle.tlsCert)
+	defer stopValid()
+	expiringAddr, stopExpiring := startLocalTLSServer(t, expiringBundle.tlsCert)
+	defer stopExpiring()
+	expiredAddr, stopExpired := startLocalTLSServer(t, expiredBundle.tlsCert)
+	defer stopExpired()
+	futureAddr, stopFuture := startLocalTLSServer(t, futureBundle.tlsCert)
+	defer stopFuture()
+	untrustedAddr, stopUntrusted := startLocalTLSServer(t, untrustedBundle.tlsCert)
+	defer stopUntrusted()
+
+	dir := t.TempDir()
+	// Include a dummy PRIVATE KEY block before the CERTIFICATE block to verify private keys are ignored and never exposed.
+	validPEMPath := filepath.Join(dir, "valid.pem")
+	write(t, validPEMPath, string(validBundle.keyPEM)+string(validBundle.certPEM))
+	expiringPEMPath := filepath.Join(dir, "expiring.pem")
+	write(t, expiringPEMPath, string(expiringBundle.certPEM))
+	expiredPEMPath := filepath.Join(dir, "expired.pem")
+	write(t, expiredPEMPath, string(expiredBundle.certPEM))
+	futurePEMPath := filepath.Join(dir, "future.pem")
+	write(t, futurePEMPath, string(futureBundle.certPEM))
+	missingPEMPath := filepath.Join(dir, "missing.pem")
+	invalidPEMPath := filepath.Join(dir, "invalid.pem")
+	write(t, invalidPEMPath, "-----BEGIN NOT A CERT-----\nYWJj\n-----END NOT A CERT-----\n")
+	oversizedPEMPath := filepath.Join(dir, "oversized.pem")
+	write(t, oversizedPEMPath, strings.Repeat("A", (256<<10)+10))
+
+	mod := monitoring.NewCertificatesModule(monitoring.CertificatesModuleOptions{
+		RootCAs:  caPool,
+		WarnDays: 7,
+		Now:      func() time.Time { return fixedNow },
+		Checks: []monitoring.CertificateCheck{
+			{Name: "tls-valid", Source: "tls", Target: validAddr, ServerName: "valid.test", TimeoutSec: 5},
+			{Name: "tls-expiring", Source: "tls", Target: expiringAddr, ServerName: "expiring.test", TimeoutSec: 5},
+			{Name: "tls-expired", Source: "tls", Target: expiredAddr, ServerName: "expired.test", TimeoutSec: 5},
+			{Name: "tls-future", Source: "tls", Target: futureAddr, ServerName: "future.test", TimeoutSec: 5},
+			{Name: "tls-untrusted", Source: "tls", Target: untrustedAddr, ServerName: "selfsigned.test", TimeoutSec: 5},
+			{Name: "tls-insecure-ok", Source: "tls", Target: untrustedAddr, ServerName: "selfsigned.test", TimeoutSec: 5, InsecureSkipVerify: true},
+			{Name: "pem-valid", Source: "pem_file", Path: validPEMPath},
+			{Name: "pem-expiring", Source: "pem_file", Path: expiringPEMPath},
+			{Name: "pem-expiring-custom-warn", Source: "pem_file", Path: validPEMPath, WarnDays: 40},
+			{Name: "pem-expired", Source: "pem_file", Path: expiredPEMPath},
+			{Name: "pem-future", Source: "pem_file", Path: futurePEMPath},
+			{Name: "pem-missing", Source: "pem_file", Path: missingPEMPath},
+			{Name: "pem-invalid", Source: "pem_file", Path: invalidPEMPath},
+			{Name: "pem-oversized", Source: "pem_file", Path: oversizedPEMPath},
+		},
+	})
+
+	samples := mod.ProbeAll(context.Background())
+	if len(samples) != 14 {
+		t.Fatalf("expected 14 certificate samples, got %d", len(samples))
+	}
+	byKey := make(map[string]monitoring.Sample, len(samples))
+	for _, s := range samples {
+		byKey[s.Key] = s
+	}
+
+	// tls-valid
+	s := byKey["certificates:tls-valid"]
+	if !s.Healthy || s.State != monitoring.StateRunning || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusValid {
+		t.Fatalf("expected tls-valid healthy valid, got %+v", s)
+	}
+	if s.Certificate.Serial != "101" || s.Certificate.DaysRemaining != 30 || s.Metrics["expiring"] != 0 || s.Metrics["expired"] != 0 || s.Metrics["warn_days"] != 7 {
+		t.Fatalf("unexpected tls-valid metadata/metrics: cert=%+v metrics=%+v", s.Certificate, s.Metrics)
+	}
+
+	// tls-expiring
+	s = byKey["certificates:tls-expiring"]
+	if s.Healthy || s.State != monitoring.CertStatusExpiring || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusExpiring || s.Metrics["expiring"] != 1 || s.Metrics["expired"] != 0 {
+		t.Fatalf("expected tls-expiring classified expiring, got %+v", s)
+	}
+
+	// tls-expired: leaf X.509 extracted even when expired!
+	s = byKey["certificates:tls-expired"]
+	if s.Healthy || s.State != monitoring.CertStatusExpired || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusExpired || s.Metrics["expired"] != 1 || s.Certificate.DaysRemaining != -2 || s.Certificate.Serial != "103" {
+		t.Fatalf("expected tls-expired extracted and classified expired, got %+v", s)
+	}
+
+	// tls-future (now < NotBefore -> error)
+	s = byKey["certificates:tls-future"]
+	if s.Healthy || s.State != monitoring.CertStatusError || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusError || s.Error == "" {
+		t.Fatalf("expected tls-future error, got %+v", s)
+	}
+
+	// tls-untrusted -> verification error
+	s = byKey["certificates:tls-untrusted"]
+	if s.Healthy || s.State != monitoring.CertStatusError || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusError || !strings.Contains(s.Error, "verification failed") {
+		t.Fatalf("expected tls-untrusted verification error, got %+v", s)
+	}
+
+	// tls-insecure-ok -> valid when insecure_skip_verify is true
+	s = byKey["certificates:tls-insecure-ok"]
+	if !s.Healthy || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusValid {
+		t.Fatalf("expected tls-insecure-ok valid, got %+v", s)
+	}
+
+	// pem-valid: valid and zero private-key leakage
+	s = byKey["certificates:pem-valid"]
+	if !s.Healthy || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusValid || strings.Contains(s.Detail, "PRIVATE KEY") {
+		t.Fatalf("expected pem-valid healthy without private key exposure, got %+v", s)
+	}
+
+	// pem-expiring & pem-expiring-custom-warn
+	s = byKey["certificates:pem-expiring"]
+	if s.Healthy || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusExpiring || s.Metrics["expiring"] != 1 {
+		t.Fatalf("expected pem-expiring expiring, got %+v", s)
+	}
+	s = byKey["certificates:pem-expiring-custom-warn"]
+	if s.Healthy || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusExpiring || s.Certificate.WarnDays != 40 {
+		t.Fatalf("expected pem-expiring-custom-warn expiring with warn_days=40, got %+v", s)
+	}
+
+	// pem-expired
+	s = byKey["certificates:pem-expired"]
+	if s.Healthy || s.Certificate == nil || s.Certificate.Status != monitoring.CertStatusExpired || s.Metrics["expired"] != 1 {
+		t.Fatalf("expected pem-expired expired, got %+v", s)
+	}
+
+	// pem error cases (future, missing, invalid, oversized)
+	for _, k := range []string{"certificates:pem-future", "certificates:pem-missing", "certificates:pem-invalid", "certificates:pem-oversized"} {
+		es := byKey[k]
+		if es.Healthy || es.State != monitoring.CertStatusError || es.Certificate == nil || es.Certificate.Status != monitoring.CertStatusError || es.Error == "" {
+			t.Fatalf("expected %s to report error status, got %+v", k, es)
+		}
+	}
+
+	// Verify Runner propagates CertificatesWarnDays via NewRunner/UpdateConfig and cloneSample isolates CertificateInfo.
+	reg := monitoring.NewRegistry()
+	runnerMod := monitoring.NewCertificatesModule(monitoring.CertificatesModuleOptions{
+		Now: func() time.Time { return fixedNow },
+	})
+	reg.Register(runnerMod)
+	cfg := monitoring.DefaultConfig()
+	cfg.CertificatesEnabled = true
+	cfg.CertificatesWarnDays = 5
+	cfg.Checks = monitoring.ChecksSpec{
+		Certificates: []monitoring.CertificateCheck{
+			{Name: "pem-valid", Source: "pem_file", Path: validPEMPath},
+		},
+	}
+	runner := monitoring.NewRunner(monitoring.RunnerOptions{
+		Registry: reg,
+		Config:   cfg,
+		Now:      func() time.Time { return fixedNow },
+	})
+	runner.RunOnce(context.Background())
+	snap := runner.Snapshot()
+	if len(snap.Modules) != 1 || len(snap.Modules[0].Checks) != 1 || snap.Modules[0].Checks[0].Certificate == nil {
+		t.Fatalf("expected runner certificates snapshot, got %+v", snap)
+	}
+	if snap.Modules[0].Checks[0].Certificate.Status != monitoring.CertStatusValid || snap.Modules[0].Checks[0].Certificate.WarnDays != 5 {
+		t.Fatalf("expected valid with warn_days=5, got %+v", snap.Modules[0].Checks[0].Certificate)
+	}
+	// Mutating returned CertificateInfo must not affect stored snapshot (DES-165 cloneSample).
+	snap.Modules[0].Checks[0].Certificate.Status = "mutated"
+	snap2 := runner.Snapshot()
+	if snap2.Modules[0].Checks[0].Certificate.Status != monitoring.CertStatusValid {
+		t.Fatalf("expected isolated cloned CertificateInfo, got %+v", snap2.Modules[0].Checks[0].Certificate)
+	}
+
+	// UpdateConfig raises CertificatesWarnDays to 45 -> same 30d cert becomes expiring live.
+	cfg.CertificatesWarnDays = 45
+	runner.UpdateConfig(cfg)
+	runner.RunOnce(context.Background())
+	snap3 := runner.Snapshot()
+	if snap3.Modules[0].Checks[0].Certificate.Status != monitoring.CertStatusExpiring || snap3.Modules[0].Checks[0].Certificate.WarnDays != 45 {
+		t.Fatalf("expected live UpdateConfig warn_days=45 to classify as expiring, got %+v", snap3.Modules[0].Checks[0].Certificate)
+	}
+
+	// Verify injected DialContext error handling.
+	dialErrMod := monitoring.NewCertificatesModule(monitoring.CertificatesModuleOptions{
+		Now: func() time.Time { return fixedNow },
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("injected dial refused")
+		},
+		Checks: []monitoring.CertificateCheck{
+			{Name: "dial-err", Source: "tls", Target: "127.0.0.1:443", TimeoutSec: 2},
+		},
+	})
+	dialSamples := dialErrMod.ProbeAll(context.Background())
+	if len(dialSamples) != 1 || dialSamples[0].Healthy || dialSamples[0].Certificate.Status != monitoring.CertStatusError || !strings.Contains(dialSamples[0].Error, "injected dial refused") {
+		t.Fatalf("expected injected dial error sample, got %+v", dialSamples)
 	}
 }
