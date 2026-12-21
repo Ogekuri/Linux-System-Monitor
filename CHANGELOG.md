@@ -1,8 +1,20 @@
 # Changelog
 
-## [0.6.1](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.1) - 2026-12-21
+## [0.6.2](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.2) - 2026-12-21
 ### ⛰️  Features
 - send a test notification to the active browser [useReq] *(web)*
+
+### 🚜  Changes
+- BREAKING CHANGE: fan out test notifications to all subscribers and Pushover [useReq] *(alerting)*
+  Send Test Notification now reaches every stored Web Push subscription and
+  the Pushover account when configured, mirroring the alert fan-out (REQ-085).
+  Requirements: reword DES-169, REQ-158..REQ-160, TST-102, TST-103; clarify
+  REQ-085; add REQ-161 (Pushover leg, priority clamped <= 0, alerting:enabled-independent).
+  Source: Engine.SendTestNotification replaces SendWebPushTest with parallel
+  Pushover + Web Push fan-out, 404/410 pruning, and per-channel sanitized
+  summaries; POST /api/v1/push/test returns accepted/partial/502; UI feedback.
+  Tests: web_push_test.go fan-out/partial/total/pruning/no-secrets coverage;
+  web_ui_test.js per-channel feedback.
 
 ## [0.6.0](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.5.0..v0.6.0) - 2026-12-20
 ### ⛰️  Features
@@ -66,10 +78,10 @@
 - \[0.4.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.4.0
 - \[0.5.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.5.0
 - \[0.6.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.0
-- \[0.6.1\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.1
+- \[0.6.2\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.2
 
 [0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
 [0.4.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.4.0
 [0.5.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.4.0..v0.5.0
 [0.6.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.5.0..v0.6.0
-[0.6.1]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.1
+[0.6.2]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.2

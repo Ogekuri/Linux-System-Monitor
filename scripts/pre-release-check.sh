@@ -1,5 +1,5 @@
 #!/bin/bash
-# VERSION: 0.6.1
+# VERSION: 0.6.2
 # AUTHORS: Ogekuri
 # @brief Check the working tree and package a private copy without changing dist.
 # @satisfies PRJ-008 DES-026 DES-027 DES-028 DES-029 DES-030 DES-031 DES-032 DES-033 DES-034 DES-035 DES-036 DES-037 DES-038 DES-039 DES-103 DES-104
