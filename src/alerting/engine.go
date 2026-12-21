@@ -470,6 +470,45 @@ func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapsho
 	return removed, e.WebPushConfig(), err
 }
 
+// SendWebPushTest sends a test notification to one stored browser subscription.
+// @brief Exercise the normal Web Push delivery path without recording a monitoring alert.
+// @param ctx Request context bounding the send.
+// @param endpoint The registered endpoint of the requesting browser.
+// @return Nil on provider acceptance, or an error indicating why the send failed.
+// @satisfies DES-169 REQ-158 REQ-159
+func (e *Engine) SendWebPushTest(ctx context.Context, endpoint string) error {
+	e.mu.RLock()
+	cfg, store := e.cfg, e.webPushStore
+	e.mu.RUnlock()
+	if !cfg.WebPushEnabled {
+		return ErrWebPushDisabled
+	}
+	if store == nil {
+		return errors.New("web push store is not initialized")
+	}
+	sub, found := store.subscription(strings.TrimSpace(endpoint))
+	if !found {
+		return ErrWebPushSubscriptionMissing
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, deliveryTimeout)
+	defer cancel()
+	err := e.webPushClient.Send(sendCtx, store, cfg.WebPushSubject, sub, WebPushPayload{
+		Title:     "System Monitor test notification",
+		Body:      "Web Push is working on this device.",
+		Tag:       "systemmonitor:test",
+		EventType: "test",
+		Timestamp: e.now().UTC().Format(time.RFC3339),
+		URL:       "./",
+	})
+	if errors.Is(err, ErrSubscriptionGone) {
+		if _, pruneErr := store.unsubscribe(sub.Endpoint, &sub); pruneErr != nil {
+			return errors.Join(err, pruneErr)
+		}
+	}
+	return err
+}
+
 // Run consumes monitoring samples from samples and queued lifecycle notifications until ctx is canceled or samples closes.
 // @brief Run the supervised alerting consumer loop inside THR:main#alerting.
 // @details Processes monitoring samples with hysteresis/anti-flood controls and service lifecycle notifications sequentially via parallel Pushover and Web Push delivery.

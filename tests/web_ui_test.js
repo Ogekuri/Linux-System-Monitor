@@ -597,6 +597,11 @@ async function main() {
   };
   let swRegisteredPath = "";
   let swRegisteredOpts = null;
+  let acceptTest;
+  const acceptedTest = new Promise((resolve) => {
+    acceptTest = resolve;
+  });
+  let testRequestCount = 0;
   const pushRun = await runAppScenario(
     { restBaseUrl: "", refreshIntervalMs: 2000 },
     async (url, opts) => {
@@ -618,6 +623,13 @@ async function main() {
       }
       if (url === "./api/v1/push/unsubscribe" && opts && opts.method === "POST") {
         return { ok: true, status: 200, json: async () => ({ status: "unsubscribed", removed: true, subscriberCount: 0 }) };
+      }
+      if (url === "./api/v1/push/test") {
+        testRequestCount += 1;
+        if (testRequestCount === 1) {
+          return acceptedTest;
+        }
+        return { ok: false, status: 502, json: async () => ({ error: "Web Push provider returned HTTP 403 (BadJwtToken)" }) };
       }
       return { ok: false, status: 404, json: async () => ({}) };
     },
@@ -659,13 +671,42 @@ async function main() {
   assert.ok(!pushRun.elements.get("push-ios-guide").classList.contains("hidden"), "iOS non-standalone must show Add-to-Home-Screen guide");
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Enable Web Push");
 
+  // @satisfies REQ-160 TST-103
+  const pushTestButton = pushRun.elements.get("push-test-btn");
+  const pushStatus = pushRun.elements.get("push-client-status");
+  assert.match(indexHtml, /id="push-toggle-btn"[^>]*>[^<]+<\/button>\s*<button[^>]+id="push-test-btn"/);
+  assert.match(indexHtml, /id="push-client-status"[^>]+role="status"/);
+  assert.equal(pushTestButton.disabled, true);
+  await pushTestButton.click();
+  assert.equal(testRequestCount, 0);
+
   await pushRun.elements.get("push-toggle-btn").click();
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Disable Web Push");
   const subCall = pushRun.fetchCalls.find((c) => c.url === "./api/v1/push/subscribe");
   assert.ok(subCall && subCall.opts.credentials === "same-origin", "subscribe POST must use relative path and same-origin credentials");
 
+  assert.equal(pushTestButton.disabled, false);
+  const pendingTest = pushTestButton.click();
+  assert.equal(pushTestButton.disabled, true);
+  assert.match(pushStatus.textContent, /Sending Web Push test/);
+  await pushTestButton.click();
+  assert.equal(testRequestCount, 1);
+  const testCall = pushRun.fetchCalls.find((c) => c.url === "./api/v1/push/test");
+  assert.equal(testCall.opts.method, "POST");
+  assert.equal(testCall.opts.credentials, "same-origin");
+  assert.equal(testCall.opts.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(testCall.opts.body), { endpoint: fakeSub.endpoint });
+  acceptTest({ ok: true, status: 200 });
+  await pendingTest;
+  assert.equal(pushTestButton.disabled, false);
+  assert.match(pushStatus.textContent, /accepted by the Web Push provider/);
+  await pushTestButton.click();
+  assert.match(pushStatus.textContent, /test failed.*BadJwtToken/);
+  assert.equal(pushTestButton.disabled, false);
+
   await pushRun.elements.get("push-toggle-btn").click();
   assert.equal(pushRun.elements.get("push-toggle-btn").textContent, "Enable Web Push");
+  assert.equal(pushTestButton.disabled, true);
   const unsubCall = pushRun.fetchCalls.find((c) => c.url === "./api/v1/push/unsubscribe");
   assert.ok(unsubCall && unsubCall.opts.credentials === "same-origin", "unsubscribe POST must use relative path and same-origin credentials");
 

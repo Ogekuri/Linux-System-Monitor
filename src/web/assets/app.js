@@ -452,11 +452,20 @@
     }
   }
 
+  /**
+   * @brief Update the availability and status of the Web Push controls.
+   * @satisfies REQ-160
+   */
   function updatePushControlsUI(statusText) {
+    const unavailable = pushState.busy || !pushState.supported || !pushState.serverEnabled;
     const btn = byId("push-toggle-btn");
     if (btn) {
-      btn.disabled = pushState.busy || !pushState.supported || !pushState.serverEnabled;
+      btn.disabled = unavailable;
       btn.textContent = pushState.subscribed ? "Disable Web Push" : "Enable Web Push";
+    }
+    const testBtn = byId("push-test-btn");
+    if (testBtn) {
+      testBtn.disabled = unavailable || !pushState.subscribed;
     }
     if (statusText) {
       setText("push-client-status", statusText);
@@ -479,6 +488,10 @@
     const btn = byId("push-toggle-btn");
     if (btn && typeof btn.addEventListener === "function") {
       btn.addEventListener("click", handlePushToggleClick);
+    }
+    const testBtn = byId("push-test-btn");
+    if (testBtn && typeof testBtn.addEventListener === "function") {
+      testBtn.addEventListener("click", handlePushTestClick);
     }
 
     const ios = isIOSDevice();
@@ -602,6 +615,45 @@
     } catch (err) {
       pushState.busy = false;
       updatePushControlsUI("Web Push update failed: " + err.message);
+    }
+  }
+
+  /**
+   * @brief Request one test notification for the current browser and announce the provider result.
+   * @satisfies REQ-158 REQ-159 REQ-160
+   */
+  async function handlePushTestClick() {
+    if (pushState.busy || !pushState.supported || !pushState.serverEnabled || !pushState.subscribed) {
+      return;
+    }
+    pushState.busy = true;
+    updatePushControlsUI("Sending Web Push test...");
+
+    try {
+      const sub = await pushState.registration.pushManager.getSubscription();
+      if (!sub) {
+        pushState.subscribed = false;
+        updatePushControlsUI("Enable Web Push to send a test notification.");
+        return;
+      }
+      const response = await fetch(apiPath("/api/v1/push/test"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      });
+      if (response.ok) {
+        updatePushControlsUI("Test notification accepted by the Web Push provider.");
+      } else {
+        const result = await response.json().catch(() => null);
+        const reason = typeof result?.error === "string" ? result.error : "HTTP " + response.status;
+        updatePushControlsUI("Web Push test failed: " + reason);
+      }
+    } catch {
+      updatePushControlsUI("Unable to send the Web Push test request.");
+    } finally {
+      pushState.busy = false;
+      updatePushControlsUI();
     }
   }
 

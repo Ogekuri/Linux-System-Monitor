@@ -321,6 +321,8 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-167**: MUST extend `src/alerting/engine.go` with `keyState.notifiedExpired` (reset on `StateOK`) so `expiring` to `expired` transitions while `StateFiring` emit one distinct escalation `EventFiring` bypassing cooldown within hourly caps.
 - **DES-168**: MUST extend embedded `src/web/assets/` with conditional `#certificates-card` (initially `.hidden`) inside `#tab-panel-dashboard`, `.pill-warn` light/dark styles, preserved legacy DOM IDs, zero external URLs (`CTN-016`), and zero secrets (`CTN-020`).
 
+- **DES-169**: MUST route Web Push tests through the existing Web Push client using the saved subscription and VAPID configuration, without invoking Pushover or updating alert history, counters, or monitoring state.
+
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
 
@@ -506,6 +508,10 @@ Options:
 - **REQ-156**: MUST alert `expiring` certificates with hysteresis (`REQ-081`), guarantee distinct `expired` escalation even while `StateFiring` with `repeat-interval-sec == 0`, deduplicate steady `expired` samples, and emit `resolved` upon renewal.
 - **REQ-157**: MUST expose additive `certificates` check metadata on `/api/v1/monitoring` and `/api/v1/status` and display `#certificates-card` (status, UTC expiry, remaining days) on the dashboard only when enabled with configured checks.
 
+- **REQ-158**: MUST expose `POST /api/v1/push/test` accepting bounded JSON with a stored subscription endpoint and delivering a server-generated test notification to that subscription only.
+- **REQ-159**: MUST distinguish provider acceptance, disabled Web Push, missing or expired subscriptions, and provider or transport failure in the test response without exposing subscription data, credentials, or raw provider detail.
+- **REQ-160**: MUST provide a Send Test Notification button beside the Web Push toggle, enabled only when the browser is subscribed and Web Push is available, with accessible feedback and duplicate clicks blocked during sending.
+
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
 - **TST-002**: MUST verify REQ-002 by invoking `--ver` and asserting the three-row aligned report prints and the fetches execute even with an unexpired cache file.
@@ -606,3 +612,5 @@ Options:
 - **TST-099**: MUST verify `CTN-027`, `DES-164`, `DES-165`, `REQ-154`, and `REQ-155` in `tests/monitoring_checks_test.go` covering `tls` and `pem_file` valid, expiring, expired, not-yet-valid, untrusted, oversized, and error probes with injected clocks.
 - **TST-100**: MUST verify `DES-167`, `REQ-156`, and `PRJ-024` in `tests/alerting_test.go` and `tests/service_test.go` covering `expiring` hysteresis, `expiring` to `expired` escalation bypassing cooldown, steady-state deduplication, renewal recovery, and `SIGHUP` reload.
 - **TST-101**: MUST verify `DES-168`, `REQ-157`, `CTN-016`, and `CTN-020` in `tests/web_test.go` and `tests/web_ui_test.js` covering `/api/v1/monitoring` and `/api/v1/status` metadata plus `#certificates-card` conditional visibility, status pills, and UTC rendering.
+- **TST-102**: MUST verify `DES-169`, `REQ-158`, and `REQ-159` with a simulated Web Push service covering targeted delivery, request validation, provider rejection, expired subscriptions, and secret-free responses.
+- **TST-103**: MUST verify `REQ-160` with dashboard tests covering subscription gating, request deduplication, and accessible sending, acceptance, and failure feedback.

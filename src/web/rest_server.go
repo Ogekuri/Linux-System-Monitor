@@ -1,9 +1,11 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -73,12 +75,18 @@ type unsubscribeRequest struct {
 	Endpoint string `json:"endpoint"`
 }
 
+// @brief Expose test delivery for providers supporting targeted Web Push sends.
+// @satisfies DES-169 REQ-158
+type webPushTestSender interface {
+	SendWebPushTest(ctx context.Context, endpoint string) error
+}
+
 // NewRESTHandler constructs the Go 1.22 ServeMux REST API handler with CORS middleware.
 // @brief Build the REST API HTTP handler.
-// @details Registers GET /api/v1/{health,status,threads,system,monitoring,monitoring/history,alerts,push/config} and POST /api/v1/push/{subscribe,unsubscribe} with CORS and no-store headers.
+// @details Registers GET /api/v1/{health,status,threads,system,monitoring,monitoring/history,alerts,push/config} and POST /api/v1/push/{subscribe,unsubscribe,test} with CORS and no-store headers.
 // @param provider Thread-safe StatusProvider supplying application, thread, system, monitoring, history, alerting, and Web Push state.
 // @return Configured http.Handler.
-// @satisfies PRJ-005 PRJ-012 PRJ-018 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 DES-140 REQ-069 REQ-088 REQ-092 REQ-093 REQ-112 REQ-113
+// @satisfies PRJ-005 PRJ-012 PRJ-018 CTN-005 CTN-014 CTN-020 DES-107 DES-113 DES-126 DES-140 REQ-069 REQ-088 REQ-092 REQ-093 REQ-112 REQ-113 REQ-158
 func NewRESTHandler(provider StatusProvider) http.Handler {
 	mux := http.NewServeMux()
 
@@ -211,8 +219,50 @@ func NewRESTHandler(provider StatusProvider) http.Handler {
 	}
 	mux.HandleFunc("POST /api/v1/push/unsubscribe", handleUnsubscribe)
 	mux.HandleFunc("DELETE /api/v1/push/subscribe", handleUnsubscribe)
+	mux.HandleFunc("POST /api/v1/push/test", func(w http.ResponseWriter, r *http.Request) {
+		sender, ok := provider.(webPushTestSender)
+		if !ok {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Web Push testing is unavailable"})
+			return
+		}
+		handleWebPushTest(sender, w, r)
+	})
 
 	return corsMiddleware(provider, mux)
+}
+
+// @brief Send a Web Push test and translate its outcome into a credential-free JSON response.
+// @satisfies CTN-020 REQ-158 REQ-159
+func handleWebPushTest(sender webPushTestSender, w http.ResponseWriter, r *http.Request) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Web Push test requires application/json"})
+		return
+	}
+
+	var request struct {
+		Endpoint string `json:"endpoint"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPushRequestBodyBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(request.Endpoint) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid Web Push test request"})
+		return
+	}
+
+	err = sender.SendWebPushTest(r.Context(), request.Endpoint)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
+	case errors.Is(err, alerting.ErrWebPushDisabled):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Web Push is disabled on the server"})
+	case errors.Is(err, alerting.ErrWebPushSubscriptionMissing):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "This device is not registered. Disable and enable Web Push to register again."})
+	case errors.Is(err, alerting.ErrSubscriptionGone):
+		writeJSON(w, http.StatusGone, map[string]string{"error": "This subscription has expired. Disable and enable Web Push to register again."})
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": alerting.WebPushTestFailure(err)})
+	}
 }
 
 // @brief Apply configured CORS headers and handle OPTIONS preflight requests.

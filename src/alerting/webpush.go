@@ -63,6 +63,11 @@ var ErrSubscriptionGone = errors.New("web push subscription expired")
 // @satisfies REQ-089 REQ-093
 var ErrWebPushDisabled = errors.New("web push notifications are disabled")
 
+// ErrWebPushSubscriptionMissing means the requested endpoint has no saved subscription.
+// @brief Identify a test notification that could not select a stored subscription.
+// @satisfies REQ-158 REQ-159
+var ErrWebPushSubscriptionMissing = errors.New("web push subscription is not registered")
+
 // WebPushKeys carries the client-supplied ECDH public key and authentication secret.
 // @brief Store browser PushSubscription key material (p256dh and auth).
 // @details Never serialized into REST responses, status snapshots, or logs.
@@ -226,6 +231,19 @@ func (s *WebPushStore) Subscriptions() []WebPushSubscription {
 	return out
 }
 
+// @brief Look up a stored subscription without exposing the other subscriptions.
+// @satisfies REQ-158
+func (s *WebPushStore) subscription(endpoint string) (WebPushSubscription, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sub := range s.subscriptions {
+		if sub.Endpoint == endpoint {
+			return sub, true
+		}
+	}
+	return WebPushSubscription{}, false
+}
+
 // Secrets returns all sensitive cryptographic strings held in the store for redaction purposes.
 // @brief Collect VAPID private key and subscription key secrets for log/error redaction.
 // @details Complexity: O(N) over subscriber count. Never logged directly.
@@ -379,13 +397,18 @@ func (s *WebPushStore) Unsubscribe(endpoint string) (bool, error) {
 	if ep == "" {
 		return false, fmt.Errorf("subscription endpoint must not be empty")
 	}
+	return s.unsubscribe(ep, nil)
+}
 
+// @brief Remove one endpoint only if it still matches the expected subscription, when provided.
+// @satisfies REQ-093 REQ-094 REQ-159
+func (s *WebPushStore) unsubscribe(endpoint string, expected *WebPushSubscription) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	idx := -1
 	for i := range s.subscriptions {
-		if s.subscriptions[i].Endpoint == ep {
+		if s.subscriptions[i].Endpoint == endpoint && (expected == nil || s.subscriptions[i] == *expected) {
 			idx = i
 			break
 		}
@@ -708,6 +731,45 @@ func NewWebPushClient(httpClient *http.Client) *WebPushClient {
 	}
 }
 
+// @brief Preserve the provider status separately from its redacted response body.
+// @satisfies REQ-094 REQ-159
+type webPushHTTPError struct {
+	status int
+	detail string
+}
+
+// @brief Format the provider response for the existing alert delivery diagnostics.
+// @satisfies REQ-094
+func (e *webPushHTTPError) Error() string {
+	if e.detail == "" {
+		return fmt.Sprintf("web push HTTP %d", e.status)
+	}
+	return fmt.Sprintf("web push HTTP %d: %s", e.status, e.detail)
+}
+
+// WebPushTestFailure describes a failed delivery without exposing subscription data or credentials.
+// @brief Expose only the provider status and recognized reason codes for test requests.
+// @param err Delivery error returned by Send.
+// @return A credential-free description suitable for a dashboard response.
+// @satisfies CTN-020 REQ-159
+func WebPushTestFailure(err error) string {
+	var rejection *webPushHTTPError
+	if !errors.As(err, &rejection) {
+		return "Web Push delivery failed"
+	}
+	message := fmt.Sprintf("Web Push provider returned HTTP %d", rejection.status)
+	var response struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(rejection.detail), &response) == nil {
+		switch response.Reason {
+		case "BadJwtToken", "BadAuthorizationHeader", "BadVapidPublicKey", "VapidPkHashMismatch":
+			return fmt.Sprintf("%s (%s)", message, response.Reason)
+		}
+	}
+	return message
+}
+
 // Send encrypts payload and submits one VAPID-authenticated Web Push POST request to sub.Endpoint.
 // @brief Deliver one encrypted Web Push notification to a single browser subscription.
 // @details Returns ErrSubscriptionGone (wrapped) on HTTP 404 or 410; redacts VAPID private key and subscription secrets from all returned errors.
@@ -717,7 +779,7 @@ func NewWebPushClient(httpClient *http.Client) *WebPushClient {
 // @param sub Destination browser WebPushSubscription.
 // @param payload Structured notification payload serialized as JSON before encryption.
 // @return Nil on HTTP 2xx, wrapped ErrSubscriptionGone on 404/410, or a secret-redacted error.
-// @satisfies PRJ-015 PRJ-019 PRJ-020 CTN-018 CTN-020 DES-128 DES-143 DES-148 REQ-085 REQ-094 REQ-121 REQ-130
+// @satisfies PRJ-015 PRJ-019 PRJ-020 CTN-018 CTN-020 DES-128 DES-143 DES-148 DES-169 REQ-085 REQ-094 REQ-121 REQ-130
 func (c *WebPushClient) Send(
 	ctx context.Context,
 	store *WebPushStore,
@@ -780,9 +842,8 @@ func (c *WebPushClient) Send(
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return fmt.Errorf("%w: HTTP %d", ErrSubscriptionGone, resp.StatusCode)
 	}
-	detail := strings.TrimSpace(string(respBody))
-	if detail != "" {
-		return fmt.Errorf("web push HTTP %d: %s", resp.StatusCode, RedactSecretList(detail, secrets...))
+	return &webPushHTTPError{
+		status: resp.StatusCode,
+		detail: RedactSecretList(strings.TrimSpace(string(respBody)), secrets...),
 	}
-	return fmt.Errorf("web push HTTP %d", resp.StatusCode)
 }

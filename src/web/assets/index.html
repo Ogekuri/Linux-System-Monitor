@@ -290,7 +290,8 @@
 
         <div id="webpush-controls" class="push-bar">
           <button type="button" id="push-toggle-btn" class="btn-primary">Enable Web Push</button>
-          <span id="push-client-status" class="push-status muted">Browser notifications idle</span>
+          <button type="button" id="push-test-btn" class="btn-primary" aria-describedby="push-client-status" disabled>Send Test Notification</button>
+          <span id="push-client-status" class="push-status muted" role="status">Browser notifications idle</span>
         </div>
         <p id="push-ios-guide" class="push-guide hidden"></p>
 

@@ -290,7 +290,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
     - `corsMiddleware(...)`: `Attach CORS and no-store headers and short-circuit OPTIONS preflight requests` [`src/web/rest_server.go`]
       - `CORSOrigin(...)`: `Resolve active Access-Control-Allow-Origin from config or bound shared address` [`src/service/supervisor.go`]
         - `ResolveCORSOrigin(...)`: `Derive fallback HTTP origin when explicit origin is empty` [`src/service/config.go`]
-      - `NewRESTHandler(...)` (`GET /api/v1/{health,threads,system,monitoring,monitoring/history,alerts,status,push/config}`, `POST /api/v1/push/{subscribe,unsubscribe}`, `DELETE /api/v1/push/subscribe` handlers): `Build JSON payloads from StatusProvider snapshots, serve bucketed CPU/memory/swap history, and handle Web Push subscription lifecycle` [`src/web/rest_server.go`]
+      - `NewRESTHandler(...)` (`GET /api/v1/{health,threads,system,monitoring,monitoring/history,alerts,status,push/config}`, `POST /api/v1/push/{subscribe,unsubscribe,test}`, `DELETE /api/v1/push/subscribe` handlers): `Build JSON payloads from StatusProvider snapshots, serve bucketed CPU/memory/swap history, and handle Web Push subscriptions and tests` [`src/web/rest_server.go`]
         - `AppStatus(...)`: `Return process metadata, PID, uptime, reload/restart counters, and shared listening address` [`src/service/supervisor.go`]
           - `PID(...)`: `Read locked PID value` [`src/service/pidfile.go`]
           - `Path(...)`: `Read locked PID file path` [`src/service/pidfile.go`]
@@ -320,6 +320,13 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
         - `UnsubscribeWebPush(...)`: `Remove a browser Web Push subscription by endpoint via alerting engine` [`src/service/supervisor.go`]
           - `UnsubscribeWebPush(...)`: `Delegate endpoint removal to WebPushStore` [`src/alerting/engine.go`]
             - `Unsubscribe(...)`: `Delete matching subscription and persist atomically` [`src/alerting/webpush.go`]
+        - `handleWebPushTest(...)`: `Validate the JSON endpoint selector and return the test delivery outcome` [`src/web/rest_server.go`]
+          - `SendWebPushTest(...)`: `Delegate the browser test to the alerting engine` [`src/service/supervisor.go`]
+            - `SendWebPushTest(...)`: `Generate a test payload and deliver it to the saved endpoint without recording an alert` [`src/alerting/engine.go`]
+              - `subscription(...)`: `Read one matching stored browser subscription` [`src/alerting/webpush.go`]
+              - `Send(...)`: `Sign and encrypt the test payload and POST it to the selected push service` [`src/alerting/webpush.go`]
+              - `unsubscribe(...)`: `Prune an expired subscription if it still matches the attempted send` [`src/alerting/webpush.go`]
+          - `WebPushTestFailure(...)`: `Summarize provider rejection without returning credentials or response body` [`src/alerting/webpush.go`]
         - `SystemMetrics(...)`: `Collect live Linux host metrics from procfs` [`src/service/supervisor.go`]
           - `Collect(...)`: `Read loadavg, stat, meminfo, and uptime and compute differential CPU usage` [`src/sysinfo/metrics.go`]
             - `readLoadAvg(...)`: `Parse 1m, 5m, and 15m load averages from /proc/loadavg` [`src/sysinfo/metrics.go`]
@@ -334,7 +341,7 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
   - `markStoppedIfNotRestarting(...)`: `Transition worker to stopped state on normal shutdown` [`src/service/supervisor.go`]
   - `recoverWorkerPanic(...)`: `Catch panics and record error state` [`src/service/supervisor.go`]
 
-**External boundaries** — Linux procfs (`/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime`), OS hostname lookup, and Go runtime channel scheduler.
+**External boundaries** — Linux procfs (`/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime`), OS hostname lookup, Go runtime channel scheduler, and the browser's Web Push provider.
 
 ### THR:main#monitoring
 
@@ -513,7 +520,8 @@ Package initialization calls `proxyURL(...)` to escape uppercase letters in the 
 | PROC:main <-> THR:main#tcp-entrypoint, THR:main#http-server, THR:main#rest-server, THR:main#monitoring, THR:main#alerting, THR:main#storage-sync, THR:main#auto-update | In-process synchronization | `context.Context`, `http.Server.Shutdown`/`Close`, `sync.RWMutex`, `sync.WaitGroup`, `Store.reloadCh`, `Updater.reloadCh`, `Supervisor.updateCh` | Entry-point listener lifecycle, worker lifecycle control, database sync control, auto-update reload/restart signaling, runtime config snapshots, and thread state updates | `src/service/supervisor.go`, `src/storage/database.go`, `src/updater/updater.go` |
 | Browser / HTTP / REST client <-> THR:main#tcp-entrypoint | HTTP GET / HEAD / POST / DELETE / OPTIONS over single TCP listener | Configured `http_server:host:port` (default `127.0.0.1:8080`) serving PWA UI (`/`, `/index.html`, `/style.css`, `/app.js`, `/config.json`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/favicon.ico`, `/apple-touch-icon*.png`, `/icons/*`) and REST (`/api`, `/api/v1/*`) | `no-store` HTML/CSS/JS/manifest/SW/config assets, `public, max-age=86400, immutable` icon/favicon assets, `no-store` JSON payloads with CORS headers (`GET, POST, DELETE, OPTIONS`), or HTTP 503 on worker unavailability | `src/service/supervisor.go`, `src/web/http_server.go`, `src/web/rest_server.go` |
 | THR:main#tcp-entrypoint <-> THR:main#http-server | In-process Go channels (`slot.jobs`, `job.done`) | Non-`/api` HTTP routes (`/`, `/index.html`, `/style.css`, `/app.js`, `/config.json`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/icons/favicon.ico`, `/apple-touch-icon*.png`, `/icons/*`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/http_server.go` |
-| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, `/api/v1/push/config`, `/api/v1/push/subscribe`, `/api/v1/push/unsubscribe`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/web/history.go` |
+| THR:main#tcp-entrypoint <-> THR:main#rest-server | In-process Go channels (`slot.jobs`, `job.done`) | `/api` and `/api/*` routes (`/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, `/api/v1/push/config`, `/api/v1/push/subscribe`, `/api/v1/push/unsubscribe`, `/api/v1/push/test`) | `dispatchJob` (`*responseTracker`, `*http.Request`, `done` completion signal, panic flag) | `src/service/supervisor.go`, `src/web/rest_server.go`, `src/web/history.go` |
+| THR:main#rest-server -> Web Push provider | Bounded VAPID-authenticated HTTP POST | Endpoint of the browser subscription selected by `/api/v1/push/test` | `aes128gcm` encrypted test notification and provider acceptance or rejection | `src/alerting/engine.go`, `src/alerting/webpush.go` |
 | THR:main#rest-server -> storage.Store | In-process thread-safe `MonitoringHistory` range query | In-memory time-series database (`Supervisor.store`) | Cloned `cpu.usage_percent`, `memory.used_percent`, and `swap.used_percent` samples over `[from, to]` aggregated into uniform histogram buckets | `src/web/history.go`, `src/service/supervisor.go`, `src/monitoring/monitoring.go`, `src/storage/database.go` |
 | THR:main#rest-server -> Linux procfs | Read-only file I/O | `/proc/loadavg`, `/proc/stat`, `/proc/meminfo`, `/proc/uptime` | Host load averages, differential CPU percentages, RAM/swap bytes, and uptime seconds | `src/sysinfo/metrics.go`, `src/service/supervisor.go` |
 | THR:main#monitoring -> PROC:systemctl | Bounded child process (`os/exec.CommandContext`) | `systemctl is-system-running` and best-effort `systemctl --failed --no-legend --plain --no-pager` | Normalized canonical systemd state (`running`, `degraded`, etc.) and optional failed unit names | `src/monitoring/systemctl.go` |
