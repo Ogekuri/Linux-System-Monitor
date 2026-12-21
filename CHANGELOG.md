@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.1](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.1) - 2026-12-21
+### ⛰️  Features
+- send a test notification to the active browser [useReq] *(web)*
+
 ## [0.6.0](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.5.0..v0.6.0) - 2026-12-20
 ### ⛰️  Features
 - add TLS/X.509 certificates module and dashboard card [useReq] *(monitoring)*
@@ -62,8 +66,10 @@
 - \[0.4.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.4.0
 - \[0.5.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.5.0
 - \[0.6.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.0
+- \[0.6.1\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.1
 
 [0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
 [0.4.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.4.0
 [0.5.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.4.0..v0.5.0
 [0.6.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.5.0..v0.6.0
+[0.6.1]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.1
