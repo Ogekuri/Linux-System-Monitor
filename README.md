@@ -380,6 +380,7 @@ The `monitoring` worker runs a pluggable module registry that probes every enabl
 - **Built-in `systemctl` module** (`monitoring:systemctl-enabled`, default `yes`, alert key `systemctl:system`): Executes `systemctl is-system-running` and normalizes stdout onto canonical systemd states: `running`, `degraded`, `starting`, `stopping`, `maintenance`, `initializing`, `offline`, and `unknown`. Only `running` is healthy; when `degraded`, the module runs a bounded best-effort `systemctl --failed --no-legend --plain --no-pager` check to include failed unit names (`failed_units`) in the sample and alert details. Probe timeouts, empty output, or execution failures report `unknown` with diagnostic errors.
 - **Built-in `resources` module and persisted history** (`monitoring:resources-enabled`, default `yes`; `monitoring:resources-interval-sec`, default `10`): Samples aggregate CPU and RAM utilization percentages from `/proc/stat` and `/proc/meminfo` and stores them in the in-memory monitoring database persisted atomically as gzip-compressed JSON (`database:path`, default `$HOME/.local/state/systemmonitor/monitoring.db.gz`, flushed every `database:save-interval-sec` seconds and purged past `database:retention-days` days).
 - **Built-in `certificates` module (TLS / X.509 expiration)** (`monitoring:certificates-enabled`, default `yes`; `monitoring:certificates-interval-sec`, default `300`, range `1`..`3600`; `monitoring:certificates-warn-days`, default `7`, range `1`..`3650`; alert key `certificates:<name>`): Probes configured remote TLS endpoints (`source: "tls"`) and local PEM certificate files (`source: "pem_file"`) declared in `checks.json` without requiring root privileges or private-key access. For `tls` targets, the probe performs a bounded TLS 1.2+ handshake, captures peer certificates so even expired leaf certificates report full public X.509 metadata (`subject`, `issuer`, `serial`, `not_before`, `not_after`, `days_remaining`, `warn_days`), and verifies the certificate chain against system roots unless `insecure_skip_verify` is `true`. For `pem_file` targets, the probe reads up to 256 KiB and parses only the first `CERTIFICATE` PEM block (ignoring any private keys). Each target is classified as `valid` (healthy, `days_remaining > warn_days`), `expiring` (unhealthy, within `warn_days` of `not_after`), `expired` (unhealthy, `now >= not_after`), or `error` (connection, handshake, chain verification, not-yet-valid, I/O, or PEM parsing failure). When no `certificates` checks are configured, the module stays idle with zero errors and the Web UI hides the **TLS / X.509 Certificates** dashboard card.
+- **Declarative multi-target modules** (`systemd_units`, `http_tls`, `dns`, `sockets`, `network`, `sysctl`, `disk`, `ntp`, `files`; each enabled by default and polled at its own `monitoring:<module>-interval-sec` cadence): read optional target lists from `checks.json` (see the declarative checks section below), emit one sample per configured target under alert key `<module>:<name>` plus a synthesized module-level sample that is healthy only when every target is, forward each target independently to the alerting worker, and surface per-target `checks` results with status badges in the **Monitoring Modules** card and `GET /api/v1/monitoring`. A module with no configured targets stays idle with zero errors, and `skip_alerting: true` keeps any target visible in REST and the Web UI without creating alerts.
 
 ### TLS / X.509 certificate checks (`checks.json`)
 
@@ -424,6 +425,103 @@ Example `$HOME/.config/systemmonitor/checks.json`:
       "path": "/etc/letsencrypt/live/monitor.example.com/fullchain.pem",
       "warn_days": 7
     }
+  ]
+}
+```
+
+### Declarative host, network, and job-status checks (`checks.json`)
+
+The same `$HOME/.config/systemmonitor/checks.json` file (or `monitoring:checks-file`, capped at 1 MiB) also drives the following optional sections. Validation is fail-closed (unknown fields, duplicate names, out-of-range values, and unsafe paths are rejected) and the file is reloaded live on `SIGHUP`, keeping the previously active checks when the new content fails to parse or validate. Every section is optional: an omitted or empty array leaves its module idle with zero errors. Each target emits its own sample under alert key `<module>:<name>` (`systemd_units:<unit>` and the single `ntp:kernel` key are the only naming exceptions) plus a module-level aggregate sample, and every entry accepts `skip_alerting` (`false` by default) to publish results in REST and the Web UI without forwarding them to the alerting worker.
+
+- **`systemd_units`** (`monitoring:systemd-units-enabled`, default `yes`; `monitoring:systemd-units-interval-sec`, default `15`, range `1`..`3600`): Runs `systemctl is-active <unit>` without elevated privileges for every configured unit or timer; a target is healthy only when stdout equals `expected_state` (default `active`), while timeouts, empty output, or execution failures are reported as unhealthy with the diagnostic error.
+- **`http_tls`** (`monitoring:http-tls-enabled`, default `yes`; `monitoring:http-tls-interval-sec`, default `30`, range `1`..`3600`): Sends a plain HTTP/1.1 `GET` or `HEAD` request over TCP/TLS without presenting client certificates and checks the returned `status_code` against `expected_status`, the optional `body_contains` substring, and (for `https` URLs) TLS certificate validity and `min_tls_expiry_days`; emits `latency_ms`, `status_code`, and (for `https`) `tls_days_remaining` metrics. `resolve_addr` dials an explicit `host:port` while preserving the URL host and TLS SNI, which enables live mTLS enforcement checks (for example expecting status `400` from a gateway that demands a client certificate), and `insecure_skip_verify` skips CA chain and hostname verification for private CAs while still checking expiration.
+- **`dns`** (`monitoring:dns-enabled`, default `yes`; `monitoring:dns-interval-sec`, default `30`, range `1`..`3600`): Resolves `query` in `mode` `system` (default, through the system stub resolver), `udp`, or `tcp`, where the direct modes require `server` (`host` or `host:port`, default port `53`); healthy when the answers contain every `expected_ips` entry or, when none are configured, when at least one address is returned; emits `latency_ms` and `answer_count`.
+- **`sockets`** (`monitoring:sockets-enabled`, default `yes`; `monitoring:sockets-interval-sec`, default `30`, range `1`..`3600`): Parses Linux `/proc/net/{tcp,tcp6,udp,udp6}` to require a listening or bound socket on `port` for `proto` `tcp` (default), `udp`, or `any`, optionally bound to the exact `bind_addr` or, with `loopback_only: true`, rejecting non-loopback binds on the same port; `forbidden: true` instead fails whenever anything listens on the port and must not set `bind_addr` or `loopback_only`. Emits no numeric metrics; the sample detail lists the matching or offending listener addresses.
+- **`network`** (`monitoring:network-enabled`, default `yes`; `monitoring:network-interval-sec`, default `30`, range `1`..`3600`): `type: "interface"` checks that `interface` is operationally UP and, when `expected_ip` is set, that it holds that address; `type: "route"` verifies that the longest-prefix-match IPv4 route for `destination` (a plain IPv4 address) in `/proc/net/route` egresses through `expected_dev`. Emits no numeric metrics.
+- **`sysctl`** (`monitoring:sysctl-enabled`, default `yes`; `monitoring:sysctl-interval-sec`, default `60`, range `1`..`3600`): Reads the runtime kernel parameter `key` (dot notation such as `net.ipv4.ip_forward`) under `/proc/sys` and requires every resolved value to equal `expected`; a single `*` segment (for example `net.ipv4.conf.*.rp_filter`) expands to every matching interface, and path traversal segments are rejected. `name` defaults to `key`.
+- **`disk`** (`monitoring:disk-enabled`, default `yes`; `monitoring:disk-interval-sec`, default `60`, range `1`..`3600`): Queries the mount point at the absolute `path` through `statfs` and reports `used_percent`, `free_bytes`, and `total_bytes`; unhealthy when `used_percent > max_used_percent` (default `85` when neither threshold is set, range `0`..`100`) or `free_bytes < min_free_bytes`. `name` defaults to `path`.
+- **`ntp`** (`monitoring:ntp-enabled`, default `yes`; `monitoring:ntp-interval-sec`, default `60`, range `1`..`3600`; alert key `ntp:kernel`): Reads the Linux kernel clock state through the read-only `adjtimex` syscall without an NTP daemon or privileges; unhealthy when the kernel reports `STA_UNSYNC` (clock unsynchronized) or the absolute offset exceeds `max_offset_ms` (default `500`, range `0`..`60000`); emits `synced`, `offset_ms`, and `max_error_ms`. The section is a single object, not an array, and the module stays idle when it is absent.
+- **`files`** (`monitoring:files-enabled`, default `yes`; `monitoring:files-interval-sec`, default `60`, range `1`..`3600`): Evaluates unprivileged rules on the absolute `path`: `mode: "must_exist"` and `mode: "must_not_exist"` check presence, while `mode: "json_status"` reads up to 256 KiB of JSON and asserts `json_assertions` entries (dot-path `field` with `equals`, or numeric `min`/`max` bounds); `max_age_sec` applies a freshness window based on the file modification time or, for `json_status`, on the RFC3339 or Unix-seconds `timestamp_field`. Informational flags such as `/var/run/reboot-required` pair well with `skip_alerting: true`.
+
+Section fields (every entry also accepts `skip_alerting`, Boolean, default `false`):
+
+| Section | Field | Type | Required | Default | Validation |
+| --- | --- | --- | --- | --- | --- |
+| `systemd_units[]` | `unit` | String | Yes | — | Unit or timer name without a leading `-`, whitespace, `/`, or `\`; duplicates rejected. |
+| `systemd_units[]` | `name` | String | No | `unit` | Display name; the alert key uses `unit`. |
+| `systemd_units[]` | `expected_state` | String | No | `active` | Compared against trimmed lowercase `systemctl is-active` stdout. |
+| `http_tls[]` | `name` | String | Yes | — | Unique within the section. |
+| `http_tls[]` | `url` | String | Yes | — | Absolute `http` or `https` URL with host, optional port `1`..`65535`, no embedded credentials. |
+| `http_tls[]` | `method` | String | No | `GET` | `GET` or `HEAD`. |
+| `http_tls[]` | `resolve_addr` | String | No | — | `host:port` dialed instead of the URL address while preserving host and SNI. |
+| `http_tls[]` | `expected_status` | Integer array | No | `[200]` | Each code within `100`..`599`. |
+| `http_tls[]` | `body_contains` | String | No | — | Substring that must appear in the response body. |
+| `http_tls[]` | `min_tls_expiry_days` | Integer | No | `0` (disabled) | `0`..`3650`; a value above `0` requires an `https` URL. |
+| `http_tls[]` | `timeout_sec` | Integer | No | `5` | `1`..`60`. |
+| `http_tls[]` | `insecure_skip_verify` | Boolean | No | `false` | Skip CA chain and hostname verification; expiration is still checked. |
+| `dns[]` | `name` | String | Yes | — | Unique within the section. |
+| `dns[]` | `query` | String | Yes | — | Non-empty hostname without whitespace. |
+| `dns[]` | `mode` | String | No | `system` | `system`, `udp`, or `tcp`. |
+| `dns[]` | `server` | String | `udp`/`tcp` only | port `53` | `host` or `host:port` for direct queries. |
+| `dns[]` | `expected_ips` | String array | No | — | Valid IPv4/IPv6 addresses; when empty any non-empty answer passes. |
+| `dns[]` | `timeout_sec` | Integer | No | `3` | `1`..`30`. |
+| `sockets[]` | `name` | String | Yes | — | Unique within the section. |
+| `sockets[]` | `proto` | String | No | `tcp` | `tcp`, `udp`, or `any`. |
+| `sockets[]` | `port` | Integer | Yes | — | `1`..`65535`. |
+| `sockets[]` | `bind_addr` | String | No | any address | Exact bind address; forbidden rules must not set it. |
+| `sockets[]` | `loopback_only` | Boolean | No | `false` | Fail on non-loopback binds for the port; forbidden rules must not set it. |
+| `sockets[]` | `forbidden` | Boolean | No | `false` | Fail whenever any listener exists on the port. |
+| `network[]` | `name` | String | Yes | — | Unique within the section. |
+| `network[]` | `type` | String | Yes | — | `interface` or `route`. |
+| `network[]` | `interface` | String | `interface` only | — | Interface name without whitespace or `/`. |
+| `network[]` | `expected_ip` | String | No | — | Address the interface must hold. |
+| `network[]` | `destination` | String | `route` only | — | IPv4 address matched by longest prefix. |
+| `network[]` | `expected_dev` | String | `route` only | — | Egress device name. |
+| `sysctl[]` | `key` | String | Yes | — | Dot-separated with at least two segments, at most one `*` (never first or last), no `/`, `\`, or `..` segments. |
+| `sysctl[]` | `name` | String | No | `key` | Unique within the section. |
+| `sysctl[]` | `expected` | String | Yes | — | Non-empty value compared against every resolved parameter. |
+| `disk[]` | `path` | String | Yes | — | Absolute mount-point path. |
+| `disk[]` | `name` | String | No | `path` | Unique within the section. |
+| `disk[]` | `max_used_percent` | Number | No | `85` when both thresholds are unset | `0`..`100`. |
+| `disk[]` | `min_free_bytes` | Integer | No | `0` (disabled) | Minimum free bytes. |
+| `ntp` | `max_offset_ms` | Number | No | `500` | `0`..`60000`. |
+| `files[]` | `name` | String | Yes | — | Unique within the section. |
+| `files[]` | `path` | String | Yes | — | Absolute file path. |
+| `files[]` | `mode` | String | Yes | — | `must_exist`, `must_not_exist`, or `json_status`. |
+| `files[]` | `max_age_sec` | Integer | No | `0` (disabled) | Non-negative freshness window. |
+| `files[]` | `timestamp_field` | String | No | — | Dot-path JSON field (RFC3339 or Unix seconds) used for `json_status` freshness. |
+| `files[]` | `json_assertions[].field` | String | Yes | — | Dot-path; empty or malformed paths are rejected. |
+| `files[]` | `json_assertions[].equals` | Any | No | — | At least one of `equals`, `min`, or `max` is required per assertion. |
+| `files[]` | `json_assertions[].min` / `.max` | Number | No | — | Numeric bounds; `min` must not exceed `max`. |
+
+Example `$HOME/.config/systemmonitor/checks.json`:
+
+```json
+{
+  "systemd_units": [{ "unit": "sshd.service" }, { "unit": "logrotate.timer" }],
+  "http_tls": [
+    { "name": "intranet-home", "url": "http://10.0.0.5/", "expected_status": [200, 302], "timeout_sec": 5 },
+    { "name": "public-api", "url": "https://api.example.com/health", "min_tls_expiry_days": 21 },
+    { "name": "mtls-gateway", "url": "https://gateway.internal/", "resolve_addr": "127.0.0.1:8443", "expected_status": [400] }
+  ],
+  "dns": [
+    { "name": "resolver", "query": "example.com", "mode": "udp", "server": "10.0.0.53", "expected_ips": ["93.184.216.34"] },
+    { "name": "system-resolver", "query": "api.example.com" }
+  ],
+  "sockets": [
+    { "name": "ssh-loopback", "proto": "tcp", "port": 22, "loopback_only": true },
+    { "name": "no-telnet", "proto": "tcp", "port": 23, "forbidden": true }
+  ],
+  "network": [
+    { "name": "wan-up", "type": "interface", "interface": "enp1s0", "expected_ip": "192.168.1.10" },
+    { "name": "default-route", "type": "route", "destination": "8.8.8.8", "expected_dev": "enp1s0" }
+  ],
+  "sysctl": [{ "key": "net.ipv4.ip_forward", "expected": "0" }, { "key": "net.ipv4.conf.*.rp_filter", "expected": "1" }],
+  "disk": [{ "path": "/", "max_used_percent": 85 }, { "path": "/var/lib/systemmonitor", "max_used_percent": 90, "min_free_bytes": 1073741824 }],
+  "ntp": { "max_offset_ms": 250 },
+  "files": [
+    { "name": "backup-flag", "path": "/var/lib/backup/last-success.json", "mode": "json_status", "max_age_sec": 90000, "timestamp_field": "finished_at", "json_assertions": [{ "field": "status", "equals": "ok" }] },
+    { "name": "reboot-required", "path": "/var/run/reboot-required", "mode": "must_exist", "skip_alerting": true }
   ]
 }
 ```
@@ -473,6 +571,24 @@ The global configuration lives at `$HOME/.config/systemmonitor/config.json`. The
 | `monitoring` | `resources-enabled` | Selection | `yes`, `no` | `yes` | Enable the CPU and memory load monitoring module storing historical metrics in the monitoring database. |
 | `monitoring` | `resources-interval-sec` | Integer | `1`..`3600` | `10` | Sampling interval in seconds for the CPU and memory load monitoring module. |
 | `monitoring` | `checks-file` | String | Any path (empty for auto) | `""` | Declarative monitoring checks JSON file path; empty uses `$HOME/.config/systemmonitor/checks.json`. |
+| `monitoring` | `systemd-units-enabled` | Selection | `yes`, `no` | `yes` | Enable the `systemd_units` module checking configured systemd units and timers via `systemctl is-active`. |
+| `monitoring` | `systemd-units-interval-sec` | Integer | `1`..`3600` | `15` | Polling interval in seconds for the `systemd_units` monitoring module. |
+| `monitoring` | `http-tls-enabled` | Selection | `yes`, `no` | `yes` | Enable the `http_tls` module probing configured HTTP/HTTPS endpoints and TLS certificate expiration. |
+| `monitoring` | `http-tls-interval-sec` | Integer | `1`..`3600` | `30` | Polling interval in seconds for the `http_tls` monitoring module. |
+| `monitoring` | `dns-enabled` | Selection | `yes`, `no` | `yes` | Enable the `dns` module executing live system-stub and direct UDP/TCP DNS resolution probes. |
+| `monitoring` | `dns-interval-sec` | Integer | `1`..`3600` | `30` | Polling interval in seconds for the `dns` monitoring module. |
+| `monitoring` | `sockets-enabled` | Selection | `yes`, `no` | `yes` | Enable the `sockets` module verifying required, loopback-only, and forbidden TCP/UDP listeners from `/proc/net`. |
+| `monitoring` | `sockets-interval-sec` | Integer | `1`..`3600` | `30` | Polling interval in seconds for the `sockets` monitoring module. |
+| `monitoring` | `network-enabled` | Selection | `yes`, `no` | `yes` | Enable the `network` module verifying interface states, IP addresses, and IPv4 egress routes from `/proc/net/route`. |
+| `monitoring` | `network-interval-sec` | Integer | `1`..`3600` | `30` | Polling interval in seconds for the `network` monitoring module. |
+| `monitoring` | `sysctl-enabled` | Selection | `yes`, `no` | `yes` | Enable the `sysctl` module checking runtime Linux kernel parameters under `/proc/sys`. |
+| `monitoring` | `sysctl-interval-sec` | Integer | `1`..`3600` | `60` | Polling interval in seconds for the `sysctl` monitoring module. |
+| `monitoring` | `disk-enabled` | Selection | `yes`, `no` | `yes` | Enable the `disk` module checking filesystem mount-point utilization thresholds via `statfs`. |
+| `monitoring` | `disk-interval-sec` | Integer | `1`..`3600` | `60` | Polling interval in seconds for the `disk` monitoring module. |
+| `monitoring` | `ntp-enabled` | Selection | `yes`, `no` | `yes` | Enable the `ntp` module verifying Linux kernel clock synchronization via read-only `adjtimex`. |
+| `monitoring` | `ntp-interval-sec` | Integer | `1`..`3600` | `60` | Polling interval in seconds for the `ntp` monitoring module. |
+| `monitoring` | `files-enabled` | Selection | `yes`, `no` | `yes` | Enable the `files` module checking file existence, freshness, and exported JSON status assertions. |
+| `monitoring` | `files-interval-sec` | Integer | `1`..`3600` | `60` | Polling interval in seconds for the `files` monitoring module. |
 | `monitoring` | `certificates-enabled` | Selection | `yes`, `no` | `yes` | Enable the `certificates` module checking TLS endpoints and PEM files for X.509 certificate expiration. |
 | `monitoring` | `certificates-interval-sec` | Integer | `1`..`3600` | `300` | Polling interval in seconds for the `certificates` monitoring module. |
 | `monitoring` | `certificates-warn-days` | Integer | `1`..`3650` | `7` | Default days before X.509 certificate expiration to trigger `expiring` alerts. |
@@ -557,8 +673,8 @@ When started with `--serve`, the main process binds a single shared TCP/IP entry
 | Worker ID | Status | Role |
 | --- | --- | --- |
 | `http-server` | Implemented (`running`) | Consumes non-`/api` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves the embedded responsive PWA (`/`, `/index.html`, `/style.css`, `/app.js`, `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, `/apple-touch-icon*.png`, `/icons/*`) and runtime configuration (`/config.json`). |
-| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, and `/api/v1/push/{config,subscribe,unsubscribe,test}` with CORS and live Linux procfs, monitoring, and alerting snapshots. |
-| `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (`systemctl`, `resources`, `certificates`, and declarative `checks.json` modules), stores CPU/memory history in the monitoring database, maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
+| `rest-server` | Implemented (`running`) | Consumes `/api` and `/api/*` requests dispatched over an internal channel from the shared `http_server:host:port` listener and serves `/api/v1/health`, `/api/v1/status`, `/api/v1/threads`, `/api/v1/system`, `/api/v1/monitoring`, `/api/v1/monitoring/history`, `/api/v1/alerts`, and `/api/v1/push/{config,subscribe,unsubscribe,test}` with CORS and live Linux procfs, monitoring, and alerting snapshots, including the per-target `checks` arrays of every declarative module (`systemd_units`, `http_tls`, `dns`, `sockets`, `network`, `sysctl`, `disk`, `ntp`, `files`, `certificates`) in `/api/v1/monitoring` and `/api/v1/status`. |
+| `monitoring` | Implemented (`running`) | Runs the modular periodic monitoring registry (`systemctl`, `resources`, `certificates`, and the declarative `checks.json` modules `systemd_units`, `http_tls`, `dns`, `sockets`, `network`, `sysctl`, `disk`, `ntp`, and `files`), stores CPU/memory history in the monitoring database, maintains mutex-protected probe snapshots, and publishes samples non-blockingly over a bounded internal channel to `alerting`. |
 | `alerting` | Implemented (`running`) | Consumes monitoring samples and service lifecycle requests (`startup`, `reload`, `shutdown`, `update`), evaluates per-key hysteresis and anti-flood rules, records recent events, and delivers Pushover and RFC 8291/8292 Web Push notifications in parallel without exposing secrets. |
 
 Each worker tracks its lifecycle state (`stopped`, `starting`, `running`, `standby`, `restarting`, `stopping`, `error`), restart count, timestamps, and last error, and participates uniformly in `SIGHUP` live reloads, `SIGUSR1` soft restarts, `SIGTERM`/`SIGINT`/`SIGUSR2` shutdowns, and post-update restarts (exit status `75`). Alongside these four canonical workers, the supervisor also manages internal background loops for periodic monitoring database persistence and automatic service self-update checks (`auto_update:*`) without altering the four-worker roster exposed by `GET /api/v1/threads`.
@@ -586,16 +702,6 @@ On every CLI invocation except `--serve`, the tool runs an online new-version ch
 Create canonical tags such as `v0.1.3` **only on master** and match the `Version` constant in `src/cli/core.go`. Public Go proxies can discover tags independently of GitHub Actions, so a stable tag on another branch could also be selected by `@latest`. Keep development builds on the untagged `develop` branch.
 
 The [release workflow](.github/workflows/release-golang.yml) checks the version, runs `scripts/build.sh` on the tagged commit and attaches all three assets to the GitHub release. When the commit belongs to master, it requests indexing through `GOPROXY=https://proxy.golang.org go list -m "$module@$GITHUB_REF_NAME"`. A new module must be publicly accessible before installation through the proxy.
-
-## Using this repository as a template
-
-Run the following command in a fresh copy. Pass either `owner/repository` or a bare repository name with `--owner`. The publish name labels the release workflow independently of the executable name.
-
-```bash
-./scripts/rename-me.sh --description "Example CLI" --program examplecli --shortname excli --repository example/example-cli --publishname example-cli --author "Example Author"
-```
-
-The script updates module paths, imports, commands, tests and documentation. It leaves itself available for review. Rebuild `dist/` in the new Git repository before distributing the renamed application.
 
 ## Development and testing
 
