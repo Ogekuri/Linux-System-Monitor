@@ -54,6 +54,11 @@ const (
 	LifecycleModule = "service"
 )
 
+// testNotificationTitle labels the dashboard test notification identically on every delivery channel.
+// @brief Title the Send Test Notification payload on both Pushover and Web Push.
+// @satisfies REQ-158
+const testNotificationTitle = "System Monitor test notification"
+
 const (
 	defaultFailThreshold           = 3
 	defaultRecoveryThreshold       = 2
@@ -470,43 +475,154 @@ func (e *Engine) UnsubscribeWebPush(endpoint string) (bool, WebPushConfigSnapsho
 	return removed, e.WebPushConfig(), err
 }
 
-// SendWebPushTest sends a test notification to one stored browser subscription.
-// @brief Exercise the normal Web Push delivery path without recording a monitoring alert.
-// @param ctx Request context bounding the send.
+// TestNotificationResult summarizes the per-channel fan-out of one dashboard test notification.
+// @brief Carry Pushover and Web Push delivery counts plus sanitized failure summaries for the test response.
+// @details Contains zero credentials, subscription data, or raw provider detail; serialized by the REST test handler.
+// @satisfies CTN-020 REQ-159
+type TestNotificationResult struct {
+	PushoverAttempted bool
+	PushoverDelivered bool
+	WebPushDelivered  int
+	WebPushFailed     int
+	Errors            []string
+}
+
+// Complete reports whether every attempted channel accepted the test notification.
+// @brief Indicate full acceptance across all attempted Pushover and Web Push channels.
+// @details Complexity: O(1). Side effects: none.
+// @return True when no attempted channel failed.
+// @satisfies REQ-159
+func (r TestNotificationResult) Complete() bool {
+	return (!r.PushoverAttempted || r.PushoverDelivered) && r.WebPushFailed == 0
+}
+
+// Channels lists the channels that accepted the test notification in canonical order.
+// @brief Name the accepting channels ("pushover", "webpush") for the dashboard feedback.
+// @details Complexity: O(1). Side effects: none.
+// @return Non-nil channel name slice, possibly empty.
+// @satisfies REQ-159
+func (r TestNotificationResult) Channels() []string {
+	channels := make([]string, 0, 2)
+	if r.PushoverDelivered {
+		channels = append(channels, "pushover")
+	}
+	if r.WebPushDelivered > 0 {
+		channels = append(channels, "webpush")
+	}
+	return channels
+}
+
+// SendTestNotification delivers one server-generated test notification to every stored subscription and to Pushover when configured.
+// @brief Fan out a dashboard test notification through the production Pushover and Web Push clients without recording an alert.
+// @details Requires endpoint to name a stored subscription so only a registered browser can trigger the fan-out. Prunes every subscription rejected with HTTP 404/410, clamps Pushover priority to <= 0, and ignores alerting:enabled, hysteresis, hourly caps, recent_events, and monitoring state.
+// @param ctx Request context bounding all outbound sends.
 // @param endpoint The registered endpoint of the requesting browser.
-// @return Nil on provider acceptance, or an error indicating why the send failed.
-// @satisfies DES-169 REQ-158 REQ-159
-func (e *Engine) SendWebPushTest(ctx context.Context, endpoint string) error {
+// @return Per-channel delivery counts and sanitized failure summaries.
+// @return ErrWebPushDisabled, ErrWebPushSubscriptionMissing, ErrSubscriptionGone (requesting subscription pruned), or a sanitized joined error when no channel accepted.
+// @satisfies CTN-020 DES-129 DES-169 REQ-085 REQ-158 REQ-159 REQ-161
+func (e *Engine) SendTestNotification(ctx context.Context, endpoint string) (TestNotificationResult, error) {
+	var result TestNotificationResult
 	e.mu.RLock()
 	cfg, store := e.cfg, e.webPushStore
 	e.mu.RUnlock()
 	if !cfg.WebPushEnabled {
-		return ErrWebPushDisabled
+		return result, ErrWebPushDisabled
 	}
 	if store == nil {
-		return errors.New("web push store is not initialized")
+		return result, errors.New("web push store is not initialized")
 	}
-	sub, found := store.subscription(strings.TrimSpace(endpoint))
-	if !found {
-		return ErrWebPushSubscriptionMissing
+	requested := strings.TrimSpace(endpoint)
+	if _, found := store.subscription(requested); !found {
+		return result, ErrWebPushSubscriptionMissing
+	}
+	subs := store.Subscriptions()
+	if len(subs) == 0 {
+		return result, ErrWebPushSubscriptionMissing
 	}
 
+	ts := e.now().UTC()
 	sendCtx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 	defer cancel()
-	err := e.webPushClient.Send(sendCtx, store, cfg.WebPushSubject, sub, WebPushPayload{
-		Title:     "System Monitor test notification",
-		Body:      "Web Push is working on this device.",
-		Tag:       "systemmonitor:test",
-		EventType: "test",
-		Timestamp: e.now().UTC().Format(time.RFC3339),
-		URL:       "./",
-	})
-	if errors.Is(err, ErrSubscriptionGone) {
-		if _, pruneErr := store.unsubscribe(sub.Endpoint, &sub); pruneErr != nil {
-			return errors.Join(err, pruneErr)
+
+	var (
+		wg            sync.WaitGroup
+		pushoverErr   error
+		webPushErrs   []string
+		goneEndpoints []string
+		requestedGone bool
+	)
+	if cfg.PushoverConfigured() {
+		result.PushoverAttempted = true
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pushoverErr = e.client.Send(sendCtx, cfg.PushoverToken, cfg.PushoverUser, PushoverMessage{
+				Title:     testNotificationTitle,
+				Message:   "This is a test notification from System Monitor delivered to every configured channel.",
+				Priority:  clampLifecyclePriority(cfg.PushoverPriority),
+				Timestamp: ts,
+			})
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		payload := WebPushPayload{
+			Title:     testNotificationTitle,
+			Body:      "Web Push is working on this device.",
+			Tag:       "systemmonitor:test",
+			EventType: "test",
+			Timestamp: ts.Format(time.RFC3339),
+			URL:       "./",
+		}
+		for _, sub := range subs {
+			err := e.webPushClient.Send(sendCtx, store, cfg.WebPushSubject, sub, payload)
+			switch {
+			case err == nil:
+				result.WebPushDelivered++
+			case errors.Is(err, ErrSubscriptionGone):
+				goneEndpoints = append(goneEndpoints, sub.Endpoint)
+				requestedGone = requestedGone || sub.Endpoint == requested
+			default:
+				webPushErrs = append(webPushErrs, WebPushTestFailure(err))
+			}
+		}
+	}()
+	wg.Wait()
+
+	// Prune every subscription rejected with HTTP 404/410 outside the engine mutex.
+	if len(goneEndpoints) > 0 {
+		if _, pruneErr := store.RemoveEndpoints(goneEndpoints); pruneErr != nil {
+			webPushErrs = append(webPushErrs, "prune expired subscriptions failed: "+pruneErr.Error())
 		}
 	}
-	return err
+	result.WebPushFailed = len(subs) - result.WebPushDelivered
+	result.PushoverDelivered = result.PushoverAttempted && pushoverErr == nil
+	if requestedGone {
+		return result, ErrSubscriptionGone
+	}
+
+	secrets := collectAlertingSecrets(cfg, store, subs)
+	if result.PushoverAttempted && pushoverErr != nil {
+		result.Errors = append(result.Errors, "pushover: "+RedactSecretList(PushoverTestFailure(pushoverErr), secrets...))
+	}
+	if result.WebPushFailed > 0 {
+		summary := fmt.Sprintf("webpush: %d of %d subscribers failed", result.WebPushFailed, len(subs))
+		if len(webPushErrs) > 0 {
+			summary += " (" + RedactSecretList(webPushErrs[0], secrets...) + ")"
+		}
+		result.Errors = append(result.Errors, summary)
+	}
+	if len(webPushErrs) > 1 {
+		e.mu.RLock()
+		logger := e.logger
+		e.mu.RUnlock()
+		emitLog(logger, "warning", "alerting test notification web push failures: %s", RedactSecretList(strings.Join(webPushErrs, "; "), secrets...))
+	}
+	if !result.PushoverDelivered && result.WebPushDelivered == 0 {
+		return result, errors.New(strings.Join(result.Errors, "; "))
+	}
+	return result, nil
 }
 
 // Run consumes monitoring samples from samples and queued lifecycle notifications until ctx is canceled or samples closes.

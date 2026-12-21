@@ -629,7 +629,10 @@ async function main() {
         if (testRequestCount === 1) {
           return acceptedTest;
         }
-        return { ok: false, status: 502, json: async () => ({ error: "Web Push provider returned HTTP 403 (BadJwtToken)" }) };
+        if (testRequestCount === 2) {
+          return { ok: true, status: 200, json: async () => ({ status: "partial", channels: ["webpush"], web_push_delivered: 1, web_push_failed: 1, errors: ["pushover: Pushover provider returned HTTP 500"] }) };
+        }
+        return { ok: false, status: 502, json: async () => ({ error: "Test notification failed on every channel: pushover: Pushover provider returned HTTP 500; webpush: 1 of 1 subscribers failed (Web Push provider returned HTTP 403 (BadJwtToken))" }) };
       }
       return { ok: false, status: 404, json: async () => ({}) };
     },
@@ -688,7 +691,7 @@ async function main() {
   assert.equal(pushTestButton.disabled, false);
   const pendingTest = pushTestButton.click();
   assert.equal(pushTestButton.disabled, true);
-  assert.match(pushStatus.textContent, /Sending Web Push test/);
+  assert.match(pushStatus.textContent, /Sending test notification/);
   await pushTestButton.click();
   assert.equal(testRequestCount, 1);
   const testCall = pushRun.fetchCalls.find((c) => c.url === "./api/v1/push/test");
@@ -696,12 +699,15 @@ async function main() {
   assert.equal(testCall.opts.credentials, "same-origin");
   assert.equal(testCall.opts.headers["Content-Type"], "application/json");
   assert.deepEqual(JSON.parse(testCall.opts.body), { endpoint: fakeSub.endpoint });
-  acceptTest({ ok: true, status: 200 });
+  acceptTest({ ok: true, status: 200, json: async () => ({ status: "accepted", channels: ["pushover", "webpush"], web_push_delivered: 2 }) });
   await pendingTest;
   assert.equal(pushTestButton.disabled, false);
-  assert.match(pushStatus.textContent, /accepted by the Web Push provider/);
+  assert.match(pushStatus.textContent, /Test notification sent via pushover and webpush \(2 subscribers\)/);
   await pushTestButton.click();
-  assert.match(pushStatus.textContent, /test failed.*BadJwtToken/);
+  assert.match(pushStatus.textContent, /Test notification partially sent via webpush.*Pushover provider returned HTTP 500/);
+  assert.equal(pushTestButton.disabled, false);
+  await pushTestButton.click();
+  assert.match(pushStatus.textContent, /Test notification failed: .*BadJwtToken/);
   assert.equal(pushTestButton.disabled, false);
 
   await pushRun.elements.get("push-toggle-btn").click();

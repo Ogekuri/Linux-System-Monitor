@@ -619,14 +619,14 @@ func (s *Supervisor) UnsubscribeWebPush(endpoint string) (bool, alerting.WebPush
 	return s.alertEngine.UnsubscribeWebPush(endpoint)
 }
 
-// SendWebPushTest delivers a dashboard test notification through the alerting engine.
-// @brief Expose the engine's targeted Web Push test to the REST handler.
+// SendTestNotification delivers a dashboard test notification through the alerting engine.
+// @brief Expose the engine's Pushover and Web Push test fan-out to the REST handler.
 // @param ctx REST request context.
-// @param endpoint Registered browser endpoint.
-// @return Provider acceptance or a delivery error.
+// @param endpoint Registered browser endpoint of the requesting device.
+// @return Per-channel delivery summary or a request-level rejection error.
 // @satisfies DES-169 REQ-158 REQ-159
-func (s *Supervisor) SendWebPushTest(ctx context.Context, endpoint string) error {
-	return s.alertEngine.SendWebPushTest(ctx, endpoint)
+func (s *Supervisor) SendTestNotification(ctx context.Context, endpoint string) (alerting.TestNotificationResult, error) {
+	return s.alertEngine.SendTestNotification(ctx, endpoint)
 }
 
 // CORSOrigin implements web.StatusProvider returning the active CORS origin.

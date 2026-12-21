@@ -321,7 +321,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-167**: MUST extend `src/alerting/engine.go` with `keyState.notifiedExpired` (reset on `StateOK`) so `expiring` to `expired` transitions while `StateFiring` emit one distinct escalation `EventFiring` bypassing cooldown within hourly caps.
 - **DES-168**: MUST extend embedded `src/web/assets/` with conditional `#certificates-card` (initially `.hidden`) inside `#tab-panel-dashboard`, `.pill-warn` light/dark styles, preserved legacy DOM IDs, zero external URLs (`CTN-016`), and zero secrets (`CTN-020`).
 
-- **DES-169**: MUST route Web Push tests through the existing Web Push client using the saved subscription and VAPID configuration, without invoking Pushover or updating alert history, counters, or monitoring state.
+- **DES-169**: MUST route dashboard test notifications through the existing Pushover and Web Push clients in parallel, pruning expired subscriptions, without updating alert history, counters, or monitoring state.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -434,7 +434,7 @@ Options:
 - **REQ-082**: MUST transition a `firing` alert key to `resolved` only after `recovery-threshold` consecutive `running` samples, resetting the recovery counter on any unhealthy sample without duplicate firing alerts.
 - **REQ-083**: MUST suppress duplicate steady-state notifications, enforce per-key `cooldown-sec` flap suppression, and emit optional ongoing reminders every `repeat-interval-sec` (`0` disables repeats).
 - **REQ-084**: MUST enforce a global sliding-window notification rate cap of `max-notifications-per-hour` and emit recovery notifications only when a corresponding firing notification was previously sent.
-- **REQ-085**: MUST deliver Pushover v1 HTTPS POST notifications and Web Push notifications in parallel from `THR:main#alerting` with per-channel fault isolation, adding `retry=60` and `expire=1800` for Pushover priority `2`.
+- **REQ-085**: MUST deliver Pushover v1 HTTPS POST notifications and Web Push notifications to every stored subscription in parallel from `THR:main#alerting` with per-channel fault isolation, adding `retry=60` and `expire=1800` for Pushover priority `2`.
 - **REQ-086**: MUST record `skipped` with a warning log when neither Pushover nor Web Push is ready, and record sanitized delivery errors without crashing when any channel fails.
 - **REQ-087**: MUST propagate live `SIGHUP` configuration reloads to `monitoring` and `alerting` workers without changing process PID, and support clean `SIGUSR1` restart and `SIGTERM`/`SIGINT`/`SIGUSR2` shutdown.
 - **REQ-088**: MUST expose `GET /api/v1/monitoring`, `GET /api/v1/alerts`, additive `monitoring` and `alerting` fields in `GET /api/v1/status` (with `pushover_configured`, `web_push_enabled`, `web_push_subscribers` only), and additive Web UI cards.
@@ -508,9 +508,10 @@ Options:
 - **REQ-156**: MUST alert `expiring` certificates with hysteresis (`REQ-081`), guarantee distinct `expired` escalation even while `StateFiring` with `repeat-interval-sec == 0`, deduplicate steady `expired` samples, and emit `resolved` upon renewal.
 - **REQ-157**: MUST expose additive `certificates` check metadata on `/api/v1/monitoring` and `/api/v1/status` and display `#certificates-card` (status, UTC expiry, remaining days) on the dashboard only when enabled with configured checks.
 
-- **REQ-158**: MUST expose `POST /api/v1/push/test` accepting bounded JSON with a stored subscription endpoint and delivering a server-generated test notification to that subscription only.
-- **REQ-159**: MUST distinguish provider acceptance, disabled Web Push, missing or expired subscriptions, and provider or transport failure in the test response without exposing subscription data, credentials, or raw provider detail.
-- **REQ-160**: MUST provide a Send Test Notification button beside the Web Push toggle, enabled only when the browser is subscribed and Web Push is available, with accessible feedback and duplicate clicks blocked during sending.
+- **REQ-158**: MUST expose `POST /api/v1/push/test` accepting bounded JSON with a stored subscription endpoint and delivering one server-generated test notification to every registered subscription.
+- **REQ-159**: MUST distinguish per-channel acceptance, partial failure, total failure, disabled Web Push, and missing or expired requesting subscription in the test response without exposing subscription data, credentials, or raw provider detail.
+- **REQ-160**: MUST provide a Send Test Notification button beside the Web Push toggle, enabled only when the browser is subscribed and Web Push is available, with accessible per-channel feedback and duplicate clicks blocked during sending.
+- **REQ-161**: MUST deliver the test notification through the Pushover account whenever both Pushover credentials are configured, independently of `alerting:enabled`, with priority clamped to `0` or lower.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -612,5 +613,5 @@ Options:
 - **TST-099**: MUST verify `CTN-027`, `DES-164`, `DES-165`, `REQ-154`, and `REQ-155` in `tests/monitoring_checks_test.go` covering `tls` and `pem_file` valid, expiring, expired, not-yet-valid, untrusted, oversized, and error probes with injected clocks.
 - **TST-100**: MUST verify `DES-167`, `REQ-156`, and `PRJ-024` in `tests/alerting_test.go` and `tests/service_test.go` covering `expiring` hysteresis, `expiring` to `expired` escalation bypassing cooldown, steady-state deduplication, renewal recovery, and `SIGHUP` reload.
 - **TST-101**: MUST verify `DES-168`, `REQ-157`, `CTN-016`, and `CTN-020` in `tests/web_test.go` and `tests/web_ui_test.js` covering `/api/v1/monitoring` and `/api/v1/status` metadata plus `#certificates-card` conditional visibility, status pills, and UTC rendering.
-- **TST-102**: MUST verify `DES-169`, `REQ-158`, and `REQ-159` with a simulated Web Push service covering targeted delivery, request validation, provider rejection, expired subscriptions, and secret-free responses.
-- **TST-103**: MUST verify `REQ-160` with dashboard tests covering subscription gating, request deduplication, and accessible sending, acceptance, and failure feedback.
+- **TST-102**: MUST verify `DES-169`, `REQ-158`, `REQ-159`, and `REQ-161` with simulated Web Push and Pushover services covering fan-out to every stored subscription, request validation, provider rejection, partial and total failure, expired subscription pruning, and secret-free responses.
+- **TST-103**: MUST verify `REQ-160` with dashboard tests covering subscription gating, request deduplication, per-channel feedback rendering, and accessible sending, acceptance, and failure feedback.

@@ -75,10 +75,21 @@ type unsubscribeRequest struct {
 	Endpoint string `json:"endpoint"`
 }
 
-// @brief Expose test delivery for providers supporting targeted Web Push sends.
+// @brief Expose test notification fan-out for providers supporting the dashboard Send Test Notification action.
 // @satisfies DES-169 REQ-158
-type webPushTestSender interface {
-	SendWebPushTest(ctx context.Context, endpoint string) error
+type testNotificationSender interface {
+	SendTestNotification(ctx context.Context, endpoint string) (alerting.TestNotificationResult, error)
+}
+
+// testNotificationResponse is the credential-free JSON body returned by POST /api/v1/push/test.
+// @brief Report per-channel acceptance, subscriber counts, and sanitized failures for a test notification.
+// @satisfies CTN-020 REQ-159
+type testNotificationResponse struct {
+	Status           string   `json:"status"`
+	Channels         []string `json:"channels"`
+	WebPushDelivered int      `json:"web_push_delivered"`
+	WebPushFailed    int      `json:"web_push_failed,omitempty"`
+	Errors           []string `json:"errors,omitempty"`
 }
 
 // NewRESTHandler constructs the Go 1.22 ServeMux REST API handler with CORS middleware.
@@ -220,23 +231,23 @@ func NewRESTHandler(provider StatusProvider) http.Handler {
 	mux.HandleFunc("POST /api/v1/push/unsubscribe", handleUnsubscribe)
 	mux.HandleFunc("DELETE /api/v1/push/subscribe", handleUnsubscribe)
 	mux.HandleFunc("POST /api/v1/push/test", func(w http.ResponseWriter, r *http.Request) {
-		sender, ok := provider.(webPushTestSender)
+		sender, ok := provider.(testNotificationSender)
 		if !ok {
-			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Web Push testing is unavailable"})
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Test notifications are unavailable"})
 			return
 		}
-		handleWebPushTest(sender, w, r)
+		handleTestNotification(sender, w, r)
 	})
 
 	return corsMiddleware(provider, mux)
 }
 
-// @brief Send a Web Push test and translate its outcome into a credential-free JSON response.
-// @satisfies CTN-020 REQ-158 REQ-159
-func handleWebPushTest(sender webPushTestSender, w http.ResponseWriter, r *http.Request) {
+// @brief Fan out a dashboard test notification and translate its per-channel outcome into a credential-free JSON response.
+// @satisfies CTN-020 REQ-158 REQ-159 REQ-161
+func handleTestNotification(sender testNotificationSender, w http.ResponseWriter, r *http.Request) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Web Push test requires application/json"})
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Test notification requires application/json"})
 		return
 	}
 
@@ -246,22 +257,24 @@ func handleWebPushTest(sender webPushTestSender, w http.ResponseWriter, r *http.
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPushRequestBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(request.Endpoint) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid Web Push test request"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid test notification request"})
 		return
 	}
 
-	err = sender.SendWebPushTest(r.Context(), request.Endpoint)
+	result, err := sender.SendTestNotification(r.Context(), request.Endpoint)
 	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
 	case errors.Is(err, alerting.ErrWebPushDisabled):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Web Push is disabled on the server"})
 	case errors.Is(err, alerting.ErrWebPushSubscriptionMissing):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "This device is not registered. Disable and enable Web Push to register again."})
 	case errors.Is(err, alerting.ErrSubscriptionGone):
 		writeJSON(w, http.StatusGone, map[string]string{"error": "This subscription has expired. Disable and enable Web Push to register again."})
+	case err != nil:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Test notification failed on every channel: " + err.Error()})
+	case result.Complete():
+		writeJSON(w, http.StatusOK, testNotificationResponse{Status: "accepted", Channels: result.Channels(), WebPushDelivered: result.WebPushDelivered})
 	default:
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": alerting.WebPushTestFailure(err)})
+		writeJSON(w, http.StatusOK, testNotificationResponse{Status: "partial", Channels: result.Channels(), WebPushDelivered: result.WebPushDelivered, WebPushFailed: result.WebPushFailed, Errors: result.Errors})
 	}
 }
 

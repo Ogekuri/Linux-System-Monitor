@@ -37,7 +37,7 @@ type PushoverMessage struct {
 	Timestamp time.Time
 }
 
-// PushoverClient delivers HTTPS form-encoded alerts exclusively from THR:main#alerting.
+// PushoverClient delivers HTTPS form-encoded notifications from THR:main#alerting and the dashboard test handler.
 // @brief Encapsulate Pushover v1 HTTPS notification delivery with secret redaction.
 // @details Uses only Go standard library net/http and supports injectable endpoint and HTTP client for tests.
 // @satisfies PRJ-015 CTN-018 CTN-020 CTN-021 DES-122 DES-123 REQ-085 REQ-086
@@ -109,6 +109,20 @@ func RedactSecretList(text string, secrets ...string) string {
 		}
 	}
 	return sanitized
+}
+
+// PushoverTestFailure describes a failed test delivery without exposing credentials or raw provider detail.
+// @brief Reduce a PushoverClient.Send error to a credential-free status summary for test responses.
+// @details Complexity: O(N) over the error text. Side effects: none.
+// @param err Delivery error returned by PushoverClient.Send.
+// @return "Pushover provider returned HTTP <status>" for HTTP rejections, or "Pushover delivery failed" otherwise.
+// @satisfies CTN-020 REQ-159
+func PushoverTestFailure(err error) string {
+	var status int
+	if n, scanErr := fmt.Sscanf(err.Error(), "pushover HTTP %d", &status); n == 1 && scanErr == nil {
+		return fmt.Sprintf("Pushover provider returned HTTP %d", status)
+	}
+	return "Pushover delivery failed"
 }
 
 type pushoverAPIResponse struct {

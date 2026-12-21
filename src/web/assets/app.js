@@ -619,15 +619,15 @@
   }
 
   /**
-   * @brief Request one test notification for the current browser and announce the provider result.
-   * @satisfies REQ-158 REQ-159 REQ-160
+   * @brief Request one test notification for every registered device and the Pushover account and announce the per-channel result.
+   * @satisfies REQ-158 REQ-159 REQ-160 REQ-161
    */
   async function handlePushTestClick() {
     if (pushState.busy || !pushState.supported || !pushState.serverEnabled || !pushState.subscribed) {
       return;
     }
     pushState.busy = true;
-    updatePushControlsUI("Sending Web Push test...");
+    updatePushControlsUI("Sending test notification...");
 
     try {
       const sub = await pushState.registration.pushManager.getSubscription();
@@ -642,19 +642,42 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint: sub.endpoint }),
       });
+      const result = await response.json().catch(() => null);
       if (response.ok) {
-        updatePushControlsUI("Test notification accepted by the Web Push provider.");
+        updatePushControlsUI(formatTestNotificationResult(result));
       } else {
-        const result = await response.json().catch(() => null);
         const reason = typeof result?.error === "string" ? result.error : "HTTP " + response.status;
-        updatePushControlsUI("Web Push test failed: " + reason);
+        updatePushControlsUI("Test notification failed: " + reason);
       }
     } catch {
-      updatePushControlsUI("Unable to send the Web Push test request.");
+      updatePushControlsUI("Unable to send the test notification request.");
     } finally {
       pushState.busy = false;
       updatePushControlsUI();
     }
+  }
+
+  /**
+   * @brief Describe the per-channel outcome of a test notification for the dashboard status line.
+   * @param result Parsed JSON body of POST /api/v1/push/test.
+   * @return Human-readable feedback naming the accepting channels and subscriber counts.
+   * @satisfies REQ-159 REQ-160
+   */
+  function formatTestNotificationResult(result) {
+    const data = result && typeof result === "object" ? result : {};
+    const channels = Array.isArray(data.channels) ? data.channels.filter((c) => typeof c === "string") : [];
+    const delivered = Number.isInteger(data.web_push_delivered) ? data.web_push_delivered : 0;
+    const label = channels.length > 0 ? channels.join(" and ") : "no channel";
+    let text = "Test notification sent via " + label;
+    if (channels.indexOf("webpush") !== -1) {
+      text += " (" + delivered + (delivered === 1 ? " subscriber" : " subscribers") + ")";
+    }
+    text += ".";
+    if (data.status === "partial") {
+      const errors = Array.isArray(data.errors) ? data.errors.filter((e) => typeof e === "string").join("; ") : "";
+      text = "Test notification partially sent via " + label + "." + (errors ? " " + errors : "");
+    }
+    return text;
   }
 
   /**
