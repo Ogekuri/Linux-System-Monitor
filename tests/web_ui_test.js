@@ -1,7 +1,7 @@
 "use strict";
 
-// @brief Verify embedded web assets, interactive history histogram, responsive/theme CSS, PWA metadata, Service Worker, and Web Push UI behavior.
-// @satisfies TST-052 TST-062 TST-069 TST-079 TST-081 TST-084 TST-101 PRJ-018 PRJ-019 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-148 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-122 REQ-132 REQ-157
+// @brief Verify embedded web assets, interactive history histogram, responsive/theme CSS, PWA metadata, Service Worker, reverse-proxy auth banner, and Web Push UI behavior.
+// @satisfies TST-052 TST-062 TST-069 TST-079 TST-081 TST-084 TST-101 TST-104 PRJ-018 PRJ-019 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-148 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-122 REQ-132 REQ-157 REQ-162 REQ-163 REQ-164
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -228,6 +228,9 @@ async function runAppScenario(configPayload, statusResponder, extraEnv) {
     fetch: async (url, opts) => {
       fetchCalls.push({ url, opts });
       if (url === "./config.json") {
+        if (env.configResponse) {
+          return env.configResponse;
+        }
         return {
           ok: true,
           status: 200,
@@ -914,8 +917,14 @@ async function main() {
   ]) {
     assert.ok(precachedStore.has(expectedAsset), `install must precache ${expectedAsset}`);
     assert.ok(
-      swFetchCalls.some((c) => c.url === expectedAsset && c.opts && c.opts.cache === "no-cache"),
-      `install must fetch ${expectedAsset} with cache: no-cache`
+      swFetchCalls.some(
+        (c) =>
+          c.url === expectedAsset &&
+          c.opts &&
+          c.opts.cache === "no-cache" &&
+          c.opts.credentials === "same-origin"
+      ),
+      `install must fetch ${expectedAsset} with cache: no-cache and credentials: same-origin`
     );
   }
 
@@ -1483,6 +1492,255 @@ async function main() {
   assert.equal(certBody.children[2].children[4].textContent, "-2.5d");
   assert.equal(certBody.children[3].children[2].children[0].className, "pill pill-error");
   assert.ok(certBody.children[3].children[4].textContent.includes("cannot stat PEM file"));
+
+  // @satisfies REQ-162 REQ-163 REQ-164 TST-104
+  // Scenario 11: Reverse-proxy HTTP 401/403 re-authentication and mTLS client-certificate banner across all fetches, reload trigger, and recovery.
+  assert.ok(indexHtml.includes('id="error-banner"'), "index.html must preserve #error-banner");
+  assert.ok(
+    indexHtml.includes('<div id="auth-banner" class="banner banner-auth hidden" role="alert">') &&
+      indexHtml.includes('id="auth-banner-text"') &&
+      indexHtml.includes('id="auth-reload-btn"'),
+    "index.html must include #auth-banner (initially hidden), #auth-banner-text, and #auth-reload-btn"
+  );
+  assert.ok(
+    styleCss.includes(".banner-auth") &&
+      styleCss.indexOf(".banner-auth") < styleCss.indexOf(".hidden {"),
+    "style.css must define .banner-auth before .hidden so hidden suppresses flex display"
+  );
+
+  const makeAuthWindow = (onReload) => ({
+    isSecureContext: true,
+    matchMedia: () => ({ matches: false }),
+    location: { reload: onReload },
+  });
+
+  // 11a: ./config.json HTTP 401 and 403 show #auth-banner without generic Config Error.
+  for (const code of [401, 403]) {
+    let reloaded = 0;
+    const cfgAuthRun = await runAppScenario(
+      { restBaseUrl: "", refreshIntervalMs: 2000 },
+      async () => ({ ok: true, status: 200, json: async () => sampleStatus }),
+      {
+        configResponse: { ok: false, status: code, json: async () => ({ error: "proxy auth" }) },
+        window: makeAuthWindow(() => {
+          reloaded += 1;
+        }),
+      }
+    );
+    const authBanner = cfgAuthRun.elements.get("auth-banner");
+    const errBanner = cfgAuthRun.elements.get("error-banner");
+    assert.ok(!authBanner.classList.contains("hidden"), `config ${code} must show #auth-banner`);
+    assert.ok(
+      cfgAuthRun.elements.get("auth-banner-text").textContent.includes(String(code)) &&
+        cfgAuthRun.elements.get("auth-banner-text").textContent.includes("mTLS"),
+      `config ${code} auth banner text must mention HTTP ${code} and mTLS`
+    );
+    assert.notEqual(cfgAuthRun.elements.get("connection-status").textContent, "Config Error");
+    assert.equal(cfgAuthRun.elements.get("connection-status").textContent, "Auth required");
+    assert.equal(cfgAuthRun.elements.get("connection-status").className, "pill pill-warn");
+    assert.ok(
+      !errBanner.textContent.includes("Failed to load UI runtime config"),
+      `config ${code} must not populate generic Config Error banner`
+    );
+    await cfgAuthRun.elements.get("auth-reload-btn").click();
+    assert.equal(reloaded, 1, `config ${code} reload button must call window.location.reload`);
+  }
+
+  // 11b: ./api/v1/status HTTP 401 and 403 show #auth-banner (no REST API unreachable) and auto-hide on next 200 poll.
+  for (const code of [401, 403]) {
+    let statusCode = code;
+    let reloaded = 0;
+    const statusAuthRun = await runAppScenario(
+      { restBaseUrl: "", refreshIntervalMs: 2000 },
+      async (url) => {
+        if (url === "./api/v1/status") {
+          if (statusCode !== 200) {
+            return { ok: false, status: statusCode, json: async () => ({ error: "denied" }) };
+          }
+          return { ok: true, status: 200, json: async () => sampleStatus };
+        }
+        if (url.startsWith("./api/v1/monitoring/history")) {
+          return { ok: true, status: 200, json: async () => sampleHistory };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+      {
+        window: makeAuthWindow(() => {
+          reloaded += 1;
+        }),
+      }
+    );
+    const authBanner = statusAuthRun.elements.get("auth-banner");
+    const errBanner = statusAuthRun.elements.get("error-banner");
+    assert.ok(!authBanner.classList.contains("hidden"), `status ${code} must show #auth-banner`);
+    assert.ok(errBanner.classList.contains("hidden"), `status ${code} must keep #error-banner hidden`);
+    assert.ok(
+      !errBanner.textContent.includes("REST API unreachable"),
+      `status ${code} must not emit generic REST API unreachable message`
+    );
+    assert.equal(statusAuthRun.elements.get("connection-status").textContent, "Auth required");
+    await statusAuthRun.elements.get("auth-reload-btn").click();
+    assert.equal(reloaded, 1, `status ${code} reload button must call window.location.reload`);
+
+    statusCode = 200;
+    const pollInterval = statusAuthRun.intervals.find((i) => i.ms === 2000);
+    assert.ok(pollInterval, "status polling interval must be registered");
+    await pollInterval.fn();
+    assert.ok(authBanner.classList.contains("hidden"), `status ${code} recovery must hide #auth-banner`);
+    assert.equal(statusAuthRun.elements.get("connection-status").textContent, "Connected");
+  }
+
+  // 11c: ./api/v1/monitoring/history HTTP 401 and 403 show #auth-banner without generic history error, and recover on status 200.
+  for (const code of [401, 403]) {
+    const histAuthRun = await runAppScenario(
+      { restBaseUrl: "", refreshIntervalMs: 2000 },
+      async (url) => {
+        if (url === "./api/v1/status") {
+          return { ok: true, status: 200, json: async () => sampleStatus };
+        }
+        if (url.startsWith("./api/v1/monitoring/history")) {
+          return { ok: false, status: code, json: async () => ({ error: "denied" }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+      {
+        window: makeAuthWindow(() => {}),
+      }
+    );
+    assert.ok(
+      !histAuthRun.elements.get("auth-banner").classList.contains("hidden"),
+      `history ${code} must show #auth-banner`
+    );
+    const histStatus = histAuthRun.elements.get("history-status");
+    assert.ok(
+      !histStatus || !histStatus.textContent.includes("History unavailable"),
+      `history ${code} must not emit generic History unavailable error`
+    );
+    const pollInterval = histAuthRun.intervals.find((i) => i.ms === 2000);
+    await pollInterval.fn();
+    assert.ok(
+      histAuthRun.elements.get("auth-banner").classList.contains("hidden"),
+      `history ${code} must hide #auth-banner once subsequent status succeeds`
+    );
+  }
+
+  // 11d: ./api/v1/push/config HTTP 401 and 403 show #auth-banner cleanly.
+  for (const code of [401, 403]) {
+    const pushCfgAuthRun = await runAppScenario(
+      { restBaseUrl: "", refreshIntervalMs: 2000 },
+      async (url) => {
+        if (url === "./api/v1/status") {
+          return { ok: true, status: 200, json: async () => sampleStatus };
+        }
+        if (url.startsWith("./api/v1/monitoring/history")) {
+          return { ok: true, status: 200, json: async () => sampleHistory };
+        }
+        if (url === "./api/v1/push/config") {
+          return { ok: false, status: code, json: async () => ({ error: "denied" }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+      {
+        window: makeAuthWindow(() => {}),
+        navigator: {
+          userAgent: "Mozilla/5.0",
+          serviceWorker: { register: async () => ({}) },
+        },
+      }
+    );
+    assert.ok(
+      !pushCfgAuthRun.elements.get("auth-banner").classList.contains("hidden"),
+      `push/config ${code} must show #auth-banner`
+    );
+    assert.equal(pushCfgAuthRun.elements.get("push-client-status").textContent, "Authentication required");
+  }
+
+  // 11e: ./api/v1/push/{subscribe,test,unsubscribe} HTTP 401 and 403 show #auth-banner cleanly and allow recovery.
+  for (const code of [401, 403]) {
+    for (const targetEndpoint of ["subscribe", "test", "unsubscribe"]) {
+      let activeSub =
+        targetEndpoint === "subscribe"
+          ? null
+          : {
+              endpoint: "https://push.example.test/auth-" + targetEndpoint + "-" + code,
+              toJSON: () => ({ endpoint: "https://push.example.test/auth", keys: { p256dh: "BFakeKey", auth: "FakeAuth" } }),
+              unsubscribe: async () => {
+                activeSub = null;
+                return true;
+              },
+            };
+      const pushActionAuthRun = await runAppScenario(
+        { restBaseUrl: "", refreshIntervalMs: 2000 },
+        async (url) => {
+          if (url === "./api/v1/status") {
+            return { ok: true, status: 200, json: async () => sampleStatus };
+          }
+          if (url.startsWith("./api/v1/monitoring/history")) {
+            return { ok: true, status: 200, json: async () => sampleHistory };
+          }
+          if (url === "./api/v1/push/config") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                enabled: true,
+                publicKey: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U",
+                subject: "mailto:systemmonitor@localhost",
+                subscriberCount: 1,
+              }),
+            };
+          }
+          if (url === "./api/v1/push/" + targetEndpoint) {
+            return { ok: false, status: code, json: async () => ({ error: "denied" }) };
+          }
+          return { ok: false, status: 404, json: async () => ({}) };
+        },
+        {
+          window: makeAuthWindow(() => {}),
+          navigator: {
+            userAgent: "Mozilla/5.0",
+            serviceWorker: {
+              register: async () => ({
+                pushManager: {
+                  getSubscription: async () => activeSub,
+                  subscribe: async () => {
+                    activeSub = {
+                      endpoint: "https://push.example.test/new",
+                      toJSON: () => ({ endpoint: "https://push.example.test/new", keys: { p256dh: "BFakeKey", auth: "FakeAuth" } }),
+                    };
+                    return activeSub;
+                  },
+                },
+              }),
+            },
+          },
+          Notification: {
+            permission: "granted",
+            requestPermission: async () => "granted",
+          },
+        }
+      );
+
+      if (targetEndpoint === "test") {
+        await pushActionAuthRun.elements.get("push-test-btn").click();
+      } else {
+        await pushActionAuthRun.elements.get("push-toggle-btn").click();
+      }
+      assert.ok(
+        !pushActionAuthRun.elements.get("auth-banner").classList.contains("hidden"),
+        `push/${targetEndpoint} ${code} must show #auth-banner`
+      );
+      assert.equal(pushActionAuthRun.elements.get("push-client-status").textContent, "Authentication required");
+      assert.equal(pushActionAuthRun.elements.get("push-toggle-btn").disabled, false, `push/${targetEndpoint} ${code} must clear busy state`);
+
+      const pollInterval = pushActionAuthRun.intervals.find((i) => i.ms === 2000);
+      await pollInterval.fn();
+      assert.ok(
+        pushActionAuthRun.elements.get("auth-banner").classList.contains("hidden"),
+        `push/${targetEndpoint} ${code} must hide #auth-banner on next successful status poll`
+      );
+    }
+  }
 }
 
 main().catch((err) => {

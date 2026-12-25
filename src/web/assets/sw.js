@@ -1,7 +1,7 @@
 /**
  * @brief Service Worker handling app-shell precaching, fetch caching strategies, background Web Push alerts, and notification clicks.
- * @details Precaches relative app-shell and iOS touch-icon assets with no-cache fetches, prunes obsolete caches on activate, bypasses API and config.json requests, applies network-first for HTML/CSS/JS/manifest and cache-first with background refresh for immutable icons, and resolves notification click targets against self.registration.scope for subpath reverse-proxy compatibility.
- * @satisfies PRJ-013 CTN-016 DES-114 DES-130 REQ-097 REQ-098
+ * @details Precaches relative app-shell and iOS touch-icon assets with no-cache same-origin credentialed fetches, prunes obsolete caches on activate, bypasses API and config.json requests, applies network-first for HTML/CSS/JS/manifest and cache-first with background refresh for immutable icons, and resolves notification click targets against self.registration.scope for subpath reverse-proxy compatibility.
+ * @satisfies PRJ-013 CTN-016 DES-114 DES-130 REQ-097 REQ-098 REQ-164
  */
 "use strict";
 
@@ -101,7 +101,7 @@ self.addEventListener("install", function (event) {
           return Promise.all(
             SHELL_ASSETS.map(function (asset) {
               return self
-                .fetch(asset, { cache: "no-cache" })
+                .fetch(asset, { cache: "no-cache", credentials: "same-origin" })
                 .then(function (response) {
                   if (response && response.ok) {
                     return cache.put(asset, response.clone());

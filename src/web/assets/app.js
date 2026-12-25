@@ -1,7 +1,7 @@
 /**
- * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, and Web Push client.
- * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live CPU, memory, and swap hero telemetry cards and a rounded three-series inline SVG CPU/memory/swap histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
- * @satisfies PRJ-013 PRJ-018 PRJ-021 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141 REQ-157
+ * @brief Embedded responsive web dashboard, interactive history histogram, mobile tab navigator, dual-storage theme manager, reverse-proxy auth banner, and Web Push client.
+ * @details Polls same-origin ./api/v1/status and ./api/v1/monitoring/history, renders live CPU, memory, and swap hero telemetry cards and a rounded three-series inline SVG CPU/memory/swap histogram with drag-brush preview, 2-finger touch pinch, horizontal pan, bucket-anchored zoom, manages prefers-color-scheme themes persisted to localStorage and first-party cookies with cross-tab sync, manages mobile bottom tab navigation, surfaces a dedicated HTTP 401/403 re-authentication and mTLS client-certificate banner with reload and automatic recovery, registers ./sw.js (scope "./", updateViaCache "none") for Web Push, and emits deduplicated foreground fallback alerts.
+ * @satisfies PRJ-013 PRJ-018 PRJ-021 PRJ-024 CTN-016 CTN-020 DES-114 DES-126 DES-132 DES-141 DES-142 DES-155 DES-168 REQ-068 REQ-071 REQ-088 REQ-095 REQ-096 REQ-097 REQ-098 REQ-114 REQ-115 REQ-116 REQ-117 REQ-141 REQ-157 REQ-162 REQ-163
  */
 (function () {
   "use strict";
@@ -39,6 +39,67 @@
 
   function apiPath(suffix) {
     return (restBaseUrl || ".") + suffix;
+  }
+
+  /**
+   * @brief Check whether an HTTP status code indicates reverse-proxy authentication or mTLS authorization failure.
+   * @param {number} status HTTP response status code.
+   * @return {boolean} True for HTTP 401 or 403.
+   * @satisfies REQ-162
+   */
+  function isAuthStatus(status) {
+    return status === 401 || status === 403;
+  }
+
+  /**
+   * @brief Display the reverse-proxy re-authentication and mTLS client-certificate banner on HTTP 401/403.
+   * @param {number} statusCode HTTP status code (401 or 403).
+   * @satisfies REQ-162
+   */
+  function showAuthBanner(statusCode) {
+    const authBanner = byId("auth-banner");
+    if (authBanner && authBanner.classList) {
+      authBanner.classList.remove("hidden");
+    }
+    setText(
+      "auth-banner-text",
+      "Proxy returned HTTP " + statusCode + ". Reload to re-authenticate or re-present your mTLS client certificate."
+    );
+    const errBanner = byId("error-banner");
+    if (errBanner && errBanner.classList) {
+      errBanner.classList.add("hidden");
+    }
+    const pill = byId("connection-status");
+    if (pill) {
+      pill.className = "pill pill-warn";
+      pill.textContent = "Auth required";
+    }
+  }
+
+  /**
+   * @brief Hide the reverse-proxy re-authentication banner once an authenticated status fetch succeeds.
+   * @satisfies REQ-163
+   */
+  function hideAuthBanner() {
+    const authBanner = byId("auth-banner");
+    if (authBanner && authBanner.classList) {
+      authBanner.classList.add("hidden");
+    }
+  }
+
+  /**
+   * @brief Wire the reload button inside the HTTP 401/403 authentication banner.
+   * @satisfies REQ-162
+   */
+  function initAuthBanner() {
+    const reloadBtn = byId("auth-reload-btn");
+    if (reloadBtn && typeof reloadBtn.addEventListener === "function") {
+      reloadBtn.addEventListener("click", function () {
+        if (typeof window !== "undefined" && window && window.location && typeof window.location.reload === "function") {
+          window.location.reload();
+        }
+      });
+    }
   }
   let pushState = {
     supported: false,
@@ -519,6 +580,12 @@
         credentials: "same-origin",
         cache: "no-store",
       });
+      if (isAuthStatus(cfgResp.status)) {
+        showAuthBanner(cfgResp.status);
+        pushState.supported = false;
+        updatePushControlsUI("Authentication required");
+        return;
+      }
       if (!cfgResp.ok) {
         throw new Error("HTTP " + cfgResp.status);
       }
@@ -573,12 +640,18 @@
         if (existing) {
           const endpoint = existing.endpoint;
           await existing.unsubscribe();
-          await fetch(apiPath("/api/v1/push/unsubscribe"), {
+          const unsubResp = await fetch(apiPath("/api/v1/push/unsubscribe"), {
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ endpoint }),
           });
+          if (unsubResp && isAuthStatus(unsubResp.status)) {
+            showAuthBanner(unsubResp.status);
+            pushState.busy = false;
+            updatePushControlsUI("Authentication required");
+            return;
+          }
         }
         pushState.subscribed = false;
         pushState.busy = false;
@@ -606,6 +679,12 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(subJSON),
       });
+      if (isAuthStatus(resp.status)) {
+        showAuthBanner(resp.status);
+        pushState.busy = false;
+        updatePushControlsUI("Authentication required");
+        return;
+      }
       if (!resp.ok) {
         throw new Error("HTTP " + resp.status);
       }
@@ -642,6 +721,11 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint: sub.endpoint }),
       });
+      if (isAuthStatus(response.status)) {
+        showAuthBanner(response.status);
+        updatePushControlsUI("Authentication required");
+        return;
+      }
       const result = await response.json().catch(() => null);
       if (response.ok) {
         updatePushControlsUI(formatTestNotificationResult(result));
@@ -1534,6 +1618,13 @@
     const url = buildHistoryUrl();
     try {
       const resp = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+      if (reqId !== historyState.requestSeq) {
+        return;
+      }
+      if (isAuthStatus(resp.status)) {
+        showAuthBanner(resp.status);
+        return;
+      }
       if (!resp.ok) {
         throw new Error("HTTP " + resp.status);
       }
@@ -2131,6 +2222,7 @@
     initTheme();
     initMobileTabs();
     initHistoryControls();
+    initAuthBanner();
     updateClock();
     setInterval(updateClock, 1000);
 
@@ -2140,6 +2232,10 @@
         credentials: "same-origin",
         cache: "no-store",
       });
+      if (isAuthStatus(cfgResp.status)) {
+        showAuthBanner(cfgResp.status);
+        return;
+      }
       if (!cfgResp.ok) {
         throw new Error("HTTP " + cfgResp.status + " loading ./config.json");
       }
@@ -2174,11 +2270,16 @@
           credentials: "same-origin",
           cache: "no-store",
         });
+        if (isAuthStatus(resp.status)) {
+          showAuthBanner(resp.status);
+          return;
+        }
         if (!resp.ok) {
           throw new Error("HTTP " + resp.status);
         }
         const payload = await resp.json();
         renderStatus(payload);
+        hideAuthBanner();
         if (banner && banner.classList) {
           banner.classList.add("hidden");
         }

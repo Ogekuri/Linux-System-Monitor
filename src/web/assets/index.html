@@ -79,6 +79,13 @@
 
   <main class="container" data-active-tab="dashboard">
     <div id="error-banner" class="banner hidden" role="alert"></div>
+    <div id="auth-banner" class="banner banner-auth hidden" role="alert">
+      <div class="banner-body">
+        <strong>Authentication required</strong>
+        <span id="auth-banner-text">Your reverse-proxy session or mTLS client certificate is missing, expired, or requires sign-in.</span>
+      </div>
+      <button type="button" id="auth-reload-btn" class="btn-primary">Reload &amp; Sign In</button>
+    </div>
 
     <div id="tab-panel-dashboard" class="tab-panel tab-active" data-tab-panel="dashboard" role="tabpanel" aria-labelledby="tab-btn-dashboard">
       <section id="dashboard-hero" class="hero-grid" aria-label="Live telemetry overview">

@@ -512,6 +512,9 @@ Options:
 - **REQ-159**: MUST distinguish per-channel acceptance, partial failure, total failure, disabled Web Push, and missing or expired requesting subscription in the test response without exposing subscription data, credentials, or raw provider detail.
 - **REQ-160**: MUST provide a Send Test Notification button beside the Web Push toggle, enabled only when the browser is subscribed and Web Push is available, with accessible per-channel feedback and duplicate clicks blocked during sending.
 - **REQ-161**: MUST deliver the test notification through the Pushover account whenever both Pushover credentials are configured, independently of `alerting:enabled`, with priority clamped to `0` or lower.
+- **REQ-162**: MUST display `#auth-banner` with re-authentication and mTLS client-certificate guidance and a `#auth-reload-btn` reload trigger whenever any dashboard fetch returns HTTP `401` or `403`, avoiding generic config or unreachable errors.
+- **REQ-163**: MUST hide `#auth-banner` automatically once a subsequent `./api/v1/status` fetch succeeds with HTTP `2xx`, without throwing uncaught script errors on HTTP `401` or `403` responses.
+- **REQ-164**: MUST pass `credentials: "same-origin"` alongside `cache: "no-cache"` on every Service Worker `install` precache `fetch` request in `sw.js` while preserving existing cache-first and network-first behavior.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`, including Service Commands; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -615,3 +618,4 @@ Options:
 - **TST-101**: MUST verify `DES-168`, `REQ-157`, `CTN-016`, and `CTN-020` in `tests/web_test.go` and `tests/web_ui_test.js` covering `/api/v1/monitoring` and `/api/v1/status` metadata plus `#certificates-card` conditional visibility, status pills, and UTC rendering.
 - **TST-102**: MUST verify `DES-169`, `REQ-158`, `REQ-159`, and `REQ-161` with simulated Web Push and Pushover services covering fan-out to every stored subscription, request validation, provider rejection, partial and total failure, expired subscription pruning, and secret-free responses.
 - **TST-103**: MUST verify `REQ-160` with dashboard tests covering subscription gating, request deduplication, per-channel feedback rendering, and accessible sending, acceptance, and failure feedback.
+- **TST-104**: MUST verify `REQ-162`, `REQ-163`, and `REQ-164` in `tests/web_ui_test.js` covering HTTP `401`/`403` across config, status, history, and push fetches, banner reload and recovery, and SW precache credentials.
