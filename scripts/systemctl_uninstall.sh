@@ -1,5 +1,5 @@
 #!/bin/bash
-# VERSION: 0.6.2
+# VERSION: 0.6.3
 # AUTHORS: Ogekuri
 # @brief Idempotently stop, disable, and remove the systemmonitor systemd user service.
 # @satisfies PRJ-011 CTN-015 DES-115 REQ-073

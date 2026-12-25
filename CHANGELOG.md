@@ -1,7 +1,8 @@
 # Changelog
 
-## [0.6.2](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.2) - 2026-12-21
+## [0.6.3](https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.3) - 2026-12-25
 ### ⛰️  Features
+- add 401/403 mTLS auth banner and SW precache credentials [useReq] *(web)*
 - send a test notification to the active browser [useReq] *(web)*
 
 ### 🚜  Changes
@@ -78,10 +79,10 @@
 - \[0.4.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.4.0
 - \[0.5.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.5.0
 - \[0.6.0\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.0
-- \[0.6.2\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.2
+- \[0.6.3\]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.6.3
 
 [0.3.0]: https://github.com/Ogekuri/Linux-System-Monitor/releases/tag/v0.3.0
 [0.4.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.3.0..v0.4.0
 [0.5.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.4.0..v0.5.0
 [0.6.0]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.5.0..v0.6.0
-[0.6.2]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.2
+[0.6.3]: https://github.com/Ogekuri/Linux-System-Monitor/compare/v0.6.0..v0.6.3
